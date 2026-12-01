@@ -12,11 +12,12 @@ No comments in Go code. If code needs explaining, rename, extract or restructure
 
 ## Layout
 
-- All Go code of the program lives in `cmd/sxf/`, in one package, with one file per purpose: `main.go`, `config.go`, `run.go`, `install.go`, `agents.go`, `herdr.go`, `github.go`.
+- The command lives in `cmd/sxf/`, in one package, with one file per purpose: `main.go`, `config.go`, `run.go`, `install.go`, `agents.go`, `herdr.go`, `github.go`.
 - `lint/` holds golangci-lint module plugins and nothing else. Each plugin is its own Go module, so its dependencies stay out of the root `go.mod`.
 - A test file sits beside the file it tests (`config_test.go` beside `config.go`).
 - Add a folder or a second package only when a file can no longer be described by one purpose.
-- `assets/` holds everything the install writes into a repo. It is packed into the program.
+- `assets/` is the second Go package. Its one Go file embeds the launcher, default configs and skills because Go can embed only files at or below the package directory.
+- `cmd/sxf/instructions/` holds the embedded text templates for agent prompts.
 - Use the standard library. Adding a dependency needs a reason written in the pull request.
 
 ## Shipped skills
