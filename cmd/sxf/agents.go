@@ -72,7 +72,7 @@ func buildPrompt(p phase, run runInfo) (string, error) {
 			data.Roles = append(data.Roles, roleCommand{r.Name, shellCommand(r.Model.command(run.GitDir))})
 		}
 	}
-	if name := p.Skill + ".md"; instructions.Lookup(name) != nil && name != "every-lead.md" && name != "roles.md" {
+	if name := p.Skill + ".md"; instructions.Lookup(name) != nil && name != "every-lead.md" && name != "roles.md" && name != "continue.md" {
 		names = append(names, name)
 	}
 	parts := []string{call}

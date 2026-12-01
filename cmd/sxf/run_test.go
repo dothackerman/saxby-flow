@@ -30,10 +30,10 @@ esac
 `, 0o755)
 	put(t, filepath.Join(tmp, "hc"), `#!/bin/sh
 case "$1" in
- ls) echo '{"terminals":[]}' ;;
+ ls) if [ "$#" -gt 2 ] && [ -n "$RESUME_AT" ]; then printf '{"terminals":[{"address":"t1","state":"live","cwd":"%s-worktrees/issue-7"}]}\n' "$PWD"; else echo '{"terminals":[]}'; fi ;;
  run) printf '%s\n' "$@" >> "$CALLS"; echo '{"address":"t1"}' ;;
  wait) echo '{"reason":"status","turn":1,"status":"done"}' ;;
- get) echo '{"labels":{"verdict":"done"}}' ;;
+ get) printf '{"created_ms":1,"labels":{"phase":"%s","verdict":"done"}}\n' "$RESUME_AT" ;;
  keep|label) ;;
  *) exit 1 ;;
 esac
@@ -50,6 +50,37 @@ esac
 	got := string(b)
 	if err != nil || !strings.Contains(got, "run7-implement") || !strings.Contains(got, "run7-review") || strings.Index(got, "run7-implement") > strings.Index(got, "run7-review") || strings.Count(got, "lead=true") != 2 {
 		t.Fatalf("launches: %s, %v", got, err)
+	}
+	for _, tc := range []struct {
+		args     []string
+		previous string
+		launches int
+		fail     string
+	}{
+		{[]string{"--resume", "review"}, "", 1, ""},
+		{[]string{"--resume", "missing"}, "", 0, "no phase"},
+		{[]string{"--resume"}, "", 0, "--resume <phase>"},
+		{[]string{"--resume"}, "implement", 1, ""},
+		{[]string{"--resume"}, "review", 0, ""},
+	} {
+		t.Setenv("RESUME_AT", tc.previous)
+		put(t, calls, "", 0o644)
+		err := dispatch(t.Context(), append([]string{"ticket", "7"}, tc.args...))
+		if tc.fail != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.fail) {
+				t.Fatal(tc, err)
+			}
+		} else if err != nil {
+			t.Fatal(tc, err)
+		}
+		b, err := os.ReadFile(calls)
+		if err != nil || strings.Count(string(b), "lead=true") != tc.launches || strings.Contains(string(b), "run7-implement") {
+			t.Fatalf("%v: %s %v", tc, b, err)
+		}
+	}
+	put(t, root+"-worktrees/issue-7/uncommitted", "dirty", 0o644)
+	if err := dispatch(t.Context(), []string{"ticket", "7", "--resume"}); err == nil || !strings.Contains(err.Error(), "uncommitted") {
+		t.Fatal(err)
 	}
 }
 

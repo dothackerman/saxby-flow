@@ -4,12 +4,16 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 )
 
 var version = "0.1.0"
 
 func main() {
-	if err := dispatch(context.Background(), os.Args[1:]); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	err := dispatch(ctx, os.Args[1:])
+	stop()
+	if err != nil {
 		logLines(os.Stderr, err.Error())
 		os.Exit(1)
 	}
