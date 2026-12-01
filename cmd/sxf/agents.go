@@ -8,7 +8,10 @@ import (
 	"text/template"
 )
 
-type runInfo struct{ Issue, Branch, BaseRef, Worktree, Worktrees, GitDir string }
+type runInfo struct {
+	Repo                                                githubRepo
+	Issue, Branch, BaseRef, Worktree, Worktrees, GitDir string
+}
 
 var (
 	codexModel = regexp.MustCompile(`^(gpt-|o[0-9])`)
