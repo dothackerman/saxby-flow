@@ -6,13 +6,14 @@ Read during review.
 
 Follow the [Google Go Style Guide](https://google.github.io/styleguide/go/): the [guide](https://google.github.io/styleguide/go/guide), the [decisions](https://google.github.io/styleguide/go/decisions) and the [best practices](https://google.github.io/styleguide/go/best-practices). Where they disagree with this file, this file wins.
 
-Code is formatted with `gofmt` and passes `go vet ./...`.
+`./lint.sh` passes. It formats the code and runs golangci-lint with the custom build from `.custom-gcl.yml`. `./lint.sh --check` only checks, for places where code must not change, such as CI.
 
-No comments in Go code. If code needs explaining, rename, extract or restructure it until it doesn't. This overrides the Google guide's rules on doc comments. Compiler directives such as `//go:build` and `//go:embed` are not comments.
+No comments in Go code. If code needs explaining, rename, extract or restructure it until it doesn't. This overrides the Google guide's rules on doc comments. Compiler directives such as `//go:build` and `//go:embed` are not comments. `//nolint` is not allowed: fix the finding instead.
 
 ## Layout
 
-- All Go code lives in `cmd/sxf/`, in one package, with one file per purpose: `main.go`, `config.go`, `run.go`, `install.go`, `agents.go`, `herdr.go`, `github.go`.
+- All Go code of the program lives in `cmd/sxf/`, in one package, with one file per purpose: `main.go`, `config.go`, `run.go`, `install.go`, `agents.go`, `herdr.go`, `github.go`.
+- `lint/` holds golangci-lint module plugins and nothing else. Each plugin is its own Go module, so its dependencies stay out of the root `go.mod`.
 - A test file sits beside the file it tests (`config_test.go` beside `config.go`).
 - Add a folder or a second package only when a file can no longer be described by one purpose.
 - `assets/` holds everything the install writes into a repo. It is packed into the program.

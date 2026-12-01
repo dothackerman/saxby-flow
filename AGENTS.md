@@ -1,5 +1,7 @@
 # saxby-flow
 
+Before committing Go changes, run `./lint.sh`. It formats the code and lints it; commit what it changed.
+
 ## Agent skills
 
 ### Issue tracker

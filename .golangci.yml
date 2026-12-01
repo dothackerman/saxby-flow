@@ -1,0 +1,18 @@
+version: "2"
+linters:
+  default: standard
+  enable:
+    - modernize
+    - nocomments
+  settings:
+    custom:
+      nocomments:
+        type: module
+        description: Reports every comment that is not a compiler directive.
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
