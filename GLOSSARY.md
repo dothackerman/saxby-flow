@@ -1,0 +1,59 @@
+# Delivery Workflow
+
+Turning work that is already planned and marked ready into a pull request that is ready for review, without a human starting each step by hand. Planning the work is outside this context.
+
+## Language
+
+### What goes in
+
+**Spec**:
+An issue describing a feature, with tickets attached that say how to build it.
+_Avoid_: PRD, epic, parent issue
+
+**Ticket**:
+An issue describing one piece of implementation work. It is either one of the pieces of a spec or stands alone with no spec, such as a bug or a doc change.
+_Avoid_: Task, sub-issue, standalone ticket (as a separate term)
+
+**Work item**:
+The starting point a run takes in: one spec with all its tickets, or one ticket that has no spec.
+_Avoid_: Job, input, target
+
+### What happens
+
+**Workflow**:
+The definition: an ordered list of phases that turns a work item into a pull request ready for review.
+_Avoid_: Workflow definition, pipeline, phase list
+
+**Run**:
+One execution of a workflow for one work item.
+_Avoid_: Workflow run, execution, pipeline
+
+**Phase**:
+One step of a workflow with a single purpose (implementation, review, pull request). One or more agents carry it out.
+_Avoid_: Step, stage
+
+**Agent**:
+One coding agent session working inside a phase of a run.
+_Avoid_: Subagent, worker, helper agent, phase session
+
+**Lead agent**:
+The agent a phase starts. It may do the whole phase alone or start further agents for parts of it.
+_Avoid_: Orchestrator, main agent, phase session
+
+**Phase verdict**:
+The last line a lead agent writes, stating how its phase ended: done, or blocked with a reason.
+_Avoid_: Closing message, status, sentinel
+
+### Where it happens
+
+**Run branch**:
+The branch that collects all work of a run and becomes the pull request.
+_Avoid_: Integration branch, feature branch
+
+**Run worktree**:
+The checkout of the run branch in which the phases of the run work.
+_Avoid_: Workspace
+
+**Base ref**:
+The commit the run branch started from; review compares against it.
+_Avoid_: Fixed point, base commit
