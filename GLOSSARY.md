@@ -34,14 +34,18 @@ _Avoid_: Step, stage
 
 **Agent**:
 One coding agent session working inside a phase of a run.
-_Avoid_: Subagent, worker, helper agent, phase session
+_Avoid_: Worker, helper agent, phase session
 
 **Lead agent**:
-The agent a phase starts. It may do the whole phase alone or start further agents for parts of it.
+The agent a phase starts. It may do the whole phase alone or start sub-agents for parts of it.
 _Avoid_: Orchestrator, main agent, phase session
 
+**Sub-agent**:
+An agent started by a lead agent for part of its phase.
+_Avoid_: Worker, helper agent, child agent
+
 **Phase verdict**:
-The last line a lead agent writes, stating how its phase ended: done, or blocked with a reason.
+A lead agent's statement of how its phase ended: done, or blocked with a reason.
 _Avoid_: Closing message, status, sentinel
 
 ### Where it happens
