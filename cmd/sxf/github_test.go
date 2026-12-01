@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,9 +26,9 @@ func TestPrepareRun(t *testing.T) {
 	gitTest(t, root, "push", "origin", "main", "HEAD:refs/heads/feature/42")
 	put(t, filepath.Join(temp, "gh"), `#!/bin/sh
 case "$1 $2" in
- 'issue view') echo "${ISSUE_STATE:-OPEN}" ;;
+ 'issue view') printf '{"id":"I_target","state":"%s"}\n' "${ISSUE_STATE:-OPEN}" ;;
  'repo view') echo main ;;
- 'pr list') case " $* " in *' --limit 1000 '*) echo feature/42;; *) exit 1;; esac ;;
+ 'pr list') case " $* " in *' --limit 1000 '*) echo '[{"headRefName":"wrong-repo","closingIssuesReferences":[{"id":"I_elsewhere","number":42}]},{"headRefName":"feature/42","closingIssuesReferences":[{"id":"I_target","number":42}]}]' ;; *) exit 1;; esac ;;
  *) exit 1 ;;
 esac
 `, 0o755)
@@ -69,7 +68,7 @@ func TestRunBranchFallback(t *testing.T) {
 	dir := t.TempDir()
 	put(t, filepath.Join(dir, "gh"), `#!/bin/sh
 case "$1 $2 $3" in
- "pr list --state") exit 0 ;;
+ "pr list --state") echo '[]' ;;
  "issue develop --list") [ ! -f created ] || printf 'issue-42\tlink\nother\tlink\n' ;;
  "issue develop 42") [ -z "$FAIL_CREATE" ] && touch created ;;
  *) exit 1 ;;
@@ -78,16 +77,16 @@ esac
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	repo := githubRepo{Dir: dir, Remote: "owner/repo"}
 	t.Setenv("FAIL_CREATE", "1")
-	if _, err := repo.branch(t.Context(), "42"); err == nil || !strings.Contains(err.Error(), "delete") {
+	if _, err := repo.branch(t.Context(), "42", "I_target"); err == nil || !strings.Contains(err.Error(), "delete") {
 		t.Fatal(err)
 	}
 	t.Setenv("FAIL_CREATE", "")
-	got, err := repo.branch(context.Background(), "42")
+	got, err := repo.branch(t.Context(), "42", "I_target")
 	if err != nil || got != "issue-42" {
 		t.Fatal(got, err)
 	}
 	t.Setenv("FAIL_CREATE", "1")
-	got, err = repo.branch(t.Context(), "42")
+	got, err = repo.branch(t.Context(), "42", "I_target")
 	if err != nil || got != "issue-42" {
 		t.Fatal(got, err)
 	}

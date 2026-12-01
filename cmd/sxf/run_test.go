@@ -21,9 +21,9 @@ func TestRunThroughCLI(t *testing.T) {
 	gitTest(t, root, "push", "origin", "main", "HEAD:refs/heads/issue-7")
 	put(t, filepath.Join(tmp, "gh"), `#!/bin/sh
 case "$1 $2" in
- 'issue view') echo OPEN ;;
+ 'issue view') echo '{"id":"I_7","state":"OPEN"}'  ;;
  'repo view') echo main ;;
- 'pr list') echo issue-7 ;;
+  'pr list') echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]}]'  ;;
  'pr view') echo https://example.test/pull/7 ;;
  *) exit 1 ;;
 esac

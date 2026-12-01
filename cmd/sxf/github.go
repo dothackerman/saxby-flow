@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,11 +17,24 @@ func (r githubRepo) gh(ctx context.Context, args ...string) (string, error) {
 	return command(ctx, r.Dir, "gh", append(args, "-R", r.Remote)...)
 }
 
-func (r githubRepo) branch(ctx context.Context, issue string) (string, error) {
-	query := fmt.Sprintf("[.[] | select(any(.closingIssuesReferences[]; .number == %s)) | .headRefName][0] // empty", issue)
-	head, err := r.gh(ctx, "pr", "list", "--state", "open", "--limit", "1000", "--json", "headRefName,closingIssuesReferences", "-q", query)
-	if head != "" || err != nil {
-		return head, err
+func (r githubRepo) branch(ctx context.Context, issue, issueID string) (string, error) {
+	out, err := r.gh(ctx, "pr", "list", "--state", "open", "--limit", "1000", "--json", "headRefName,closingIssuesReferences")
+	if err != nil {
+		return "", err
+	}
+	var pulls []struct {
+		HeadRefName             string
+		ClosingIssuesReferences []struct{ ID string }
+	}
+	if err := json.Unmarshal([]byte(out), &pulls); err != nil {
+		return "", err
+	}
+	for _, pr := range pulls {
+		for _, ref := range pr.ClosingIssuesReferences {
+			if ref.ID == issueID {
+				return pr.HeadRefName, nil
+			}
+		}
 	}
 	linked := func() (string, error) {
 		output, err := r.gh(ctx, "issue", "develop", "--list", issue)
@@ -28,7 +42,8 @@ func (r githubRepo) branch(ctx context.Context, issue string) (string, error) {
 		name, _, _ := strings.Cut(first, "\t")
 		return name, err
 	}
-	if head, err = linked(); head != "" || err != nil {
+	head, err := linked()
+	if head != "" || err != nil {
 		return head, err
 	}
 	if _, err = r.gh(ctx, "issue", "develop", issue); err != nil {
@@ -51,12 +66,19 @@ func prepareRun(ctx context.Context, root, issue string) (runInfo, error) {
 		return run, err
 	}
 	repo := githubRepo{root, remote}
-	state, err := repo.gh(ctx, "issue", "view", issue, "--json", "state", "-q", ".state")
+	out, err := repo.gh(ctx, "issue", "view", issue, "--json", "id,state")
 	if err != nil {
 		return run, err
 	}
-	if state != "OPEN" {
-		return run, fmt.Errorf("issue #%s is %s", issue, strings.ToLower(state))
+	var item struct{ ID, State string }
+	if err := json.Unmarshal([]byte(out), &item); err != nil {
+		return run, err
+	}
+	if item.ID == "" {
+		return run, fmt.Errorf("GitHub returned no ID for issue #%s", issue)
+	}
+	if item.State != "OPEN" {
+		return run, fmt.Errorf("issue #%s is %s", issue, strings.ToLower(item.State))
 	}
 	base, err := command(ctx, root, "gh", "repo", "view", remote, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name")
 	if err != nil {
@@ -65,7 +87,7 @@ func prepareRun(ctx context.Context, root, issue string) (runInfo, error) {
 	if err := checkPushed(ctx, root, base); err != nil {
 		return run, err
 	}
-	branch, err := repo.branch(ctx, issue)
+	branch, err := repo.branch(ctx, issue, item.ID)
 	if err != nil {
 		return run, err
 	}
