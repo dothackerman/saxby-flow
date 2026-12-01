@@ -1,5 +1,3 @@
-// Command sxf is the saxby-flow program: it installs the workflow into a
-// repo and runs the phases of a delivery run.
 package main
 
 import (
@@ -7,7 +5,6 @@ import (
 	"os"
 )
 
-// version is set at release time with -ldflags "-X main.version=...".
 var version = "dev"
 
 func main() {

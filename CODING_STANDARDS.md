@@ -8,6 +8,8 @@ Follow the [Google Go Style Guide](https://google.github.io/styleguide/go/): the
 
 Code is formatted with `gofmt` and passes `go vet ./...`.
 
+No comments in Go code. If code needs explaining, rename, extract or restructure it until it doesn't. This overrides the Google guide's rules on doc comments. Compiler directives such as `//go:build` and `//go:embed` are not comments.
+
 ## Layout
 
 - All Go code lives in `cmd/sxf/`, in one package, with one file per purpose: `main.go`, `config.go`, `run.go`, `install.go`, `agents.go`, `herdr.go`, `github.go`.
