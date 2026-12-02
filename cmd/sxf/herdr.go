@@ -16,12 +16,16 @@ type herdr struct {
 	pause func(context.Context, time.Duration) error
 }
 
-type terminal struct {
+type listing struct {
 	Address, Name, Parent, Cwd, State string
-	Status                            struct{ State, Msg, Kind string }
-	Labels                            map[string]string
-	CreatedMS                         int64 `json:"created_ms"`
-	Reported                          bool
+}
+
+type terminal struct {
+	Address   string
+	Status    struct{ State, Msg, Kind string }
+	Labels    map[string]string
+	CreatedMS int64 `json:"created_ms"`
+	Reported  bool
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -37,12 +41,12 @@ func (h herdr) hc(ctx context.Context, args ...string) (string, error) {
 	return h.exec(ctx, "", "hc", args...)
 }
 
-func (h herdr) list(ctx context.Context, filters ...string) ([]terminal, error) {
+func (h herdr) list(ctx context.Context, filters ...string) ([]listing, error) {
 	out, err := h.hc(ctx, append([]string{"ls", "--json"}, filters...)...)
 	if err != nil {
 		return nil, err
 	}
-	var result struct{ Terminals []terminal }
+	var result struct{ Terminals []listing }
 	err = json.Unmarshal([]byte(out), &result)
 	return result.Terminals, err
 }
@@ -81,7 +85,7 @@ func (h herdr) children(ctx context.Context, parent string) ([]terminal, error) 
 	return children, errors.Join(problems...)
 }
 
-func nextName(base string, terms []terminal) string {
+func nextName(base string, terms []listing) string {
 	used := map[string]bool{}
 	for _, t := range terms {
 		if t.State == "live" {

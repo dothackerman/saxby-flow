@@ -35,7 +35,7 @@ esac
 `, 0o755)
 	put(t, filepath.Join(tmp, "hc"), `#!/bin/sh
 case "$1" in
- ls) if [ "$#" -gt 2 ] && [ -n "$RESUME_AT" ]; then printf '{"terminals":[{"address":"t1","state":"live","cwd":"%s-worktrees/issue-7"}]}\n' "$PWD"; else echo '{"terminals":[]}'; fi ;;
+ ls) if [ "$#" -gt 2 ] && [ -n "$RESUME_AT" ]; then printf '{"hidden_finished":0,"terminals":[{"address":"t1","agent":"claude-code","state":"live","status":"done","turn":1,"cwd":"%s-worktrees/issue-7"}]}\n' "$PWD"; else echo '{"terminals":[]}'; fi ;;
  run) printf '%s\n' "$@" >> "$CALLS"; echo '{"address":"t1"}' ;;
  wait) echo '{"reason":"status","turn":1,"status":"done"}' ;;
  get) printf '{"created_ms":1,"labels":{"phase":"%s","verdict":"done"}}\n' "$RESUME_AT" ;;

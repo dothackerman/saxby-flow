@@ -114,7 +114,7 @@ func TestWaitStopsAfterFourQuietPassesInOneLeadAgentTurn(t *testing.T) {
 
 func TestLeadNames(t *testing.T) {
 	base := strings.Repeat("x", 32)
-	got := nextName(base, []terminal{{Name: base, State: "live"}, {Name: base[:30] + "-2", State: "live"}, {Name: base[:30] + "-3", State: "finished"}})
+	got := nextName(base, []listing{{Name: base, State: "live"}, {Name: base[:30] + "-2", State: "live"}, {Name: base[:30] + "-3", State: "finished"}})
 	if got != base[:30]+"-3" {
 		t.Fatal(got)
 	}
@@ -134,6 +134,31 @@ func TestChildrenSkipsVanishedTerminals(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(children) != 1 || children[0].Address != "t3" {
+		t.Errorf("children = %+v", children)
+	}
+}
+
+func TestListAcceptsRealHcOutput(t *testing.T) {
+	const out = `{"hidden_finished":0,"terminals":[{"address":"t1j","agent":"sh","cwd":"/work/repo","name":"run7-implement","state":"live","status":"done","turn":1},{"address":"t1k","agent":"sleep","cwd":"/work/repo","name":"build","parent":"t1j","state":"live","turn":0}]}`
+	h := scripted(t, reply{"hc ls --json", out, nil})
+	rows, err := h.list(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Address != "t1j" || rows[0].Name != "run7-implement" || rows[1].Parent != "t1j" || rows[1].Cwd != "/work/repo" || rows[1].State != "live" {
+		t.Errorf("rows = %+v", rows)
+	}
+}
+
+func TestChildrenReadStatusOfSubAgentFromGet(t *testing.T) {
+	const ls = `{"hidden_finished":0,"terminals":[{"address":"t1","agent":"claude-code","cwd":"/work/repo","name":"run7-implement","state":"live","status":"done","turn":1},{"address":"t2","agent":"claude-code","cwd":"/work/repo","name":"sub","parent":"t1","state":"live","status":"working","turn":2}]}`
+	const get = `{"address":"t2","created_ms":1796220729376,"cwd":"/work/repo","labels":{},"name":"sub","parent":"t1","reported":true,"state":"live","status":{"app":"claude-code","msg":"1 shell still running","state":"working"},"status_ms":1796220731000,"turn":2}`
+	h := scripted(t, reply{"hc ls --json", ls, nil}, reply{"hc get t2 --json", get, nil})
+	children, err := h.children(t.Context(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(children) != 1 || children[0].Address != "t2" || children[0].Status.State != "working" {
 		t.Errorf("children = %+v", children)
 	}
 }

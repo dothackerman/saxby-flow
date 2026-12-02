@@ -19,6 +19,16 @@ func TestLatestLead(t *testing.T) {
 	}
 }
 
+func TestLatestLeadIgnoresStatusInListing(t *testing.T) {
+	h := scripted(t, reply{"hc ls --json --label issue=42 --label lead=true", `{"hidden_finished":0,"terminals":[{"address":"new","agent":"claude-code","cwd":"/work","name":"run42-review","state":"live","status":"done","turn":3},{"address":"old","agent":"claude-code","cwd":"/work","name":"run42-implement","state":"live","status":"working","turn":1}]}`, nil},
+		reply{"hc get new --json", `{"created_ms":20,"labels":{"phase":"review","verdict":"done"},"reported":true,"status":{"app":"claude-code","msg":"","state":"done"}}`, nil},
+		reply{"hc get old --json", `{"created_ms":10,"labels":{"phase":"implement"},"reported":true,"status":{"app":"claude-code","msg":"","state":"working"}}`, nil})
+	lead, err := h.latestLead(t.Context(), runInfo{Issue: "42", Worktree: "/work"})
+	if err != nil || lead.Address != "new" || lead.Status.State != "done" {
+		t.Fatal(lead, err)
+	}
+}
+
 func TestContinueAgents(t *testing.T) {
 	for _, state := range []string{"working", "done"} {
 		t.Run(state, func(t *testing.T) {
