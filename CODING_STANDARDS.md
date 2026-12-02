@@ -25,3 +25,9 @@ No comments in Go code. If code needs explaining, rename, extract or restructure
 - `assets/skills/sxf-*` are copies of skills from `mattpocock/skills`. Keep each one as close to its original as possible, so a new upstream version can be taken over by copying it and re-applying a few lines.
 - Edit a shipped skill only where its text contradicts the workflow. Anything the skill does not say is an instruction the program gives, not an edit.
 - Every change to a shipped skill is listed in that skill's `NOTICE.md`.
+
+## Why a change was made
+
+A why that passes the ADR test in "When to offer an ADR" in `.agents/skills/domain-modeling/ADR-FORMAT.md` goes into an ADR in `docs/adr/`. The maintainer approves each ADR. Every other why goes into the commit body.
+
+A change that carries a why that passes the ADR test and has no ADR is a finding.
