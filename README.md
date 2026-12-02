@@ -17,7 +17,7 @@ The install writes into your repo:
 - `sxf`, a small launcher in the repo root.
 - `.sxf/config/spec.md` and `.sxf/config/ticket.md`, the phases of a run.
 - The `sxf-*` skills in `.agents/skills/`, with relative symlinks in `.claude/skills/`.
-- `.sxf/bin/`, the program itself, which is ignored by git.
+- `.sxf/bin/`, the program itself, and `.sxf/.gitignore`, which keeps it out of git.
 
 Commit and push what it wrote. A run works on a fresh copy of the repo from GitHub and only sees what is there.
 
