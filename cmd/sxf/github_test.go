@@ -64,6 +64,37 @@ esac
 	}
 }
 
+func TestPrepareRunSingleBranchClone(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "repo")
+	gitTest(t, temp, "init", "--bare", "-b", "main", "remote")
+	gitTest(t, temp, "clone", "remote", "seed")
+	seed := filepath.Join(temp, "seed")
+	gitTest(t, seed, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
+	base := gitTest(t, seed, "rev-parse", "HEAD")
+	gitTest(t, seed, "push", "origin", "main", "HEAD:refs/heads/feature/42")
+	gitTest(t, temp, "clone", "-q", "--single-branch", "--branch", "main", "file://"+filepath.Join(temp, "remote"), "repo")
+	put(t, filepath.Join(temp, "gh"), `#!/bin/sh
+case "$1 $2" in
+ 'issue view') echo '{"id":"I_target","state":"OPEN"}' ;;
+ 'repo view') echo main ;;
+ 'pr list') echo '[{"headRefName":"feature/42","closingIssuesReferences":[{"id":"I_target","number":42}]}]' ;;
+ *) exit 1 ;;
+esac
+`, 0o755)
+	t.Setenv("PATH", temp+":"+os.Getenv("PATH"))
+	run, err := prepareRun(t.Context(), root, "42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Branch != "feature/42" || run.BaseRef != base {
+		t.Fatalf("%+v", run)
+	}
+	if _, err := prepareRun(t.Context(), root, "42"); err != nil {
+		t.Fatalf("reuse worktree: %v", err)
+	}
+}
+
 func TestRunBranchFallback(t *testing.T) {
 	dir := t.TempDir()
 	put(t, filepath.Join(dir, "gh"), `#!/bin/sh

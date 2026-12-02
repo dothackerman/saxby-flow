@@ -104,10 +104,26 @@ func prepareRun(ctx context.Context, root, issue string) (runInfo, error) {
 	if _, err := command(ctx, root, "git", "fetch", "-q", "origin"); err != nil {
 		return run, err
 	}
+	if _, err := command(ctx, root, "git", "fetch", "-q", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch); err != nil {
+		return run, err
+	}
 	folder := root + "-worktrees"
 	worktree := filepath.Join(folder, branch)
 	if _, err := os.Stat(worktree); errors.Is(err, os.ErrNotExist) {
-		if _, err := command(ctx, root, "git", "worktree", "add", "-q", worktree, branch); err != nil {
+		_, err := command(ctx, root, "git", "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+		switch {
+		case err == nil:
+			_, err = command(ctx, root, "git", "worktree", "add", "-q", worktree, branch)
+		case exitCode(err, 1):
+			_, err = command(ctx, root, "git", "worktree", "add", "-q", "--no-track", "-b", branch, worktree, "origin/"+branch)
+			if err == nil {
+				_, err = command(ctx, root, "git", "config", "branch."+branch+".remote", "origin")
+			}
+			if err == nil {
+				_, err = command(ctx, root, "git", "config", "branch."+branch+".merge", "refs/heads/"+branch)
+			}
+		}
+		if err != nil {
 			return run, err
 		}
 	} else if err != nil {
