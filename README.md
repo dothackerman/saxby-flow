@@ -59,6 +59,8 @@ Each phase names a skill and the models to use. Edit the two files to change mod
 
 Press Ctrl-C to stop a run. The agents stop working but stay open in herdr, so you can read what they did.
 
+The stop takes a moment while sxf interrupts the agents. Press Ctrl-C a second time to stop sxf at once; agents that were not yet interrupted keep working, with no sxf watching them.
+
 Continue with the agents that are still open, or name a phase to start it with a fresh lead:
 
 ```sh
