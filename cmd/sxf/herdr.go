@@ -165,6 +165,7 @@ func (h herdr) wait(ctx context.Context, address string, options ...string) (wai
 
 func (h herdr) waitVerdict(ctx context.Context, address string) error {
 	quiet := 0
+	countedTurn := 0
 	for ctx.Err() == nil {
 		event, err := h.wait(ctx, address, "--timeout", "120", "--json")
 		if err != nil {
@@ -197,6 +198,10 @@ func (h herdr) waitVerdict(ctx context.Context, address string) error {
 					return err
 				}
 				continue
+			}
+			if event.Turn != countedTurn {
+				quiet = 0
+				countedTurn = event.Turn
 			}
 			lead, err := h.get(ctx, address)
 			if err != nil {

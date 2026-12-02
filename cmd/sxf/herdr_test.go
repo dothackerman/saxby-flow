@@ -77,6 +77,41 @@ func TestWaitStops(t *testing.T) {
 	}
 }
 
+func quietPass(turn int) []reply {
+	return []reply{
+		{"hc wait t1 --timeout 120 --json", fmt.Sprintf(`{"reason":"status","status":"idle","turn":%d}`, turn), nil},
+		{"hc get t1 --json", `{"labels":{}}`, nil},
+		{"hc ls --json", `{"terminals":[]}`, nil},
+	}
+}
+
+func TestWaitVerdictCountsQuietPassesPerLeadAgentTurn(t *testing.T) {
+	var steps []reply
+	for turn := 1; turn <= 2; turn++ {
+		for range 3 {
+			steps = append(steps, quietPass(turn)...)
+		}
+	}
+	steps = append(steps,
+		reply{"hc wait t1 --timeout 120 --json", `{"reason":"status","status":"idle","turn":3}`, nil},
+		reply{"hc get t1 --json", `{"labels":{"verdict":"done"}}`, nil})
+	h := scripted(t, steps...)
+	if err := h.waitVerdict(t.Context(), "t1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWaitStopsAfterFourQuietPassesInOneLeadAgentTurn(t *testing.T) {
+	var steps []reply
+	for range 4 {
+		steps = append(steps, quietPass(1)...)
+	}
+	h := scripted(t, steps...)
+	if err := h.waitVerdict(t.Context(), "t1"); err == nil || !strings.Contains(err.Error(), "stopped without setting its verdict label") {
+		t.Fatal(err)
+	}
+}
+
 func TestLeadNames(t *testing.T) {
 	base := strings.Repeat("x", 32)
 	got := nextName(base, []terminal{{Name: base, State: "live"}, {Name: base[:30] + "-2", State: "live"}, {Name: base[:30] + "-3", State: "finished"}})
