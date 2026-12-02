@@ -115,9 +115,7 @@ func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address strin
 	if fresh {
 		h.show(ctx, address)
 		if parent := os.Getenv("HC_TERMINAL_ID"); parent != "" {
-			if _, err := h.hc(ctx, "label", parent, "issue="+run.Issue, "phase="+p.Name, "where=#"+run.Issue+" "+p.Name); err != nil {
-				return err
-			}
+			_, _ = h.hc(ctx, "label", parent, "issue="+run.Issue, "phase="+p.Name, "where=#"+run.Issue+" "+p.Name)
 		}
 	} else if err := h.continueAgents(ctx, address); err != nil {
 		return err

@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestRunThroughCLI(t *testing.T) {
@@ -94,5 +99,130 @@ func TestBadRunInput(t *testing.T) {
 	put(t, ".sxf/config/spec.md", "## review\nlead: bad\n", 0o644)
 	if err := dispatch(t.Context(), []string{"spec", "7"}); err == nil || !strings.Contains(err.Error(), "line 2:") {
 		t.Fatal(err)
+	}
+}
+
+type phaseCalls struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (c *phaseCalls) add(call string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, call)
+}
+
+func (c *phaseCalls) has(call string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Contains(c.calls, call)
+}
+
+func (c *phaseCalls) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.Join(c.calls, "|")
+}
+
+func phaseHerdr(handle func(call string) (string, error)) (herdr, *phaseCalls) {
+	calls := &phaseCalls{}
+	return herdr{exec: func(_ context.Context, _, tool string, args ...string) (string, error) {
+		call := strings.Join(append([]string{tool}, args...), " ")
+		calls.add(call)
+		return handle(call)
+	}, pause: func(context.Context, time.Duration) error { return nil }}, calls
+}
+
+func TestRunPhaseInterruptedWhileWaiting(t *testing.T) {
+	t.Setenv("HC_TERMINAL_ID", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h, calls := phaseHerdr(func(call string) (string, error) {
+		switch call {
+		case "hc label t1 verdict=", "hc label a interrupted=true", "hc interrupt a", "hc interrupt t1":
+			return "", nil
+		case "hc ls --json":
+			return `{"terminals":[{"address":"a","parent":"t1","state":"live"}]}`, nil
+		case "hc get a --json", "hc get t1 --json":
+			return `{"status":{"state":"working"}}`, nil
+		case "hc wait t1 --timeout 120 --json":
+			cancel()
+			return "", context.Canceled
+		}
+		return "", errors.New("unexpected " + call)
+	})
+	err := h.runPhase(ctx, runInfo{Issue: "7", Worktree: t.TempDir()}, phase{Name: "implement"}, "t1")
+	if err == nil || !strings.Contains(err.Error(), "context canceled") || !strings.Contains(err.Error(), "Open it with hc attach t1") {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"hc label a interrupted=true", "hc interrupt a", "hc interrupt t1"} {
+		if !calls.has(want) {
+			t.Errorf("missing %q in %s", want, calls)
+		}
+	}
+}
+
+func finishedLead(call string) (string, bool) {
+	switch call {
+	case "hc wait t1 --timeout 120 --json":
+		return `{"reason":"status","status":"done","turn":1}`, true
+	case "hc get t1 --json":
+		return `{"labels":{"verdict":"done"},"status":{"state":"done"}}`, true
+	}
+	return "", false
+}
+
+func TestRunPhaseDoneWithUncommittedChanges(t *testing.T) {
+	t.Setenv("HC_TERMINAL_ID", "")
+	worktree := t.TempDir()
+	gitTest(t, worktree, "init")
+	put(t, filepath.Join(worktree, "untracked"), "x", 0o644)
+	h, _ := phaseHerdr(func(call string) (string, error) {
+		if out, ok := finishedLead(call); ok {
+			return out, nil
+		}
+		switch call {
+		case "hc label t1 verdict=", "hc send t1 Continue your interrupted task.":
+			return "", nil
+		case "hc ls --json":
+			return `{"terminals":[]}`, nil
+		}
+		return "", errors.New("unexpected " + call)
+	})
+	err := h.runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, phase{Name: "implement"}, "t1")
+	if err == nil || !strings.Contains(err.Error(), "uncommitted") {
+		t.Fatal(err)
+	}
+}
+
+func TestRunPhaseIgnoresFailedTerminalLabel(t *testing.T) {
+	t.Setenv("HC_TERMINAL_ID", "parent")
+	worktree := t.TempDir()
+	gitTest(t, worktree, "init")
+	h, calls := phaseHerdr(func(call string) (string, error) {
+		if out, ok := finishedLead(call); ok {
+			return out, nil
+		}
+		switch {
+		case call == "hc ls --json":
+			return `{"terminals":[]}`, nil
+		case strings.HasPrefix(call, "hc run "):
+			return `{"address":"t1"}`, nil
+		case strings.HasPrefix(call, "herdr-app do terminal.keep"):
+			return `{"pane":1}`, nil
+		case call == "hc keep t1 --off":
+			return "", nil
+		case strings.HasPrefix(call, "hc label parent "):
+			return "", errors.New("label failed")
+		}
+		return "", errors.New("unexpected " + call)
+	})
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
+	if err := h.runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(calls.String(), "hc label parent issue=7 phase=implement") {
+		t.Fatal(calls)
 	}
 }
