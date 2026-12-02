@@ -18,18 +18,22 @@ func (r githubRepo) gh(ctx context.Context, args ...string) (string, error) {
 }
 
 func (r githubRepo) branch(ctx context.Context, issue, issueID string) (string, error) {
-	out, err := r.gh(ctx, "pr", "list", "--state", "open", "--limit", "1000", "--json", "headRefName,closingIssuesReferences")
+	out, err := r.gh(ctx, "pr", "list", "--state", "open", "--limit", "1000", "--json", "headRefName,isCrossRepository,closingIssuesReferences")
 	if err != nil {
 		return "", err
 	}
 	var pulls []struct {
 		HeadRefName             string
+		IsCrossRepository       bool
 		ClosingIssuesReferences []struct{ ID string }
 	}
 	if err := json.Unmarshal([]byte(out), &pulls); err != nil {
 		return "", err
 	}
 	for _, pr := range pulls {
+		if pr.IsCrossRepository {
+			continue
+		}
 		for _, ref := range pr.ClosingIssuesReferences {
 			if ref.ID == issueID {
 				return pr.HeadRefName, nil

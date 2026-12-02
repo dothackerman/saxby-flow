@@ -28,7 +28,7 @@ func TestPrepareRun(t *testing.T) {
 case "$1 $2" in
  'issue view') printf '{"id":"I_target","state":"%s"}\n' "${ISSUE_STATE:-OPEN}" ;;
  'repo view') echo main ;;
- 'pr list') case " $* " in *' --limit 1000 '*) echo '[{"headRefName":"wrong-repo","closingIssuesReferences":[{"id":"I_elsewhere","number":42}]},{"headRefName":"feature/42","closingIssuesReferences":[{"id":"I_target","number":42}]}]' ;; *) exit 1;; esac ;;
+ 'pr list') case " $* " in *' --limit 1000 '*) echo '[{"headRefName":"fork-branch","isCrossRepository":true,"closingIssuesReferences":[{"id":"I_target","number":42}]},{"headRefName":"wrong-repo","closingIssuesReferences":[{"id":"I_elsewhere","number":42}]},{"headRefName":"feature/42","closingIssuesReferences":[{"id":"I_target","number":42}]}]' ;; *) exit 1;; esac ;;
  *) exit 1 ;;
 esac
 `, 0o755)
