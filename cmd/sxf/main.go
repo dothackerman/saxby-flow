@@ -11,6 +11,7 @@ var version = "0.1.0"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	context.AfterFunc(ctx, stop)
 	err := dispatch(ctx, os.Args[1:])
 	stop()
 	if err != nil {
