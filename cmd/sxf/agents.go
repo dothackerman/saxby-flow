@@ -9,8 +9,8 @@ import (
 )
 
 type runInfo struct {
-	Repo                                                githubRepo
-	Issue, Branch, BaseRef, Worktree, Worktrees, GitDir string
+	Repo                                                      githubRepo
+	Kind, Issue, Branch, BaseRef, Worktree, Worktrees, GitDir string
 }
 
 var (

@@ -47,8 +47,9 @@ func runCommand(ctx context.Context, inv invocation) error {
 	started := time.Now()
 	run, err := prepareRun(ctx, root, inv.Issue)
 	if err != nil {
-		return err
+		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
+	run.Kind = inv.Kind
 	if err := checkSkills(run.Worktree, phases); err != nil {
 		return err
 	}
@@ -65,7 +66,7 @@ func runCommand(ctx context.Context, inv invocation) error {
 	if inv.Resume && inv.Phase == "" {
 		start, lead, err = h.resumePoint(ctx, run, phases)
 		if err != nil {
-			return unnamedPhase(err, config)
+			return stoppedBeforeAgents(ctx, inv.Issue, unnamedPhase(err, config))
 		}
 	}
 	for _, p := range phases[start:] {
@@ -76,13 +77,34 @@ func runCommand(ctx context.Context, inv invocation) error {
 	}
 	url, err := run.Repo.gh(ctx, "pr", "view", run.Branch, "--json", "url", "-q", ".url")
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return fmt.Errorf("run #%s: all phases are done. Stopped before looking up the pull request", inv.Issue)
 	}
 	if err != nil {
 		url = "none found for branch " + run.Branch
 	}
 	say("run #%s: done in %s. PR: %s", inv.Issue, time.Since(started).Truncate(time.Second), url)
 	return nil
+}
+
+func stoppedBeforeAgents(ctx context.Context, issue string, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("run #%s: stopped before an agent started", issue)
+	}
+	return err
+}
+
+func interruptNotice(phase string) string {
+	return fmt.Sprintf("phase %s: Ctrl-C received. Interrupting the lead agent and its sub-agents. This takes 15 to 60 seconds. They stay open in herdr.\n"+
+		"phase %[1]s: Press Ctrl-C again to stop sxf at once. Agents not yet interrupted then keep working and nothing watches them.", phase)
+}
+
+func stoppedError(run runInfo, phase, address string, interruptErr error) error {
+	lines := []string{fmt.Sprintf("run #%s: stopped in phase %s. The agents are interrupted and stay open in herdr.", run.Issue, phase)}
+	if interruptErr != nil {
+		lines = []string{fmt.Sprintf("run #%s: stopped in phase %s, but interrupting the agents failed. Some may still be working.", run.Issue, phase), interruptErr.Error()}
+	}
+	lines = append(lines, "Open the lead agent: hc attach "+address, fmt.Sprintf("Continue the run: ./sxf %s %s --resume", run.Kind, run.Issue))
+	return errors.New(strings.Join(lines, "\n"))
 }
 
 func checkClean(ctx context.Context, worktree string) error {
@@ -99,15 +121,17 @@ func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address strin
 	if fresh {
 		address, err = h.start(ctx, p, run)
 		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("run #%s: stopped before the lead agent of phase %s started", run.Issue, p.Name)
+			}
 			return err
 		}
 	}
 	defer func() {
 		if ctx.Err() != nil {
-			say("phase %s: interrupting agents", p.Name)
-			err = errors.Join(ctx.Err(), h.interruptAgents(context.WithoutCancel(ctx), address))
-		}
-		if err != nil {
+			say("%s", interruptNotice(p.Name))
+			err = stoppedError(run, p.Name, address, h.interruptAgents(context.WithoutCancel(ctx), address))
+		} else if err != nil {
 			err = fmt.Errorf("phase %s: %w. Open it with hc attach %s", p.Name, err, address)
 		}
 	}()

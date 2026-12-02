@@ -152,14 +152,96 @@ func TestRunPhaseInterruptedWhileWaiting(t *testing.T) {
 		}
 		return "", errors.New("unexpected " + call)
 	})
-	err := h.runPhase(ctx, runInfo{Issue: "7", Worktree: t.TempDir()}, phase{Name: "implement"}, "t1")
-	if err == nil || !strings.Contains(err.Error(), "context canceled") || !strings.Contains(err.Error(), "Open it with hc attach t1") {
+	err := h.runPhase(ctx, runInfo{Kind: "ticket", Issue: "7", Worktree: t.TempDir()}, phase{Name: "implement"}, "t1")
+	want := "run #7: stopped in phase implement. The agents are interrupted and stay open in herdr.\n" +
+		"Open the lead agent: hc attach t1\n" +
+		"Continue the run: ./sxf ticket 7 --resume"
+	if err == nil || err.Error() != want {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"hc label a interrupted=true", "hc interrupt a", "hc interrupt t1"} {
 		if !calls.has(want) {
 			t.Errorf("missing %q in %s", want, calls)
 		}
+	}
+}
+
+func TestRunPhaseInterruptFailureIsReported(t *testing.T) {
+	t.Setenv("HC_TERMINAL_ID", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h, _ := phaseHerdr(func(call string) (string, error) {
+		switch call {
+		case "hc label t1 verdict=", "hc send t1 Continue your interrupted task.":
+			return "", nil
+		case "hc interrupt t1":
+			return "", errors.New("interrupt failed")
+		case "hc ls --json":
+			return `{"terminals":[]}`, nil
+		case "hc get t1 --json":
+			return `{"status":{"state":"idle"}}`, nil
+		case "hc wait t1 --timeout 120 --json":
+			cancel()
+			return "", context.Canceled
+		}
+		return "", errors.New("unexpected " + call)
+	})
+	err := h.runPhase(ctx, runInfo{Kind: "spec", Issue: "7", Worktree: t.TempDir()}, phase{Name: "review"}, "t1")
+	for _, want := range []string{"stopped in phase review, but interrupting the agents failed", "interrupt failed", "hc attach t1", "./sxf spec 7 --resume"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("want %q in %v", want, err)
+		}
+	}
+}
+
+func TestRunPhaseStoppedBeforeLeadStarted(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	h, calls := phaseHerdr(func(call string) (string, error) { return "", context.Canceled })
+	err := h.runPhase(ctx, runInfo{Kind: "ticket", Issue: "7"}, phase{Name: "review"}, "")
+	if err == nil || err.Error() != "run #7: stopped before the lead agent of phase review started" || strings.Contains(calls.String(), "hc run") {
+		t.Fatal(err, calls)
+	}
+}
+
+func TestInterruptNotice(t *testing.T) {
+	got := interruptNotice("implement")
+	for _, want := range []string{"phase implement: Ctrl-C received", "lead agent and its sub-agents", "15 to 60 seconds", "stay open in herdr", "Press Ctrl-C again to stop sxf at once", "not yet interrupted then keep working and nothing watches them"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+	if lines := strings.Split(got, "\n"); len(lines) != 2 || !strings.HasPrefix(lines[1], "phase implement: ") {
+		t.Errorf("lines: %q", lines)
+	}
+}
+
+func TestStoppedBeforeAgents(t *testing.T) {
+	failure := errors.New("git fetch: signal: interrupt")
+	ctx, cancel := context.WithCancel(t.Context())
+	if got := stoppedBeforeAgents(ctx, "7", failure); got != failure {
+		t.Fatal(got)
+	}
+	cancel()
+	got := stoppedBeforeAgents(ctx, "7", failure)
+	if got == nil || got.Error() != "run #7: stopped before an agent started" {
+		t.Fatal(got)
+	}
+}
+
+func TestRunStoppedBeforeAnyAgent(t *testing.T) {
+	bin := t.TempDir()
+	put(t, filepath.Join(bin, "git"), "#!/bin/sh\nkill -INT $$\n", 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	root := t.TempDir()
+	put(t, filepath.Join(root, ".sxf/config/ticket.md"), "## implement\nskill: sxf-implement\nlead: opus:high\n", 0o644)
+	t.Chdir(root)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	err := dispatch(ctx, []string{"ticket", "7"})
+	if err == nil || err.Error() != "run #7: stopped before an agent started" {
+		t.Fatal(err)
 	}
 }
 
