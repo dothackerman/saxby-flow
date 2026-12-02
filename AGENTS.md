@@ -10,7 +10,7 @@ Issues live in GitHub Issues for dothackerman/saxby-flow (use the `gh` CLI). See
 
 ### Triage labels
 
-Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
+Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. Skip issues labelled `horizon`. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
