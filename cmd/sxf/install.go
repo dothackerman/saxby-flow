@@ -31,7 +31,38 @@ func originURL(ctx context.Context, dir string) (string, error) {
 	if host, path, ok := strings.Cut(remote, ":"); ok && !strings.Contains(host, "/") && !strings.HasPrefix(path, "//") {
 		remote = "ssh://" + host + "/" + path
 	}
-	return remote, nil
+	rest, ok := strings.CutPrefix(remote, "ssh://")
+	if !ok {
+		return remote, nil
+	}
+	authority, path, _ := strings.Cut(rest, "/")
+	user, hostPort := "", authority
+	if i := strings.LastIndex(authority, "@"); i >= 0 {
+		user, hostPort = authority[:i+1], authority[i+1:]
+	}
+	host, port := hostPort, ""
+	if !strings.HasPrefix(hostPort, "[") {
+		if h, p, found := strings.Cut(hostPort, ":"); found {
+			host, port = h, ":"+p
+		}
+	}
+	if host == "" || strings.HasPrefix(host, "[") || strings.HasPrefix(host, "-") {
+		return remote, nil
+	}
+	out, err := command(ctx, dir, "ssh", "-G", "--", user+host)
+	if err != nil {
+		return remote, nil
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		if name, found := strings.CutPrefix(line, "hostname "); found && strings.TrimSpace(name) != "" {
+			host = strings.TrimSpace(name)
+			break
+		}
+	}
+	if strings.EqualFold(host, "ssh.github.com") {
+		host = "github.com"
+	}
+	return "ssh://" + user + host + port + "/" + path, nil
 }
 
 func install(ctx context.Context, dir string) error {

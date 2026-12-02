@@ -99,3 +99,51 @@ func TestInstallAndReinstall(t *testing.T) {
 		t.Fatalf("missing binary: %q %v", got, err)
 	}
 }
+
+func TestOriginURL(t *testing.T) {
+	bin := t.TempDir()
+	put(t, filepath.Join(bin, "ssh"), `#!/bin/sh
+[ "$1" = -G ] || exit 1
+case "$3" in
+ *over-443) printf 'user git\nhostname ssh.github.com\nport 443\n' ;;
+ *) printf 'user git\nhostname github.com\nport 22\n' ;;
+esac
+`, 0o755)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitOnly := t.TempDir()
+	if err := os.Symlink(realGit, filepath.Join(gitOnly, "git")); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, origin, want string
+		noSSH              bool
+	}{
+		{"scp alias", "github-work:me/app.git", "ssh://github.com/me/app.git", false},
+		{"scp alias with user", "git@github-work:me/app.git", "ssh://git@github.com/me/app.git", false},
+		{"ssh url", "ssh://git@github-work/me/app.git", "ssh://git@github.com/me/app.git", false},
+		{"ssh url with port", "ssh://git@github-work:2222/me/app.git", "ssh://git@github.com:2222/me/app.git", false},
+		{"ssh over port 443", "git@over-443:me/app.git", "ssh://git@github.com/me/app.git", false},
+		{"https", "https://github.com/me/app.git", "https://github.com/me/app.git", false},
+		{"no ssh", "git@github-work:me/app.git", "ssh://git@github-work/me/app.git", true},
+		{"no ssh url", "ssh://github-work/me/app.git", "ssh://github-work/me/app.git", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			gitTest(t, dir, "init", "-q")
+			gitTest(t, dir, "remote", "add", "origin", tt.origin)
+			path := gitOnly
+			if !tt.noSSH {
+				path = bin + ":" + gitOnly
+			}
+			t.Setenv("PATH", path)
+			got, err := originURL(t.Context(), dir)
+			if err != nil || got != tt.want {
+				t.Fatalf("got %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+}
