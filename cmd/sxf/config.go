@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 type (
@@ -81,6 +82,9 @@ func parseConfig(source string) ([]phase, error) {
 			continue
 		}
 		if key == "skill" {
+			if value == "." || value == ".." || strings.ContainsAny(value, "/\\") || strings.ContainsFunc(value, unicode.IsSpace) {
+				report(i+1, "invalid skill "+value)
+			}
 			current.Skill = value
 			continue
 		}

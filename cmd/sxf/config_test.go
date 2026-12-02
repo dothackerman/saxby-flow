@@ -25,6 +25,17 @@ func TestConfigReportsAllErrors(t *testing.T) {
 			t.Errorf("missing %q in %v", message, err)
 		}
 	}
+	for _, skill := range []string{"../x", "a/b", "..", ".", "a\\b", "a b"} {
+		_, err := parseConfig("## a\nskill: " + skill + "\nlead: m:e\n")
+		if err == nil || !strings.Contains(err.Error(), "line 2: invalid skill "+skill) || strings.Contains(err.Error(), "missing") {
+			t.Errorf("skill %q: %v", skill, err)
+		}
+	}
+	for _, skill := range []string{"sxf-code-review", "build", "My_Skill.v2"} {
+		if _, err := parseConfig("## a\nskill: " + skill + "\nlead: m:e\n"); err != nil {
+			t.Errorf("skill %q: %v", skill, err)
+		}
+	}
 	if _, err := parseConfig("# Notes\n"); err == nil || !strings.Contains(err.Error(), "line 1: no phase") {
 		t.Fatal(err)
 	}
