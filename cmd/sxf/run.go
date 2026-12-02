@@ -60,7 +60,7 @@ func runCommand(ctx context.Context, inv invocation) error {
 		}
 		say("phase %s: %s", p.Name, strings.Join(settings, ", "))
 	}
-	h := herdr{exec: command, pause: sleep}
+	h := herdr{exec: herdrCommand, pause: sleep}
 	lead := ""
 	if inv.Resume && inv.Phase == "" {
 		start, lead, err = h.resumePoint(ctx, run, phases)
