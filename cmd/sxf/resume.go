@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -97,4 +99,41 @@ func (h herdr) interruptAgents(ctx context.Context, address string) error {
 		problems = append(problems, err)
 	}
 	return errors.Join(problems...)
+}
+
+type noPhaseError struct{ name string }
+
+func (e *noPhaseError) Error() string { return fmt.Sprintf("no phase is named %q", e.name) }
+
+func unnamedPhase(err error, config string) error {
+	if missing, ok := errors.AsType[*noPhaseError](err); ok {
+		return fmt.Errorf("no phase is named %q in %s", missing.name, config)
+	}
+	return err
+}
+
+func phaseIndex(phases []phase, name string) (int, error) {
+	i := slices.IndexFunc(phases, func(p phase) bool { return p.Name == name })
+	if i < 0 {
+		return 0, &noPhaseError{name}
+	}
+	return i, nil
+}
+
+func (h herdr) resumePoint(ctx context.Context, run runInfo, phases []phase) (start int, lead string, err error) {
+	latest, err := h.latestLead(ctx, run)
+	if err != nil {
+		return 0, "", err
+	}
+	start, err = phaseIndex(phases, latest.Labels["phase"])
+	if err != nil {
+		return 0, "", err
+	}
+	if latest.Labels["verdict"] != "done" {
+		return start, latest.Address, nil
+	}
+	if err := checkClean(ctx, run.Worktree); err != nil {
+		return 0, "", fmt.Errorf("phase %s: %w. Open it with hc attach %s", phases[start].Name, err, latest.Address)
+	}
+	return start + 1, "", nil
 }

@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 )
 
 var version = "0.1.0"
@@ -38,5 +40,40 @@ func dispatch(ctx context.Context, args []string) error {
 		fmt.Println("git push")
 		return nil
 	}
-	return runCommand(ctx, args)
+	inv, err := parseArgs(args)
+	if err != nil {
+		return err
+	}
+	return runCommand(ctx, inv)
+}
+
+type invocation struct {
+	Kind, Issue string
+	Resume      bool
+	Phase       string
+}
+
+func parseArgs(args []string) (invocation, error) {
+	usage := errors.New("usage: sxf ticket|spec <number> [--resume [<phase>]] | sxf install | sxf --version")
+	if len(args) < 2 || len(args) > 4 || (args[0] != "ticket" && args[0] != "spec") {
+		return invocation{}, usage
+	}
+	number, err := strconv.ParseUint(args[1], 10, 64)
+	if err != nil || number == 0 {
+		return invocation{}, usage
+	}
+	inv := invocation{Kind: args[0], Issue: strconv.FormatUint(number, 10)}
+	if len(args) > 2 {
+		if args[2] != "--resume" {
+			return invocation{}, usage
+		}
+		inv.Resume = true
+	}
+	if len(args) == 4 {
+		if args[3] == "" {
+			return invocation{}, usage
+		}
+		inv.Phase = args[3]
+	}
+	return inv, nil
 }

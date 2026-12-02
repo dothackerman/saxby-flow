@@ -84,3 +84,54 @@ func TestInterruptAgents(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestResumePoint(t *testing.T) {
+	phases := []phase{{Name: "implement"}, {Name: "review"}}
+	run := func(worktree string) runInfo { return runInfo{Issue: "42", Worktree: worktree} }
+	const ls = "hc ls --json --label issue=42 --label lead=true"
+	lead := func(worktree, labels string) []reply {
+		return []reply{{ls, `{"terminals":[{"state":"live","cwd":"` + worktree + `","address":"t1"}]}`, nil}, {"hc get t1 --json", `{"labels":` + labels + `}`, nil}}
+	}
+	for _, tc := range []struct {
+		name, labels string
+		start        int
+		address      string
+	}{
+		{"working", `{"phase":"implement"}`, 0, "t1"},
+		{"done", `{"phase":"implement","verdict":"done"}`, 1, ""},
+		{"last done", `{"phase":"review","verdict":"done"}`, 2, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worktree := t.TempDir()
+			gitTest(t, worktree, "init")
+			h := scripted(t, lead(worktree, tc.labels)...)
+			start, address, err := h.resumePoint(t.Context(), run(worktree), phases)
+			if err != nil || start != tc.start || address != tc.address {
+				t.Fatal(start, address, err)
+			}
+		})
+	}
+	t.Run("no lead", func(t *testing.T) {
+		h := scripted(t, reply{ls, `{"terminals":[]}`, nil})
+		if _, _, err := h.resumePoint(t.Context(), run("/work"), phases); err == nil || !strings.Contains(err.Error(), "--resume <phase>") {
+			t.Fatal(err)
+		}
+	})
+	t.Run("unknown phase", func(t *testing.T) {
+		h := scripted(t, lead("/work", `{"phase":"gone"}`)...)
+		_, _, err := h.resumePoint(t.Context(), run("/work"), phases)
+		if missing, ok := errors.AsType[*noPhaseError](err); !ok || missing.name != "gone" {
+			t.Fatal(err)
+		}
+	})
+	t.Run("dirty", func(t *testing.T) {
+		worktree := t.TempDir()
+		gitTest(t, worktree, "init")
+		put(t, worktree+"/untracked", "x", 0o644)
+		h := scripted(t, lead(worktree, `{"phase":"implement","verdict":"done"}`)...)
+		_, _, err := h.resumePoint(t.Context(), run(worktree), phases)
+		if err == nil || !strings.Contains(err.Error(), "uncommitted") || !strings.Contains(err.Error(), "hc attach t1") {
+			t.Fatal(err)
+		}
+	})
+}
