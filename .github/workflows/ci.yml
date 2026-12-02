@@ -1,0 +1,56 @@
+name: CI
+on:
+  pull_request:
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'lint/**'
+      - '.golangci.yml'
+      - '.custom-gcl.yml'
+      - 'lint.sh'
+      - 'assets/**'
+      - 'cmd/sxf/instructions/**'
+      - '.github/workflows/ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'lint/**'
+      - '.golangci.yml'
+      - '.custom-gcl.yml'
+      - 'lint.sh'
+      - 'assets/**'
+      - 'cmd/sxf/instructions/**'
+      - '.github/workflows/ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - id: go
+        run: echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+      - id: gcl
+        uses: actions/cache@v6
+        with:
+          path: bin/custom-gcl
+          key: custom-gcl-${{ steps.go.outputs.version }}-${{ hashFiles('.custom-gcl.yml', 'lint/**') }}
+      # A fresh checkout makes every source file newer than the restored binary, so lint.sh would rebuild it.
+      - if: steps.gcl.outputs.cache-hit == 'true'
+        run: touch bin/custom-gcl
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: ./lint.sh --check
