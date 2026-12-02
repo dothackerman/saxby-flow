@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -81,5 +82,40 @@ func TestLeadNames(t *testing.T) {
 	got := nextName(base, []terminal{{Name: base, State: "live"}, {Name: base[:30] + "-2", State: "live"}, {Name: base[:30] + "-3", State: "finished"}})
 	if got != base[:30]+"-3" {
 		t.Fatal(got)
+	}
+}
+
+func TestChildrenSkipsVanishedTerminals(t *testing.T) {
+	const list = `{"terminals":[{"address":"t2","parent":"t1","state":"live"},{"address":"t3","parent":"t1","state":"live"},{"address":"t4","parent":"t1","state":"live"}]}`
+	notFound := exec.Command("sh", "-c", "exit 3").Run()
+	finished := exec.Command("sh", "-c", "exit 11").Run()
+	h := scripted(t,
+		reply{"hc ls --json", list, nil},
+		reply{"hc get t2 --json", "", fmt.Errorf("hc get: %w", notFound)},
+		reply{"hc get t3 --json", `{"address":"t3","status":{"state":"working"}}`, nil},
+		reply{"hc get t4 --json", "", finished})
+	children, err := h.children(t.Context(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(children) != 1 || children[0].Address != "t3" {
+		t.Errorf("children = %+v", children)
+	}
+}
+
+func TestChildrenReportsOtherFailures(t *testing.T) {
+	blocked := exec.Command("sh", "-c", "exit 9").Run()
+	boom := errors.New("boom")
+	h := scripted(t,
+		reply{"hc ls --json", `{"terminals":[{"address":"t2","parent":"t1","state":"live"},{"address":"t3","parent":"t1","state":"live"},{"address":"t4","parent":"t1","state":"live"}]}`, nil},
+		reply{"hc get t2 --json", "", boom},
+		reply{"hc get t3 --json", "", blocked},
+		reply{"hc get t4 --json", `{"address":"t4"}`, nil})
+	children, err := h.children(t.Context(), "t1")
+	if !errors.Is(err, boom) || !exitCode(err, 9) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(children) != 1 {
+		t.Errorf("children = %+v", children)
 	}
 }

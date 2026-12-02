@@ -69,6 +69,9 @@ func (h herdr) children(ctx context.Context, parent string) ([]terminal, error) 
 			continue
 		}
 		child, err := h.get(ctx, t.Address)
+		if exitCode(err, 3) || exitCode(err, 11) {
+			continue
+		}
 		if err != nil {
 			problems = append(problems, err)
 			continue
