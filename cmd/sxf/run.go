@@ -19,7 +19,7 @@ func logLines(w io.Writer, message string) {
 
 func say(format string, args ...any) { logLines(os.Stdout, fmt.Sprintf(format, args...)) }
 
-func runCommand(ctx context.Context, inv invocation) error {
+func runCommand(ctx context.Context, inv invocation, h herdr) error {
 	root, err := os.Getwd()
 	if err != nil {
 		return err
@@ -61,7 +61,6 @@ func runCommand(ctx context.Context, inv invocation) error {
 		}
 		say("phase %s: %s", p.Name, strings.Join(settings, ", "))
 	}
-	h := herdr{exec: herdrCommand, pause: sleep}
 	lead := ""
 	if inv.Resume && inv.Phase == "" {
 		start, lead, err = h.resumePoint(ctx, run, phases)

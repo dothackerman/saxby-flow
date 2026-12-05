@@ -7,12 +7,22 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
 
+func leadLaunches(calls []string) []string {
+	var launches []string
+	for _, call := range calls {
+		if strings.HasPrefix(call, "hc run ") {
+			launches = append(launches, call)
+		}
+	}
+	return launches
+}
+
 func TestRunThroughCLI(t *testing.T) {
+	t.Setenv("HC_TERMINAL_ID", "")
 	tmp := t.TempDir()
 	root := filepath.Join(tmp, "repo")
 	gitTest(t, tmp, "init", "--bare", "-b", "main", "origin")
@@ -33,29 +43,31 @@ case "$1 $2" in
  *) exit 1 ;;
 esac
 `, 0o755)
-	put(t, filepath.Join(tmp, "hc"), `#!/bin/sh
-case "$1" in
- ls) if [ "$#" -gt 2 ] && [ -n "$RESUME_AT" ]; then printf '{"hidden_finished":0,"terminals":[{"address":"t1","agent":"claude-code","state":"live","status":"done","turn":1,"cwd":"%s-worktrees/issue-7"}]}\n' "$PWD"; else echo '{"terminals":[]}'; fi ;;
- run) printf '%s\n' "$@" >> "$CALLS"; echo '{"address":"t1"}' ;;
- wait) echo '{"reason":"status","turn":1,"status":"done"}' ;;
- get) printf '{"created_ms":1,"labels":{"phase":"%s","verdict":"done"}}\n' "$RESUME_AT" ;;
- keep|label) ;;
- *) exit 1 ;;
-esac
-`, 0o755)
-	put(t, filepath.Join(tmp, "herdr-app"), "#!/bin/sh\necho '{\"pane\":1}'\n", 0o755)
 	t.Setenv("PATH", tmp+":"+os.Getenv("PATH"))
-	calls := filepath.Join(tmp, "calls")
-	t.Setenv("CALLS", calls)
 	t.Chdir(root)
-	if err := dispatch(t.Context(), []string{"ticket", "7"}); err != nil {
+	worktree := root + "-worktrees/issue-7"
+	runTicket := func(hc *fakeHC, args ...string) error {
+		t.Helper()
+		inv, err := parseArgs(append([]string{"ticket", "7"}, args...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return runCommand(t.Context(), inv, hc.herdr())
+	}
+	finishes := func(address string) step {
+		return turnEnds(address, "done").label("verdict", "done")
+	}
+
+	hc := newFakeHC(t)
+	hc.expect(finishes("t1"), finishes("t2"))
+	if err := runTicket(hc); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(calls)
-	got := string(b)
-	if err != nil || !strings.Contains(got, "run7-implement") || !strings.Contains(got, "run7-review") || strings.Index(got, "run7-implement") > strings.Index(got, "run7-review") || strings.Count(got, "lead=true") != 2 {
-		t.Fatalf("launches: %s, %v", got, err)
+	launches := leadLaunches(hc.calls())
+	if len(launches) != 2 || !strings.Contains(launches[0], "run7-implement") || !strings.Contains(launches[1], "run7-review") || strings.Count(strings.Join(launches, " "), "lead=true") != 2 {
+		t.Fatalf("launches: %q", launches)
 	}
+
 	for _, tc := range []struct {
 		args     []string
 		previous string
@@ -68,9 +80,19 @@ esac
 		{[]string{"--resume"}, "implement", 1, ""},
 		{[]string{"--resume"}, "review", 0, ""},
 	} {
-		t.Setenv("RESUME_AT", tc.previous)
-		put(t, calls, "", 0o644)
-		err := dispatch(t.Context(), append([]string{"ticket", "7"}, tc.args...))
+		hc := newFakeHC(t)
+		next := "t1"
+		if tc.previous != "" {
+			hc.add(fakeTerm{
+				address: "t1", name: "run7-" + tc.previous, cwd: worktree, status: "done", createdMS: 1,
+				labels: map[string]string{"issue": "7", "lead": "true", "phase": tc.previous, "verdict": "done"},
+			})
+			next = "t2"
+		}
+		if tc.launches > 0 {
+			hc.expect(finishes(next))
+		}
+		err := runTicket(hc, tc.args...)
 		if tc.fail != "" {
 			if err == nil || !strings.Contains(err.Error(), tc.fail) {
 				t.Fatal(tc, err)
@@ -78,13 +100,15 @@ esac
 		} else if err != nil {
 			t.Fatal(tc, err)
 		}
-		b, err := os.ReadFile(calls)
-		if err != nil || strings.Count(string(b), "lead=true") != tc.launches || strings.Contains(string(b), "run7-implement") {
-			t.Fatalf("%v: %s %v", tc, b, err)
+		launches := leadLaunches(hc.calls())
+		if len(launches) != tc.launches || strings.Contains(strings.Join(launches, " "), "run7-implement") {
+			t.Fatalf("%v: %q", tc, launches)
 		}
 	}
-	put(t, root+"-worktrees/issue-7/uncommitted", "dirty", 0o644)
-	if err := dispatch(t.Context(), []string{"ticket", "7", "--resume"}); err == nil || !strings.Contains(err.Error(), "uncommitted") {
+	put(t, worktree+"/uncommitted", "dirty", 0o644)
+	hc = newFakeHC(t)
+	hc.add(fakeTerm{address: "t1", cwd: worktree, status: "done", labels: map[string]string{"issue": "7", "lead": "true", "phase": "review", "verdict": "done"}})
+	if err := runTicket(hc, "--resume"); err == nil || !strings.Contains(err.Error(), "uncommitted") {
 		t.Fatal(err)
 	}
 }
@@ -102,91 +126,49 @@ func TestBadRunInput(t *testing.T) {
 	}
 }
 
-type phaseCalls struct {
-	mu    sync.Mutex
-	calls []string
-}
-
-func (c *phaseCalls) add(call string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.calls = append(c.calls, call)
-}
-
-func (c *phaseCalls) has(call string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Contains(c.calls, call)
-}
-
-func (c *phaseCalls) String() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return strings.Join(c.calls, "|")
-}
-
-func phaseHerdr(handle func(call string) (string, error)) (herdr, *phaseCalls) {
-	calls := &phaseCalls{}
-	return herdr{exec: func(_ context.Context, _, tool string, args ...string) (string, error) {
-		call := strings.Join(append([]string{tool}, args...), " ")
-		calls.add(call)
-		return handle(call)
-	}, pause: func(context.Context, time.Duration) error { return nil }}, calls
-}
-
 func TestRunPhaseInterruptedWhileWaiting(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "")
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "t1", status: "working"})
+	hc.add(fakeTerm{address: "a", parent: "t1", status: "working"})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	h, calls := phaseHerdr(func(call string) (string, error) {
-		switch call {
-		case "hc label t1 verdict=", "hc label a interrupted=true", "hc interrupt a", "hc interrupt t1":
-			return "", nil
-		case "hc ls --json":
-			return `{"terminals":[{"address":"a","parent":"t1","state":"live"}]}`, nil
-		case "hc get a --json", "hc get t1 --json":
-			return `{"status":{"state":"working"}}`, nil
-		case "hc wait t1 --timeout 120 --json":
+	hc.onCall(func(call string) {
+		if call == "hc wait t1 --timeout 120 --json" {
 			cancel()
-			return "", context.Canceled
 		}
-		return "", errors.New("unexpected " + call)
 	})
-	err := h.runPhase(ctx, runInfo{Kind: "ticket", Issue: "7", Worktree: t.TempDir()}, phase{Name: "implement"}, "t1")
+	err := hc.herdr().runPhase(ctx, runInfo{Kind: "ticket", Issue: "7", Worktree: t.TempDir()}, phase{Name: "implement"}, "t1")
 	want := "run #7: stopped in phase implement. The agents are interrupted and stay open in herdr.\n" +
 		"Open the lead agent: hc attach t1\n" +
 		"Continue the run: ./sxf ticket 7 --resume"
 	if err == nil || err.Error() != want {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"hc label a interrupted=true", "hc interrupt a", "hc interrupt t1"} {
-		if !calls.has(want) {
-			t.Errorf("missing %q in %s", want, calls)
+	if hc.term("a").labels["interrupted"] != "true" {
+		t.Error("the working sub-agent is not marked as interrupted")
+	}
+	calls := hc.calls()
+	for _, want := range []string{"hc interrupt a", "hc interrupt t1"} {
+		if !slices.Contains(calls, want) {
+			t.Errorf("missing %q in %q", want, calls)
 		}
 	}
 }
 
 func TestRunPhaseInterruptFailureIsReported(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "")
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "t1", status: "idle"})
+	hc.breaks("hc interrupt t1", errors.New("interrupt failed"))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	h, _ := phaseHerdr(func(call string) (string, error) {
-		switch call {
-		case "hc label t1 verdict=", "hc send t1 Continue your interrupted task.":
-			return "", nil
-		case "hc interrupt t1":
-			return "", errors.New("interrupt failed")
-		case "hc ls --json":
-			return `{"terminals":[]}`, nil
-		case "hc get t1 --json":
-			return `{"status":{"state":"idle"}}`, nil
-		case "hc wait t1 --timeout 120 --json":
+	hc.onCall(func(call string) {
+		if call == "hc wait t1 --timeout 120 --json" {
 			cancel()
-			return "", context.Canceled
 		}
-		return "", errors.New("unexpected " + call)
 	})
-	err := h.runPhase(ctx, runInfo{Kind: "spec", Issue: "7", Worktree: t.TempDir()}, phase{Name: "review"}, "t1")
+	err := hc.herdr().runPhase(ctx, runInfo{Kind: "spec", Issue: "7", Worktree: t.TempDir()}, phase{Name: "review"}, "t1")
 	for _, want := range []string{"stopped in phase review, but interrupting the agents failed", "interrupt failed", "hc attach t1", "./sxf spec 7 --resume"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("want %q in %v", want, err)
@@ -195,12 +177,12 @@ func TestRunPhaseInterruptFailureIsReported(t *testing.T) {
 }
 
 func TestRunPhaseStoppedBeforeLeadStarted(t *testing.T) {
+	hc := newFakeHC(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	h, calls := phaseHerdr(func(call string) (string, error) { return "", context.Canceled })
-	err := h.runPhase(ctx, runInfo{Kind: "ticket", Issue: "7"}, phase{Name: "review"}, "")
-	if err == nil || err.Error() != "run #7: stopped before the lead agent of phase review started" || strings.Contains(calls.String(), "hc run") {
-		t.Fatal(err, calls)
+	err := hc.herdr().runPhase(ctx, runInfo{Kind: "ticket", Issue: "7"}, phase{Name: "review"}, "")
+	if err == nil || err.Error() != "run #7: stopped before the lead agent of phase review started" || len(leadLaunches(hc.calls())) != 0 {
+		t.Fatal(err, hc.calls())
 	}
 }
 
@@ -245,34 +227,15 @@ func TestRunStoppedBeforeAnyAgent(t *testing.T) {
 	}
 }
 
-func finishedLead(call string) (string, bool) {
-	switch call {
-	case "hc wait t1 --timeout 120 --json":
-		return `{"reason":"status","status":"done","turn":1}`, true
-	case "hc get t1 --json":
-		return `{"labels":{"verdict":"done"},"status":{"state":"done"}}`, true
-	}
-	return "", false
-}
-
 func TestRunPhaseDoneWithUncommittedChanges(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "")
 	worktree := t.TempDir()
 	gitTest(t, worktree, "init")
 	put(t, filepath.Join(worktree, "untracked"), "x", 0o644)
-	h, _ := phaseHerdr(func(call string) (string, error) {
-		if out, ok := finishedLead(call); ok {
-			return out, nil
-		}
-		switch call {
-		case "hc label t1 verdict=", "hc send t1 Continue your interrupted task.":
-			return "", nil
-		case "hc ls --json":
-			return `{"terminals":[]}`, nil
-		}
-		return "", errors.New("unexpected " + call)
-	})
-	err := h.runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, phase{Name: "implement"}, "t1")
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "t1", status: "done"})
+	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
+	err := hc.herdr().runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, phase{Name: "implement"}, "t1")
 	if err == nil || !strings.Contains(err.Error(), "uncommitted") {
 		t.Fatal(err)
 	}
@@ -282,29 +245,16 @@ func TestRunPhaseIgnoresFailedTerminalLabel(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "parent")
 	worktree := t.TempDir()
 	gitTest(t, worktree, "init")
-	h, calls := phaseHerdr(func(call string) (string, error) {
-		if out, ok := finishedLead(call); ok {
-			return out, nil
-		}
-		switch {
-		case call == "hc ls --json":
-			return `{"terminals":[]}`, nil
-		case strings.HasPrefix(call, "hc run "):
-			return `{"address":"t1"}`, nil
-		case strings.HasPrefix(call, "herdr-app do terminal.keep"):
-			return `{"pane":1}`, nil
-		case call == "hc keep t1 --off":
-			return "", nil
-		case strings.HasPrefix(call, "hc label parent "):
-			return "", errors.New("label failed")
-		}
-		return "", errors.New("unexpected " + call)
-	})
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "parent"})
+	const label = "hc label parent issue=7 phase=implement where=#7 implement"
+	hc.breaks(label, errors.New("label failed"))
+	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
 	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
-	if err := h.runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, ""); err != nil {
+	if err := hc.herdr().runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(calls.String(), "hc label parent issue=7 phase=implement") {
-		t.Fatal(calls)
+	if !slices.Contains(hc.calls(), label) {
+		t.Fatal(hc.calls())
 	}
 }

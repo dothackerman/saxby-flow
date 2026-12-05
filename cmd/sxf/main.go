@@ -44,7 +44,7 @@ func dispatch(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return runCommand(ctx, inv)
+	return runCommand(ctx, inv, herdr{exec: herdrCommand, pause: sleep})
 }
 
 type invocation struct {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,9 @@ import (
 )
 
 const recordingsDir = "testdata/hc"
+
+//go:embed testdata/hc
+var recordedFiles embed.FS
 
 type sample struct {
 	Args   []string        `json:"args"`
@@ -298,6 +302,8 @@ func TestRecordHC(t *testing.T) {
 	rc.do("label", unnamed, "note=x")
 	rc.do("label", sub, "interrupted=true")
 	rc.do("label", sub, "interrupted=")
+	rc.do("keep", plain, "--off")
+	rc.do("keep", lead, "--off")
 	rc.do("keep", sub, "--off")
 	rc.do("send", lead, "Continue your interrupted task.")
 	rc.do("send", plain, "Continue your interrupted task.")
@@ -442,8 +448,8 @@ func loadRecordings(t testing.TB) map[string]*recording {
 	t.Helper()
 	all := map[string]*recording{}
 	for _, name := range []string{"ls", "get", "run", "wait", "label", "send", "interrupt", "keep", "errors"} {
-		path := filepath.Join(recordingsDir, name+".json")
-		data, err := os.ReadFile(path)
+		path := recordingsDir + "/" + name + ".json"
+		data, err := recordedFiles.ReadFile(path)
 		if err != nil {
 			t.Fatalf("%v. Record with SXF_RECORD_HC=1 go test ./cmd/sxf -run TestRecordHC", err)
 		}
