@@ -48,11 +48,8 @@ jobs:
       - id: gcl
         uses: actions/cache@v6
         with:
-          path: bin/custom-gcl
+          path: .git/custom-gcl-*
           key: custom-gcl-${{ steps.go.outputs.version }}-${{ hashFiles('.custom-gcl.yml', 'lint/**') }}
-      # A fresh checkout makes every source file newer than the restored binary, so lint.sh would rebuild it.
-      - if: steps.gcl.outputs.cache-hit == 'true'
-        run: touch bin/custom-gcl
       - run: go vet ./...
       - run: go test -race ./...
       - run: ./lint.sh --check
