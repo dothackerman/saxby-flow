@@ -1,0 +1,14 @@
+[
+  {
+    "args": [
+      "interrupt",
+      "t3"
+    ],
+    "exit": 0,
+    "stdout": {
+      "key": "ctrl+c",
+      "outcome": "exited"
+    },
+    "stderr": ""
+  }
+]

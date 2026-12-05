@@ -1,0 +1,300 @@
+package main
+
+import (
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+type spec struct {
+	name, parent, behaviour string
+	labels                  map[string]string
+	rm                      bool
+}
+
+type world struct {
+	h       herdr
+	work    string
+	spawn   func(spec) string
+	script  func(...step)
+	answers func() []rawAnswer
+}
+
+func programFor(behaviour string) []string {
+	switch behaviour {
+	case "working":
+		return program(report("working"))
+	case "reports":
+		return program(report("working"), "sleep 1", report("done"))
+	case "cycles":
+		return program(report("working"), "sleep 0.5", report("done"), "sleep 0.5", report("working"), "sleep 0.5", report("done"))
+	case "brief":
+		return program(report("working"), "sleep 2", report("done"))
+	case "ends":
+		return []string{"--", "sh", "-c", "sleep 1"}
+	}
+	return []string{"--", "sleep", "120"}
+}
+
+func spawnArgs(work string, s spec) []string {
+	args := []string{"run", "--json", "--bg", "--outlive-parent", "--name", "sxfprobe-" + s.name, "--cwd", work}
+	if s.parent == "" {
+		args = append(args, "--no-parent")
+	} else {
+		args = append(args, "--parent", s.parent)
+	}
+	if s.rm {
+		args = append(args, "--rm")
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.labels)) {
+		args = append(args, "--label", k+"="+s.labels[k])
+	}
+	return append(args, programFor(s.behaviour)...)
+}
+
+func fakeWorld(t *testing.T) world {
+	f := newFakeHC(t)
+	w := world{h: f.herdr(), work: "/work", script: f.expect, answers: f.rawAnswers}
+	w.spawn = func(s spec) string {
+		address := started(t, w.h, spawnArgs(w.work, s))
+		f.behave(address, s.behaviour)
+		return address
+	}
+	return w
+}
+
+func realWorld(t *testing.T) world {
+	r := startRealHC(t)
+	work := filepath.Join(r.dir, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := world{h: r.herdr(), work: work, script: func(...step) {}, answers: func() []rawAnswer {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return slices.Clone(r.answers)
+	}}
+	w.spawn = func(s spec) string { return started(t, w.h, spawnArgs(w.work, s)) }
+	return w
+}
+
+func started(t *testing.T, h herdr, args []string) string {
+	t.Helper()
+	out, err := h.hc(t.Context(), args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var term terminal
+	if err := json.Unmarshal([]byte(out), &term); err != nil || term.Address == "" {
+		t.Fatalf("hc run gave no address: %q, %v", out, err)
+	}
+	return term.Address
+}
+
+func object(t *testing.T, text string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(text), &m); err != nil {
+		t.Fatalf("%q: %v", text, err)
+	}
+	return m
+}
+
+func rows(t *testing.T, h herdr, args ...string) map[string]map[string]any {
+	t.Helper()
+	out, err := h.hc(t.Context(), append([]string{"ls", "--json"}, args...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAddress := map[string]map[string]any{}
+	list, _ := object(t, out)["terminals"].([]any)
+	for _, item := range list {
+		row, _ := item.(map[string]any)
+		address, _ := row["address"].(string)
+		byAddress[address] = row
+	}
+	return byAddress
+}
+
+func TestHCContract(t *testing.T) {
+	t.Run("fake", func(t *testing.T) { contract(t, fakeWorld(t)) })
+	t.Run("real", func(t *testing.T) {
+		if os.Getenv("SXF_REQUIRE_HC") != "1" {
+			t.Skip("set SXF_REQUIRE_HC=1 to run these assertions against the real hc")
+		}
+		contract(t, realWorld(t))
+	})
+}
+
+func contract(t *testing.T, w world) {
+	ctx := t.Context()
+	h := w.h
+	wait := func(address string, options ...string) waitResult {
+		t.Helper()
+		result, err := h.wait(ctx, address, append(options, "--json")...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	lead := w.spawn(spec{name: "lead", behaviour: "reports", labels: map[string]string{"lead": "true", "issue": "42", "phase": "implement"}})
+	sub := w.spawn(spec{name: "sub", parent: lead, behaviour: "working"})
+	plain := w.spawn(spec{name: "plain"})
+	wait(lead, "--timeout", "20")
+
+	byAddress := rows(t, h)
+	if status, isString := byAddress[lead]["status"].(string); !isString || status != "done" {
+		t.Errorf("ls status of the reporting root = %#v", byAddress[lead]["status"])
+	}
+	if _, has := byAddress[plain]["status"]; has {
+		t.Errorf("ls gives a status for the plain terminal: %#v", byAddress[plain]["status"])
+	}
+	if _, has := byAddress[lead]["parent"]; has {
+		t.Errorf("ls gives a parent for the root: %#v", byAddress[lead]["parent"])
+	}
+	if byAddress[sub]["parent"] != lead {
+		t.Errorf("ls parent of the child = %#v", byAddress[sub]["parent"])
+	}
+
+	terms, err := h.list(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]listing{}
+	for _, row := range terms {
+		listed[row.Address] = row
+	}
+	if row := listed[lead]; row.Name != "sxfprobe-lead" || row.Cwd != w.work || row.State != "live" || row.Parent != "" {
+		t.Errorf("list() of the root = %+v", row)
+	}
+	if row := listed[sub]; row.Parent != lead || row.State != "live" {
+		t.Errorf("list() of the child = %+v", row)
+	}
+
+	if got := rows(t, h, "--label", "issue=42", "--label", "lead=true"); len(got) != 1 || got[lead] == nil {
+		t.Errorf("ls with labels = %v", got)
+	}
+
+	got := object(t, mustHC(t, h, "get", lead, "--json"))
+	status, _ := got["status"].(map[string]any)
+	labels, _ := got["labels"].(map[string]any)
+	created, _ := got["created_ms"].(float64)
+	if status["state"] != "done" || got["reported"] != true || created <= 0 || labels["issue"] != "42" || labels["lead"] != "true" {
+		t.Errorf("get of the reporting terminal = %v", got)
+	}
+	got = object(t, mustHC(t, h, "get", plain, "--json"))
+	if status, present := got["status"]; !present || status != nil || got["reported"] != false {
+		t.Errorf("get of the plain terminal = %v", got)
+	}
+
+	if address := w.spawn(spec{name: "extra"}); address == "" {
+		t.Error("run gave no address")
+	}
+
+	start := time.Now()
+	done := wait(lead, "--timeout", "20")
+	if time.Since(start) > 2*time.Second || done.Reason != "status" || done.Status != "done" || done.Turn != 1 {
+		t.Errorf("wait on a done terminal = %+v after %s", done, time.Since(start))
+	}
+
+	out, err := h.hc(ctx, "wait", plain, "--timeout", "1", "--json")
+	if err != nil || object(t, out)["reason"] != "timeout" {
+		t.Errorf("wait on a plain terminal = %s, %v", out, err)
+	}
+
+	cycling := w.spawn(spec{name: "cycling", behaviour: "cycles"})
+	w.script(turnEnds(cycling, "done"), turnEnds(cycling, "done"))
+	turn := 0
+	for deadline := time.Now().Add(10 * time.Second); turn < 2 && time.Now().Before(deadline); {
+		turn = wait(cycling, "--timeout", "2").Turn
+		if turn < 2 {
+			_ = h.pause(ctx, 200*time.Millisecond)
+		}
+	}
+	if turn != 2 {
+		t.Errorf("turn after two cycles = %d", turn)
+	}
+
+	mustHC(t, h, "label", lead, "verdict=blocked: tests")
+	if v := terminalLabels(t, h, lead); v["verdict"] != "blocked: tests" {
+		t.Errorf("labels = %v", v)
+	}
+	mustHC(t, h, "label", lead, "verdict=")
+	if v := terminalLabels(t, h, lead); v["verdict"] != nil || v["issue"] != "42" {
+		t.Errorf("labels after removing verdict = %v", v)
+	}
+
+	brief := w.spawn(spec{name: "brief", parent: lead, behaviour: "brief"})
+	w.script(childStops(brief, "done"))
+	if event := wait(lead, "--children", "any", "--timeout", "20"); event.Reason == "" || event.Reason == "timeout" {
+		t.Errorf("wait for children = %+v", event)
+	}
+
+	boss := w.spawn(spec{name: "boss", behaviour: "reports"})
+	wait(boss, "--timeout", "20")
+	kid := w.spawn(spec{name: "kid", parent: boss, behaviour: "working"})
+	gone := w.spawn(spec{name: "gone", parent: boss, behaviour: "ends", rm: true})
+	w.script(exits(gone))
+	if event := wait(gone, "--timeout", "20"); event.Reason != "exit" {
+		t.Errorf("wait for the child to end = %+v", event)
+	}
+	if _, err := h.get(ctx, gone); !exitCode(err, 3) {
+		t.Errorf("get of the removed child: %v", err)
+	}
+	if children, err := h.children(ctx, boss); err != nil || len(children) != 1 || children[0].Address != kid || children[0].Status.State != "working" {
+		t.Errorf("children = %+v, %v", children, err)
+	}
+
+	for _, args := range [][]string{{"send", lead, "hello"}, {"keep", sub, "--off"}, {"interrupt", plain}} {
+		if _, err := h.hc(ctx, args...); err != nil {
+			t.Errorf("hc %v: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{{"get", "t99", "--json"}, {"label", "t99", "a=b"}} {
+		if _, err := h.hc(ctx, args...); !exitCode(err, 3) {
+			t.Errorf("hc %v: %v", args, err)
+		}
+	}
+
+	_ = h.pause(ctx, 50*time.Millisecond)
+	second := w.spawn(spec{name: "second", behaviour: "reports", labels: map[string]string{"lead": "true", "issue": "42", "phase": "review"}})
+	newest, err := h.latestLead(ctx, runInfo{Issue: "42", Worktree: w.work})
+	if err != nil || newest.Address != second {
+		t.Errorf("latestLead = %+v, %v", newest, err)
+	}
+
+	recorded := loadRecordings(t)
+	for _, a := range w.answers() {
+		if a.stdout == "" {
+			continue
+		}
+		r := recorded[a.args[0]]
+		var doc any
+		if err := json.Unmarshal([]byte(a.stdout), &doc); err != nil {
+			t.Errorf("hc %v: %v", a.args, err)
+			continue
+		}
+		for _, problem := range r.misfits("", doc) {
+			t.Errorf("hc %v: %s", a.args, problem)
+		}
+	}
+}
+
+func mustHC(t *testing.T, h herdr, args ...string) string {
+	t.Helper()
+	out, err := h.hc(t.Context(), args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func terminalLabels(t *testing.T, h herdr, address string) map[string]any {
+	t.Helper()
+	labels, _ := object(t, mustHC(t, h, "get", address, "--json"))["labels"].(map[string]any)
+	return labels
+}

@@ -1,0 +1,227 @@
+[
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--no-parent",
+      "--name",
+      "sxfprobe-lead",
+      "--cwd",
+      "/work",
+      "--label",
+      "lead=true",
+      "--label",
+      "issue=42",
+      "--label",
+      "phase=implement",
+      "--",
+      "sh",
+      "-c",
+      "printf '\\033]7501;state=working\\007'; sleep 1; printf '\\033]7501;state=done\\007'; sleep 120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t1",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-lead",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--parent",
+      "t1",
+      "--name",
+      "sxfprobe-sub",
+      "--cwd",
+      "/work",
+      "--",
+      "sh",
+      "-c",
+      "printf '\\033]7501;state=working\\007'; sleep 120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t2",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-sub",
+      "parent": "t1",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--name",
+      "sxfprobe-plain",
+      "--cwd",
+      "/work",
+      "--",
+      "sleep",
+      "120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t3",
+      "agent": "sleep",
+      "cwd": "/work",
+      "name": "sxfprobe-plain",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--no-parent",
+      "--name",
+      "sxfprobe-blocked",
+      "--cwd",
+      "/work",
+      "--",
+      "sh",
+      "-c",
+      "printf '\\033]7501;state=blocked\\007'; sleep 120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t4",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-blocked",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--no-parent",
+      "--cwd",
+      "/work",
+      "--",
+      "sleep",
+      "120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t5",
+      "agent": "sleep",
+      "cwd": "/work",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--parent",
+      "t1",
+      "--name",
+      "sxfprobe-brief",
+      "--cwd",
+      "/work",
+      "--",
+      "sh",
+      "-c",
+      "printf '\\033]7501;state=working\\007'; sleep 2; printf '\\033]7501;state=done\\007'; sleep 120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t6",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-brief",
+      "parent": "t1",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--parent",
+      "t1",
+      "--rm",
+      "--name",
+      "sxfprobe-gone",
+      "--cwd",
+      "/work",
+      "--",
+      "sh",
+      "-c",
+      "sleep 1"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t7",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-gone",
+      "parent": "t1",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--parent",
+      "t1",
+      "--name",
+      "sxfprobe-exit",
+      "--cwd",
+      "/work",
+      "--",
+      "sh",
+      "-c",
+      "sleep 1; exit 7"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t8",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-exit",
+      "parent": "t1",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  }
+]

@@ -1,0 +1,162 @@
+[
+  {
+    "args": [
+      "wait",
+      "t1",
+      "--timeout",
+      "120",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "children": [],
+      "ended": true,
+      "exit_code": null,
+      "reason": "status",
+      "signal": null,
+      "status": "done",
+      "terminal": "t1",
+      "turn": 1
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "wait",
+      "t4",
+      "--timeout",
+      "20",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "children": [],
+      "ended": true,
+      "exit_code": null,
+      "reason": "status",
+      "signal": null,
+      "status": "blocked",
+      "terminal": "t4",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "wait",
+      "t3",
+      "--timeout",
+      "1",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "children": [],
+      "ended": false,
+      "exit_code": null,
+      "reason": "timeout",
+      "signal": null,
+      "status": null,
+      "terminal": "t3",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "wait",
+      "t2",
+      "--timeout",
+      "1",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "children": [],
+      "ended": false,
+      "exit_code": null,
+      "reason": "timeout",
+      "signal": null,
+      "status": "working",
+      "terminal": "t2",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "wait",
+      "t1",
+      "--children",
+      "any",
+      "--timeout",
+      "600",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "children": [
+        {
+          "children": [],
+          "ended": true,
+          "exit_code": null,
+          "reason": "status",
+          "signal": null,
+          "status": "done",
+          "terminal": "t6",
+          "turn": 1
+        }
+      ],
+      "ended": true,
+      "exit_code": null,
+      "reason": "children",
+      "signal": null,
+      "status": null,
+      "terminal": "t1",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "wait",
+      "t7",
+      "--timeout",
+      "20",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "children": [],
+      "ended": true,
+      "exit_code": 0,
+      "reason": "exit",
+      "signal": null,
+      "status": null,
+      "terminal": "t7",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "wait",
+      "t8",
+      "--timeout",
+      "20",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "children": [],
+      "ended": true,
+      "exit_code": 7,
+      "reason": "exit",
+      "signal": null,
+      "status": null,
+      "terminal": "t8",
+      "turn": 0
+    },
+    "stderr": ""
+  }
+]

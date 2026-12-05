@@ -1,0 +1,162 @@
+[
+  {
+    "args": [
+      "get",
+      "t7",
+      "--json"
+    ],
+    "exit": 3,
+    "stdout": "",
+    "stderr": {
+      "error": {
+        "hint": "see `hc ls --all`",
+        "kind": "not_found",
+        "message": "no terminal \"t7\""
+      }
+    }
+  },
+  {
+    "args": [
+      "send",
+      "t4",
+      "hello"
+    ],
+    "exit": 9,
+    "stdout": "",
+    "stderr": {
+      "error": {
+        "hint": "typing would answer its dialog; read its screen first (hc read t4), or --force",
+        "kind": "blocked",
+        "message": "t4 is blocked (waiting)"
+      }
+    }
+  },
+  {
+    "args": [
+      "interrupt",
+      "t3"
+    ],
+    "exit": 11,
+    "stdout": "",
+    "stderr": {
+      "error": {
+        "hint": "hc read t3",
+        "kind": "finished",
+        "message": "t3 has finished"
+      }
+    }
+  },
+  {
+    "args": [
+      "keep",
+      "t3",
+      "--off"
+    ],
+    "exit": 6,
+    "stdout": "",
+    "stderr": {
+      "error": {
+        "hint": "see `hc schema`",
+        "kind": "invalid_params",
+        "message": "only live terminals can be kept"
+      }
+    }
+  },
+  {
+    "args": [
+      "get",
+      "t99",
+      "--json"
+    ],
+    "exit": 3,
+    "stdout": "",
+    "stderr": {
+      "error": {
+        "hint": "see `hc ls --all`",
+        "kind": "not_found",
+        "message": "no terminal \"t99\""
+      }
+    }
+  },
+  {
+    "args": [
+      "label",
+      "t99",
+      "a=b"
+    ],
+    "exit": 3,
+    "stdout": "",
+    "stderr": {
+      "error": {
+        "hint": "see `hc ls --all`",
+        "kind": "not_found",
+        "message": "no terminal \"t99\""
+      }
+    }
+  },
+  {
+    "args": [
+      "send",
+      "t99",
+      "hi"
+    ],
+    "exit": 3,
+    "stdout": "",
+    "stderr": {
+      "error": {
+        "hint": "see `hc ls --all`",
+        "kind": "not_found",
+        "message": "no terminal \"t99\""
+      }
+    }
+  },
+  {
+    "args": [
+      "interrupt",
+      "t99"
+    ],
+    "exit": 3,
+    "stdout": "",
+    "stderr": {
+      "error": {
+        "hint": "see `hc ls --all`",
+        "kind": "not_found",
+        "message": "no terminal \"t99\""
+      }
+    }
+  },
+  {
+    "args": [
+      "keep",
+      "t99",
+      "--off"
+    ],
+    "exit": 3,
+    "stdout": "",
+    "stderr": {
+      "error": {
+        "hint": "see `hc ls --all`",
+        "kind": "not_found",
+        "message": "no terminal \"t99\""
+      }
+    }
+  },
+  {
+    "args": [
+      "wait",
+      "t99",
+      "--timeout",
+      "1",
+      "--json"
+    ],
+    "exit": 3,
+    "stdout": "",
+    "stderr": {
+      "error": {
+        "hint": "see `hc ls --all`",
+        "kind": "not_found",
+        "message": "no terminal \"t99\""
+      }
+    }
+  }
+]

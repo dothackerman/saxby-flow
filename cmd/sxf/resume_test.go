@@ -3,11 +3,39 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+type reply struct {
+	args, result string
+	err          error
+}
+
+func scripted(t *testing.T, steps ...reply) herdr {
+	t.Helper()
+	index := 0
+	t.Cleanup(func() {
+		if index != len(steps) {
+			t.Errorf("used %d of %d calls", index, len(steps))
+		}
+	})
+	return herdr{exec: func(_ context.Context, _ string, tool string, args ...string) (string, error) {
+		call := strings.Join(append([]string{tool}, args...), " ")
+		if index >= len(steps) {
+			return "", fmt.Errorf("unexpected %s", call)
+		}
+		step := steps[index]
+		index++
+		if call != step.args {
+			t.Errorf("got %q, want %q", call, step.args)
+		}
+		return step.result, step.err
+	}, pause: func(context.Context, time.Duration) error { return nil }}
+}
 
 func TestLatestLead(t *testing.T) {
 	h := scripted(t, reply{"hc ls --json --label issue=42 --label lead=true", `{"terminals":[{"state":"live","cwd":"/elsewhere","address":"wrong"},{"state":"live","cwd":"/work","address":"new"},{"state":"live","cwd":"/work","address":"old"}]}`, nil},
