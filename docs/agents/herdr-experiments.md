@@ -1,32 +1,31 @@
 # herdr experiments
 
-A bare `hc` command works on the maintainer's live herdr and its terminals. Run every experiment in a sandbox: a herdr session of its own.
+`hc` talks to whichever herdr core its environment names. The inherited environment names the maintainer's live herdr, where every terminal is real work. Run each experiment in a **sandbox**: a new herdr session with its own scratch folders, proven new before any other command reaches it.
 
-## Start a sandbox
+`hc --skill`, `hc --help` and `hc <command> --help` only print text; run them anywhere.
 
-Set these variables for every `hc` call of the experiment:
+## Run an experiment
 
-- `HC_SESSION`: a new name, for example `sxfprobe-<number>`.
-- `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`: four folders under one scratch folder.
+1. **Build the sandbox.** Create a wrapper that strips the inherited herdr environment, the same way `hcEnvironment` in `cmd/sxf/fakehc_test.go` does, and runs `hc` in the sandbox:
 
-Remove every variable that starts with `CLAUDE`, `HC_` or `HERDR`. An agent that inherits `CLAUDE*` variables never reports a status to herdr.
+   ```sh
+   dir=$(mktemp -d) && cat > "$dir/hc-sandbox" <<EOF
+   #!/bin/sh
+   for name in \$(env | cut -d= -f1 | grep -E '^(CLAUDE|HC_|HERDR)|^XDG_.*_HOME\$'); do unset "\$name"; done
+   export HC_SESSION=sxfprobe-$$ XDG_DATA_HOME=$dir/data XDG_CONFIG_HOME=$dir/config XDG_STATE_HOME=$dir/state XDG_CACHE_HOME=$dir/cache
+   cd $dir && exec hc "\$@"
+   EOF
+   chmod +x "$dir/hc-sandbox" && echo "$dir"
+   ```
 
-`hc` then starts an empty core for that session. Before the first command that changes something, run `hc ls --all --json` in the sandbox and confirm that it lists no terminal.
+   Done when you have the printed folder path. From here on, every `hc` call of the experiment is `<folder>/hc-sandbox ...`.
 
-## End a sandbox
+2. **Prove the sandbox is new.** Run `hc-sandbox ls --all --json`, then `hc-sandbox server status --json`. Done when `ls` lists no terminal and the status shows `live` 0, `finished` 0, no `holders` and `uptime_ms` under 30000: a core started by your `ls`. Any other answer means the calls reached a core that already existed, possibly the live one. Then run nothing more through the wrapper, delete the folder and report what you saw.
 
-Run `hc server stop` with the same variables, then delete the scratch folder.
+3. **Experiment** through the wrapper only. The wrapper runs from the scratch folder, so programs started without `--cwd` work there.
+
+4. **End the sandbox.** Run `hc-sandbox server stop`, then delete the folder by its literal path. Done when `server stop` exits 0 and the folder is gone. Stop only a core that passed step 2.
 
 ## In Go tests
 
-`startRealHC` in `cmd/sxf/fakehc_test.go` does all of the above. It is the only test code that starts `hc`. See `docs/adr/0002-tests-reach-hc-only-through-recorded-answers.md`.
-
-## After `hc` changes its answers
-
-1. Record the answers again: `SXF_RECORD_HC=1 go test ./cmd/sxf -run TestRecordHC`.
-2. Review the diff of `cmd/sxf/testdata/hc/`.
-3. Check the fake against `hc`: `SXF_REQUIRE_HC=1 go test ./cmd/sxf -run TestHCContract`.
-
-## No sandbox needed
-
-`hc --help`, `hc <command> --help`, `hc --skill` and `hc schema` only print text.
+`startRealHC` in `cmd/sxf/fakehc_test.go` builds the same sandbox and runs the same check of step 2; tests reach the real `hc` only through it. To record new `hc` answers or check the fake against `hc`, run the commands in the Consequences of `docs/adr/0002-tests-reach-hc-only-through-recorded-answers.md`.
