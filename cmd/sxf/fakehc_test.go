@@ -295,6 +295,9 @@ func TestRecordHC(t *testing.T) {
 	rc.do("label", lead, "verdict=blocked: tests")
 	rc.do("get", lead, "--json")
 	rc.do("label", lead, "verdict=")
+	rc.do("label", unnamed, "note=x")
+	rc.do("label", sub, "interrupted=true")
+	rc.do("label", sub, "interrupted=")
 	rc.do("keep", sub, "--off")
 	rc.do("send", lead, "Continue your interrupted task.")
 	rc.do("send", plain, "Continue your interrupted task.")
@@ -1121,4 +1124,32 @@ func (f *fakeHC) waitDocument(e *fakeEntry, o outcome) (map[string]any, error) {
 		b.set(m, "", "children", []any{item})
 	}
 	return m, b.err
+}
+
+func (f *fakeHC) calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.log)
+}
+
+func (f *fakeHC) term(address string) fakeTerm {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e := f.terms[address]
+	if e == nil {
+		f.t.Fatalf("terminal %s is not in the fake", address)
+	}
+	term := e.fakeTerm
+	term.labels = maps.Clone(e.labels)
+	return term
+}
+
+func (f *fakeHC) sent(address string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if e := f.terms[address]; e != nil {
+		return slices.Clone(e.sent)
+	}
+	return nil
 }
