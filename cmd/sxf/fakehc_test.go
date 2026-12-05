@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"os/exec"
@@ -1158,4 +1161,122 @@ func (f *fakeHC) sent(address string) []string {
 		return slices.Clone(e.sent)
 	}
 	return nil
+}
+
+const fakeFile = "fakehc_test.go"
+
+func programName(text string) bool {
+	for _, name := range []string{"hc", "herdr-app"} {
+		if text == name || strings.HasSuffix(text, "/"+name) {
+			return true
+		}
+	}
+	return false
+}
+
+func standInProblems(name string, source any) ([]string, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, name, source, 0)
+	if err != nil {
+		return nil, err
+	}
+	isFake := name == fakeFile
+	var problems []string
+	report := func(pos token.Pos, format string, args ...any) {
+		problem := fset.Position(pos).String() + ": " + fmt.Sprintf(format, args...)
+		if !slices.Contains(problems, problem) {
+			problems = append(problems, problem)
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CompositeLit:
+			if id, ok := n.Type.(*ast.Ident); ok && id.Name == "herdr" && !isFake {
+				report(n.Pos(), "builds a herdr value; use newFakeHC")
+			}
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				if sel, ok := lhs.(*ast.SelectorExpr); ok && (sel.Sel.Name == "exec" || sel.Sel.Name == "pause") && !isFake {
+					report(n.Pos(), "assigns the field %s of a herdr value", sel.Sel.Name)
+				}
+			}
+		case *ast.CallExpr:
+			if isFake {
+				break
+			}
+			for _, arg := range n.Args {
+				ast.Inspect(arg, func(inner ast.Node) bool {
+					if lit, ok := inner.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						if text, err := strconv.Unquote(lit.Value); err == nil && programName(text) {
+							report(lit.Pos(), "names the program %s in a call", text)
+						}
+					}
+					return true
+				})
+			}
+		case *ast.BasicLit:
+			if n.Kind != token.STRING {
+				break
+			}
+			text, err := strconv.Unquote(n.Value)
+			if err != nil {
+				break
+			}
+			if isFake && text != "" && slices.Contains([]byte{'{', '['}, text[0]) {
+				report(n.Pos(), "holds a JSON document; copy a recorded answer")
+			}
+			for _, word := range []string{"terminals", "reason", "reported", "created_ms"} {
+				if !isFake && (text == word || strings.Contains(text, `"`+word+`"`)) {
+					report(n.Pos(), "types an answer of hc (%s); record it instead", word)
+				}
+			}
+		}
+		return true
+	})
+	return problems, nil
+}
+
+func TestNoHCStandIns(t *testing.T) {
+	files, err := filepath.Glob("*_test.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no test files scanned: %v", err)
+	}
+	for _, name := range files {
+		problems, err := standInProblems(name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, problem := range problems {
+			t.Error(problem)
+		}
+	}
+}
+
+func TestStandInGuardCatchesStandIns(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, source string
+		want               int
+	}{
+		{"literal", "x_test.go", "package p\nvar _ = herdr{}", 1},
+		{"exec field", "x_test.go", "package p\nfunc f(h *herdr) { h.exec = nil }", 1},
+		{"pause field", "x_test.go", "package p\nfunc f(h *herdr) { h.pause = nil }", 1},
+		{"program", "x_test.go", "package p\nfunc f() { exec.Command(\"hc\", \"ls\") }", 1},
+		{"script", "x_test.go", "package p\nfunc f() { put(t, filepath.Join(dir, \"hc\"), \"\") }", 1},
+		{"script path", "x_test.go", "package p\nfunc f() { put(t, dir+\"/herdr-app\", \"\") }", 1},
+		{"command", "x_test.go", "package p\nfunc f() { command(ctx, \"\", \"hc\", \"ls\") }", 1},
+		{"answer", "x_test.go", "package p\nvar _ = `{\"reason\":1}`", 1},
+		{"key", "x_test.go", "package p\nvar _ = m[\"reason\"]", 1},
+		{"prose", "x_test.go", "package p\nvar _ = \"a <reason> why\"", 0},
+		{"fields", "x_test.go", "package p\nvar _, _, _ = \"terminals\", \"reported\", \"created_ms\"", 3},
+		{"fake document", fakeFile, "package p\nvar _, _ = \"{}\", \"[]\"", 2},
+		{"fake program", fakeFile, "package p\nfunc f() { exec.Command(\"hc\") }\nvar _ = herdr{}\nvar _ = \"terminals\"", 0},
+		{"names", "x_test.go", "package p\nvar _ = []string{\"hc\", \"claude\"}\nfunc f() { git(\"init\") }", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems, err := standInProblems(tc.file, tc.source)
+			if err != nil || len(problems) != tc.want {
+				t.Fatalf("%d problems, want %d: %q, %v", len(problems), tc.want, problems, err)
+			}
+		})
+	}
 }

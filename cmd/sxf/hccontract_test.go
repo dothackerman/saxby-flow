@@ -111,9 +111,11 @@ func rows(t *testing.T, h herdr, args ...string) map[string]map[string]any {
 		t.Fatal(err)
 	}
 	byAddress := map[string]map[string]any{}
-	list, _ := object(t, out)["terminals"].([]any)
-	for _, item := range list {
-		row, _ := item.(map[string]any)
+	var listing struct{ Terminals []map[string]any }
+	if err := json.Unmarshal([]byte(out), &listing); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range listing.Terminals {
 		address, _ := row["address"].(string)
 		byAddress[address] = row
 	}
@@ -179,16 +181,22 @@ func contract(t *testing.T, w world) {
 		t.Errorf("ls with labels = %v", got)
 	}
 
-	got := object(t, mustHC(t, h, "get", lead, "--json"))
-	status, _ := got["status"].(map[string]any)
-	labels, _ := got["labels"].(map[string]any)
-	created, _ := got["created_ms"].(float64)
-	if status["state"] != "done" || got["reported"] != true || created <= 0 || labels["issue"] != "42" || labels["lead"] != "true" {
-		t.Errorf("get of the reporting terminal = %v", got)
+	leader, err := h.get(ctx, lead)
+	if err != nil {
+		t.Fatal(err)
 	}
-	got = object(t, mustHC(t, h, "get", plain, "--json"))
-	if status, present := got["status"]; !present || status != nil || got["reported"] != false {
-		t.Errorf("get of the plain terminal = %v", got)
+	if leader.Status.State != "done" || !leader.Reported || leader.CreatedMS <= 0 || leader.Labels["issue"] != "42" || leader.Labels["lead"] != "true" {
+		t.Errorf("get of the reporting terminal = %+v", leader)
+	}
+	if status, present := object(t, mustHC(t, h, "get", lead, "--json"))["status"].(map[string]any); !present || status["state"] != "done" {
+		t.Errorf("status of the reporting terminal is not an object: %v", status)
+	}
+	idle, err := h.get(ctx, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, present := object(t, mustHC(t, h, "get", plain, "--json"))["status"]; !present || status != nil || idle.Reported || idle.Status.State != "" {
+		t.Errorf("get of the plain terminal = %+v, status %v", idle, status)
 	}
 
 	if address := w.spawn(spec{name: "extra"}); address == "" {
@@ -202,8 +210,9 @@ func contract(t *testing.T, w world) {
 	}
 
 	out, err := h.hc(ctx, "wait", plain, "--timeout", "1", "--json")
-	if err != nil || object(t, out)["reason"] != "timeout" {
-		t.Errorf("wait on a plain terminal = %s, %v", out, err)
+	var timeout waitResult
+	if jsonErr := json.Unmarshal([]byte(out), &timeout); err != nil || jsonErr != nil || timeout.Reason != "timeout" {
+		t.Errorf("wait on a plain terminal = %s, %v, %v", out, err, jsonErr)
 	}
 
 	cycling := w.spawn(spec{name: "cycling", behaviour: "cycles"})
