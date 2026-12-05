@@ -48,14 +48,14 @@ func dispatch(ctx context.Context, args []string) error {
 }
 
 type invocation struct {
-	Kind, Issue string
-	Resume      bool
-	Phase       string
+	Kind, Issue   string
+	Adopt, Resume bool
+	Phase         string
 }
 
 func parseArgs(args []string) (invocation, error) {
-	usage := errors.New("usage: sxf ticket|spec <number> [--resume [<phase>]] | sxf install | sxf --version")
-	if len(args) < 2 || len(args) > 4 || (args[0] != "ticket" && args[0] != "spec") {
+	usage := errors.New("usage: sxf ticket|spec <number> [--adopt] [--resume [<phase>]] | sxf install | sxf --version")
+	if len(args) < 2 || (args[0] != "ticket" && args[0] != "spec") {
 		return invocation{}, usage
 	}
 	number, err := strconv.ParseUint(args[1], 10, 64)
@@ -63,17 +63,16 @@ func parseArgs(args []string) (invocation, error) {
 		return invocation{}, usage
 	}
 	inv := invocation{Kind: args[0], Issue: strconv.FormatUint(number, 10)}
-	if len(args) > 2 {
-		if args[2] != "--resume" {
-			return invocation{}, usage
-		}
-		inv.Resume = true
+	rest := args[2:]
+	if len(rest) > 0 && rest[0] == "--adopt" {
+		inv.Adopt, rest = true, rest[1:]
 	}
-	if len(args) == 4 {
-		if args[3] == "" {
-			return invocation{}, usage
-		}
-		inv.Phase = args[3]
+	if len(rest) > 2 || (len(rest) > 0 && rest[0] != "--resume") || (len(rest) == 2 && rest[1] == "") {
+		return invocation{}, usage
+	}
+	inv.Resume = len(rest) > 0
+	if len(rest) == 2 {
+		inv.Phase = rest[1]
 	}
 	return inv, nil
 }

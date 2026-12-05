@@ -15,6 +15,8 @@ func TestParseArgs(t *testing.T) {
 		{[]string{"spec", "007"}, invocation{Kind: "spec", Issue: "7"}},
 		{[]string{"ticket", "7", "--resume"}, invocation{Kind: "ticket", Issue: "7", Resume: true}},
 		{[]string{"spec", "12", "--resume", "review"}, invocation{Kind: "spec", Issue: "12", Resume: true, Phase: "review"}},
+		{[]string{"ticket", "7", "--adopt"}, invocation{Kind: "ticket", Issue: "7", Adopt: true}},
+		{[]string{"spec", "12", "--adopt", "--resume", "review"}, invocation{Kind: "spec", Issue: "12", Adopt: true, Resume: true, Phase: "review"}},
 	} {
 		got, err := parseArgs(tc.args)
 		if err != nil || !reflect.DeepEqual(got, tc.want) {
@@ -35,6 +37,8 @@ func TestParseArgsRejects(t *testing.T) {
 		{"ticket", "7", "--from", "pr"},
 		{"ticket", "7", "--resume", ""},
 		{"spec", "7", "--resume", "pr", "extra"},
+		{"ticket", "7", "--adopt", "--adopt"},
+		{"ticket", "7", "--resume", "pr", "--adopt"},
 	} {
 		if _, err := parseArgs(args); err == nil || !strings.Contains(err.Error(), "usage") {
 			t.Errorf("%q: %v", args, err)

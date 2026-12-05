@@ -39,6 +39,21 @@ Start runs from the repo root, in any terminal:
 ./sxf spec 17       # an issue describing a feature, with tickets attached as sub-issues
 ```
 
+## A branch that already has work
+
+A run stops before an agent starts if both of these are true:
+
+- The issue already has a branch on GitHub with commits that are not in your default branch.
+- sxf has not used that branch on this computer.
+
+Agents follow the instructions in the branch, such as its skills, and run commands on your computer without a question. Read the commits first. The message of sxf gives the `git log` command. If you trust the commits, start the run again with `--adopt`:
+
+```sh
+./sxf ticket 42 --adopt
+```
+
+You need `--adopt` only once for each branch on each computer.
+
 ## What it does on its own
 
 A run goes through the phases listed in `.sxf/config/ticket.md` or `.sxf/config/spec.md`, top to bottom. Out of the box these are:

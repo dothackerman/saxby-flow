@@ -37,7 +37,7 @@ func TestRunThroughCLI(t *testing.T) {
 	put(t, filepath.Join(tmp, "gh"), `#!/bin/sh
 case "$1 $2" in
  'issue view') echo '{"id":"I_7","state":"OPEN"}'  ;;
- 'repo view') echo main ;;
+ 'repo view') echo '{"defaultBranchRef":{"name":"main"},"url":"https://github.com/owner/repo"}' ;;
   'pr list') echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]}]'  ;;
  'pr view') echo https://example.test/pull/7 ;;
  *) exit 1 ;;

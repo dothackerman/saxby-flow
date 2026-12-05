@@ -45,7 +45,7 @@ func runCommand(ctx context.Context, inv invocation, h herdr) error {
 		}
 	}
 	started := time.Now()
-	run, err := prepareRun(ctx, root, inv.Issue)
+	run, err := prepareRun(ctx, root, inv)
 	if err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
