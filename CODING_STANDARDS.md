@@ -12,7 +12,7 @@ No comments in Go code. If code needs explaining, rename, extract or restructure
 
 ## Layout
 
-- The command lives in `cmd/sxf/`, in one package, with one file per purpose: `main.go`, `config.go`, `run.go`, `resume.go`, `install.go`, `agents.go`, `herdr.go`, `github.go`, `command.go`.
+- The command lives in `cmd/sxf/`, in one package, with one file per purpose.
 - `lint/` holds golangci-lint module plugins and nothing else. Each plugin is its own Go module, so its dependencies stay out of the root `go.mod`.
 - A test file sits beside the file it tests (`config_test.go` beside `config.go`).
 - Add a folder or a second package only when a file can no longer be described by one purpose.
