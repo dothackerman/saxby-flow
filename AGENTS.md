@@ -10,8 +10,12 @@ Issues live in GitHub Issues for dothackerman/saxby-flow (use the `gh` CLI). See
 
 ### Triage labels
 
-Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
+Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. Skip issues labelled `horizon`. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### herdr experiments
+
+If a task needs to run `hc` to see what herdr does, first read `docs/agents/herdr-experiments.md`.

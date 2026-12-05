@@ -1,0 +1,185 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/dothackerman/saxby-flow/assets"
+)
+
+func checkRoot(ctx context.Context, dir string) error {
+	top, err := command(ctx, dir, "git", "rev-parse", "--show-toplevel")
+	root, e := filepath.EvalSymlinks(dir)
+	if err != nil || e != nil || root != top {
+		return errors.New("start in the root of a git repo (install git and run git init if needed)")
+	}
+	return nil
+}
+
+func originURL(ctx context.Context, dir string) (string, error) {
+	remote, err := command(ctx, dir, "git", "remote", "get-url", "origin")
+	if err != nil {
+		return "", err
+	}
+	if host, path, ok := strings.Cut(remote, ":"); ok && !strings.Contains(host, "/") && !strings.HasPrefix(path, "//") {
+		remote = "ssh://" + host + "/" + path
+	}
+	rest, ok := strings.CutPrefix(remote, "ssh://")
+	if !ok {
+		return remote, nil
+	}
+	authority, path, _ := strings.Cut(rest, "/")
+	user, hostPort := "", authority
+	if i := strings.LastIndex(authority, "@"); i >= 0 {
+		user, hostPort = authority[:i+1], authority[i+1:]
+	}
+	host, port := hostPort, ""
+	if !strings.HasPrefix(hostPort, "[") {
+		if h, p, found := strings.Cut(hostPort, ":"); found {
+			host, port = h, ":"+p
+		}
+	}
+	if host == "" || strings.HasPrefix(host, "[") || strings.HasPrefix(host, "-") {
+		return remote, nil
+	}
+	out, err := command(ctx, dir, "ssh", "-G", "--", user+host)
+	if err != nil {
+		return remote, nil
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		if name, found := strings.CutPrefix(line, "hostname "); found && strings.TrimSpace(name) != "" {
+			host = strings.TrimSpace(name)
+			break
+		}
+	}
+	if strings.EqualFold(host, "ssh.github.com") {
+		host = "github.com"
+	}
+	return "ssh://" + user + host + port + "/" + path, nil
+}
+
+func install(ctx context.Context, dir string) error {
+	var checks []error
+	checks = append(checks, checkRoot(ctx, dir))
+	if _, err := command(ctx, dir, "gh", "auth", "status"); err != nil {
+		checks = append(checks, errors.New("install gh and sign in with gh auth login"))
+	}
+	remote, err := originURL(ctx, dir)
+	if err == nil {
+		_, err = command(ctx, dir, "gh", "repo", "view", remote, "--json", "nameWithOwner")
+	}
+	if err != nil {
+		checks = append(checks, errors.New("set origin to a GitHub remote that your gh account can reach"))
+	}
+	for _, tool := range []string{"hc", "claude", "codex"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			checks = append(checks, fmt.Errorf("install %s and put it on PATH", tool))
+		}
+	}
+	if err := errors.Join(checks...); err != nil {
+		return err
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return installFiles(dir, executable)
+}
+
+func installFiles(dir, executable string) error {
+	for _, parent := range []string{".sxf", ".sxf/bin", ".sxf/config", ".agents", ".agents/skills", ".claude", ".claude/skills"} {
+		info, err := os.Lstat(filepath.Join(dir, parent))
+		if err == nil && !info.IsDir() {
+			return fmt.Errorf("%s must be a directory", parent)
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	for _, parent := range []string{".sxf/bin", ".sxf/config", ".agents/skills", ".claude/skills"} {
+		if err := os.MkdirAll(filepath.Join(dir, parent), 0o755); err != nil {
+			return err
+		}
+	}
+	for _, kind := range []string{"spec", "ticket"} {
+		name := "config/" + kind + ".md"
+		path := filepath.Join(dir, ".sxf", name)
+		if _, err := os.Lstat(path); err == nil {
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := installAsset(name, path, 0o644); err != nil {
+			return err
+		}
+	}
+	skills, err := assets.Files.ReadDir("skills")
+	if err != nil {
+		return err
+	}
+	for _, entry := range skills {
+		name := entry.Name()
+		source, err := fs.Sub(assets.Files, "skills/"+name)
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(dir, ".agents/skills", name)
+		link := filepath.Join(dir, ".claude/skills", name)
+		if err := os.RemoveAll(dest); err != nil {
+			return err
+		}
+		if err := os.CopyFS(dest, source); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(link); err != nil {
+			return err
+		}
+		if err := os.Symlink("../../.agents/skills/"+name, link); err != nil {
+			return err
+		}
+	}
+	if err := installAsset("ignore", filepath.Join(dir, ".sxf/.gitignore"), 0o644); err != nil {
+		return err
+	}
+	program, err := os.Open(executable)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = program.Close() }()
+	if err := replaceFile(filepath.Join(dir, ".sxf/bin/sxf"), program, 0o755); err != nil {
+		return err
+	}
+	return installAsset("launcher", filepath.Join(dir, "sxf"), 0o755)
+}
+
+func installAsset(name, path string, mode fs.FileMode) error {
+	file, err := assets.Files.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	return replaceFile(path, file, mode)
+}
+
+func replaceFile(path string, source io.Reader, mode fs.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".sxf-install-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, err = io.Copy(tmp, source)
+	if err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}

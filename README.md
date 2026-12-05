@@ -16,8 +16,8 @@ The install writes into your repo:
 
 - `sxf`, a small launcher in the repo root.
 - `.sxf/config/spec.md` and `.sxf/config/ticket.md`, the phases of a run.
-- The `sxf-*` skills, in `.claude/skills/` for Claude Code and `.agents/skills/` for Codex.
-- `.sxf/bin/`, the program itself, which is ignored by git.
+- The `sxf-*` skills in `.agents/skills/`, with relative symlinks in `.claude/skills/`.
+- `.sxf/bin/`, the program itself, and `.sxf/.gitignore`, which keeps it out of git.
 
 Commit and push what it wrote. A run works on a fresh copy of the repo from GitHub and only sees what is there.
 
@@ -25,14 +25,14 @@ Commit and push what it wrote. A run works on a fresh copy of the repo from GitH
 
 - `git`, and the GitHub CLI `gh`, logged in.
 - [herdr](https://herdr.dev) with its `hc` command. Agents run in herdr terminals, so you can watch them.
-- Claude Code, Codex, or both. Open the repo once in each before the first run, so the tool's "trust this folder" question is answered.
+- Both Claude Code and Codex. Open the repo once in each before the first run, so the tool's "trust this folder" question is answered.
 - A repo on GitHub, with the work described in GitHub issues.
 
-Linux for now.
+Version 0.1.0 supports Linux on amd64.
 
 ## First run
 
-Start runs from the repo root, in a herdr terminal:
+Start runs from the repo root, in any terminal:
 
 ```sh
 ./sxf ticket 42     # one issue that stands alone
@@ -59,11 +59,16 @@ Each phase names a skill and the models to use. Edit the two files to change mod
 
 Press Ctrl-C to stop a run. The agents stop working but stay open in herdr, so you can read what they did.
 
-Continue from a phase with `--from`:
+The stop takes a moment while sxf interrupts the agents. Press Ctrl-C a second time to stop sxf at once; agents that were not yet interrupted keep working, with no sxf watching them.
+
+Continue with the agents that are still open, or name a phase to start it with a fresh lead:
 
 ```sh
-./sxf ticket 42 --from review
+./sxf ticket 42 --resume
+./sxf ticket 42 --resume review
 ```
+
+The same resume options work with `./sxf spec`.
 
 ## Credits
 

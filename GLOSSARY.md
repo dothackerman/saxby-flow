@@ -45,7 +45,7 @@ An agent started by a lead agent for part of its phase.
 _Avoid_: Worker, helper agent, child agent
 
 **Phase verdict**:
-A lead agent's statement of how its phase ended: done, or blocked with a reason.
+A lead agent's statement of how its phase ended: done, or blocked with a reason. A phase with no phase verdict is not done.
 _Avoid_: Closing message, status, sentinel
 
 ### Where it happens

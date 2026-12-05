@@ -1,0 +1,1282 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const recordingsDir = "testdata/hc"
+
+//go:embed testdata/hc
+var recordedFiles embed.FS
+
+type sample struct {
+	Args   []string        `json:"args"`
+	Exit   int             `json:"exit"`
+	Stdout json.RawMessage `json:"stdout"`
+	Stderr json.RawMessage `json:"stderr"`
+}
+
+type rawAnswer struct {
+	args   []string
+	stdout string
+}
+
+type realHC struct {
+	t       testing.TB
+	env     []string
+	dir     string
+	session string
+	mu      sync.Mutex
+	answers []rawAnswer
+}
+
+func hcEnvironment(session, dir string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "CLAUDE") || strings.HasPrefix(name, "HC_") || strings.HasPrefix(name, "HERDR") || strings.HasPrefix(name, "XDG_") && strings.HasSuffix(name, "_HOME") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env,
+		"HC_SESSION="+session,
+		"XDG_DATA_HOME="+filepath.Join(dir, "data"),
+		"XDG_CONFIG_HOME="+filepath.Join(dir, "config"),
+		"XDG_STATE_HOME="+filepath.Join(dir, "state"),
+		"XDG_CACHE_HOME="+filepath.Join(dir, "cache"))
+}
+
+func startRealHC(t testing.TB) *realHC {
+	t.Helper()
+	if _, err := exec.LookPath("hc"); err != nil {
+		t.Fatal("hc is not on PATH: ", err)
+	}
+	dir, err := os.MkdirTemp("", "sxfhc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := "sxfprobe-" + strconv.Itoa(os.Getpid())
+	r := &realHC{t: t, dir: dir, session: session, env: hcEnvironment(session, dir)}
+	verified := false
+	t.Cleanup(func() {
+		defer func() { _ = os.RemoveAll(dir) }()
+		if !verified {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+		defer cancel()
+		if _, _, _, err := r.call(ctx, "server", "stop"); err != nil {
+			t.Errorf("hc server stop: %v", err)
+		}
+	})
+	ctx := t.Context()
+	list, _, code, err := r.call(ctx, "ls", "--all", "--json")
+	if err != nil || code != 0 {
+		t.Fatalf("hc ls --all --json: exit %d, %v", code, err)
+	}
+	var listing struct{ Terminals []json.RawMessage }
+	if err := json.Unmarshal([]byte(list), &listing); err != nil || len(listing.Terminals) != 0 {
+		t.Fatalf("the herdr session %s is not empty: %s, %v", session, list, err)
+	}
+	status, _, code, err := r.call(ctx, "server", "status")
+	if err != nil || code != 0 {
+		t.Fatalf("hc server status: exit %d, %v", code, err)
+	}
+	var core struct {
+		Live     int
+		Finished int
+		UptimeMS int64 `json:"uptime_ms"`
+		Holders  []json.RawMessage
+	}
+	if err := json.Unmarshal([]byte(status), &core); err != nil || core.Live != 0 || core.Finished != 0 || len(core.Holders) != 0 || core.UptimeMS > 30_000 {
+		t.Fatalf("the herdr core of session %s is not a new one: %s, %v", session, status, err)
+	}
+	verified = true
+	return r
+}
+
+func (r *realHC) command(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "hc", args...)
+	cmd.Env = r.env
+	cmd.Dir = r.dir
+	cmd.WaitDelay = waitDelay
+	return cmd
+}
+
+func (r *realHC) call(ctx context.Context, args ...string) (stdout, stderr string, code int, err error) {
+	cmd := r.command(ctx, args...)
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	err = cmd.Run()
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		code, err = exit.ExitCode(), nil
+	}
+	return strings.TrimSpace(out.String()), strings.TrimSpace(errs.String()), code, err
+}
+
+func (r *realHC) herdr() herdr {
+	return herdr{exec: func(ctx context.Context, _, program string, args ...string) (string, error) {
+		if program != "hc" {
+			return "", exec.ErrNotFound
+		}
+		out, err := output(ctx, r.command(ctx, args...))
+		r.mu.Lock()
+		r.answers = append(r.answers, rawAnswer{args: args, stdout: out})
+		r.mu.Unlock()
+		return out, err
+	}, pause: sleep}
+}
+
+type recorder struct {
+	t       testing.TB
+	hc      *realHC
+	work    string
+	samples map[string][]sample
+}
+
+func (rc *recorder) normalise(text string) string {
+	text = strings.ReplaceAll(text, rc.work, "/work")
+	text = strings.ReplaceAll(text, rc.hc.session, "sxfprobe")
+	if strings.Contains(text, rc.hc.dir) {
+		rc.t.Fatalf("answer holds the scratch directory: %s", text)
+	}
+	return text
+}
+
+func (rc *recorder) normalValue(v any, key string) any {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, child := range v {
+			v[k] = rc.normalValue(child, k)
+		}
+		return v
+	case []any:
+		for i, child := range v {
+			v[i] = rc.normalValue(child, "")
+		}
+		return v
+	case json.Number:
+		if strings.HasSuffix(key, "_ms") {
+			return json.Number("1000")
+		}
+		if key == "pid" {
+			return json.Number("4242")
+		}
+	}
+	return v
+}
+
+func (rc *recorder) document(text string) json.RawMessage {
+	text = rc.normalise(text)
+	if text == "" {
+		return json.RawMessage(`""`)
+	}
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		v = text
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(rc.normalValue(v, "")); err != nil {
+		rc.t.Fatal(err)
+	}
+	return json.RawMessage(bytes.TrimSpace(buf.Bytes()))
+}
+
+func (rc *recorder) do(args ...string) string {
+	rc.t.Helper()
+	out, errs, code, err := rc.hc.call(rc.t.Context(), args...)
+	if err != nil {
+		rc.t.Fatalf("hc %v: %v", args, err)
+	}
+	file := args[0]
+	if code != 0 {
+		file = "errors"
+	}
+	normal := make([]string, len(args))
+	for i, a := range args {
+		normal[i] = rc.normalise(a)
+	}
+	rc.samples[file] = append(rc.samples[file], sample{Args: normal, Exit: code, Stdout: rc.document(out), Stderr: rc.document(errs)})
+	return out
+}
+
+func (rc *recorder) spawn(args ...string) string {
+	rc.t.Helper()
+	out := rc.do(append([]string{"run", "--json", "--bg", "--outlive-parent"}, args...)...)
+	var started struct{ Address string }
+	if err := json.Unmarshal([]byte(out), &started); err != nil || started.Address == "" {
+		rc.t.Fatalf("hc run: %s, %v", out, err)
+	}
+	return started.Address
+}
+
+func report(state string) string {
+	return `printf '\033]7501;state=` + state + `\007'`
+}
+
+func program(steps ...string) []string {
+	return []string{"--", "sh", "-c", strings.Join(append(steps, "sleep 120"), "; ")}
+}
+
+func (rc *recorder) write() {
+	rc.t.Helper()
+	for file, samples := range rc.samples {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(samples); err != nil {
+			rc.t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(recordingsDir, file+".json"), buf.Bytes(), 0o644); err != nil {
+			rc.t.Fatal(err)
+		}
+	}
+}
+
+func TestRecordHC(t *testing.T) {
+	if os.Getenv("SXF_RECORD_HC") != "1" {
+		t.Skip("set SXF_RECORD_HC=1 to record answers of the real hc")
+	}
+	r := startRealHC(t)
+	rc := &recorder{t: t, hc: r, work: filepath.Join(r.dir, "work"), samples: map[string][]sample{}}
+	if err := os.MkdirAll(rc.work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	version, _, _, err := r.call(t.Context(), "--version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(recordingsDir, "version.txt"), []byte(version+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lead := rc.spawn(append([]string{"--no-parent", "--name", "sxfprobe-lead", "--cwd", rc.work, "--label", "lead=true", "--label", "issue=42", "--label", "phase=implement"},
+		program(report("working"), "sleep 1", report("done"))...)...)
+	sub := rc.spawn(append([]string{"--parent", lead, "--name", "sxfprobe-sub", "--cwd", rc.work},
+		program(report("working"))...)...)
+	plain := rc.spawn(append([]string{"--name", "sxfprobe-plain", "--cwd", rc.work}, "--", "sleep", "120")...)
+	blocked := rc.spawn(append([]string{"--no-parent", "--name", "sxfprobe-blocked", "--cwd", rc.work},
+		program(report("blocked"))...)...)
+	unnamed := rc.spawn("--no-parent", "--cwd", rc.work, "--", "sleep", "120")
+	rc.do("wait", lead, "--timeout", "120", "--json")
+	rc.do("wait", blocked, "--timeout", "20", "--json")
+	time.Sleep(time.Second)
+
+	rc.do("ls", "--json")
+	rc.do("ls", "--json", "--label", "issue=42", "--label", "lead=true")
+	rc.do("ls", "--all", "--json")
+	for _, a := range []string{lead, sub, plain, blocked, unnamed} {
+		rc.do("get", a, "--json")
+	}
+	rc.do("wait", plain, "--timeout", "1", "--json")
+	rc.do("wait", sub, "--timeout", "1", "--json")
+
+	brief := rc.spawn(append([]string{"--parent", lead, "--name", "sxfprobe-brief", "--cwd", rc.work},
+		program(report("working"), "sleep 2", report("done"))...)...)
+	rc.do("wait", lead, "--children", "any", "--timeout", "600", "--json")
+	_ = brief
+
+	rc.do("label", lead, "verdict=blocked: tests")
+	rc.do("get", lead, "--json")
+	rc.do("label", lead, "verdict=")
+	rc.do("label", unnamed, "note=x")
+	rc.do("label", sub, "interrupted=true")
+	rc.do("label", sub, "interrupted=")
+	rc.do("keep", plain, "--off")
+	rc.do("keep", lead, "--off")
+	rc.do("keep", sub, "--off")
+	rc.do("send", lead, "Continue your interrupted task.")
+	rc.do("send", plain, "Continue your interrupted task.")
+
+	gone := rc.spawn("--parent", lead, "--rm", "--name", "sxfprobe-gone", "--cwd", rc.work, "--", "sh", "-c", "sleep 1")
+	rc.do("wait", gone, "--timeout", "20", "--json")
+	exiting := rc.spawn("--parent", lead, "--name", "sxfprobe-exit", "--cwd", rc.work, "--", "sh", "-c", "sleep 1; exit 7")
+	rc.do("wait", exiting, "--timeout", "20", "--json")
+	rc.do("get", gone, "--json")
+	rc.do("get", exiting, "--json")
+	rc.do("send", blocked, "hello")
+	rc.do("interrupt", plain)
+	time.Sleep(time.Second)
+	rc.do("interrupt", plain)
+	rc.do("keep", plain, "--off")
+	rc.do("ls", "--json")
+	rc.do("ls", "--all", "--json")
+	for _, c := range [][]string{{"get", "t99", "--json"}, {"label", "t99", "a=b"}, {"send", "t99", "hi"}, {"interrupt", "t99"}, {"keep", "t99", "--off"}, {"wait", "t99", "--timeout", "1", "--json"}} {
+		rc.do(c...)
+	}
+	rc.write()
+}
+
+const maxFakeCalls = 500
+
+type recording struct {
+	file    string
+	samples []sample
+	docs    []any
+	types   map[string]map[string]bool
+	objects map[string][][]string
+	absent  map[string]bool
+}
+
+func joinPath(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
+}
+
+func typeName(v any) string {
+	switch v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "bool"
+	case string:
+		return "string"
+	case json.Number, int, int64, float64:
+		return "number"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	}
+	return fmt.Sprintf("%T", v)
+}
+
+func (r *recording) collect(path string, v any) {
+	if r.types[path] == nil {
+		r.types[path] = map[string]bool{}
+	}
+	r.types[path][typeName(v)] = true
+	switch v := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for k, child := range v {
+			keys = append(keys, k)
+			r.collect(joinPath(path, k), child)
+		}
+		r.objects[path] = append(r.objects[path], keys)
+	case []any:
+		for _, child := range v {
+			r.collect(path+".*", child)
+		}
+	}
+}
+
+func (r *recording) finish() {
+	for path, instances := range r.objects {
+		union := map[string]bool{}
+		for _, keys := range instances {
+			for _, k := range keys {
+				union[k] = true
+			}
+		}
+		for k := range union {
+			for _, keys := range instances {
+				if !slices.Contains(keys, k) {
+					r.absent[joinPath(path, k)] = true
+				}
+			}
+		}
+	}
+}
+
+func (r *recording) misfits(path string, v any) []string {
+	kinds, known := r.types[path]
+	if !known {
+		return []string{fmt.Sprintf("field %s is in no sample of %s", path, r.file)}
+	}
+	if !kinds[typeName(v)] {
+		return []string{fmt.Sprintf("field %s is %s, which no sample of %s has", path, typeName(v), r.file)}
+	}
+	var problems []string
+	switch v := v.(type) {
+	case map[string]any:
+		if path == "labels" {
+			break
+		}
+		for k, child := range v {
+			problems = append(problems, r.misfits(joinPath(path, k), child)...)
+		}
+	case []any:
+		for _, child := range v {
+			problems = append(problems, r.misfits(path+".*", child)...)
+		}
+	}
+	return problems
+}
+
+func clone(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, child := range v {
+			out[k] = clone(child)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, child := range v {
+			out[i] = clone(child)
+		}
+		return out
+	}
+	return v
+}
+
+func loadRecordings(t testing.TB) map[string]*recording {
+	t.Helper()
+	all := map[string]*recording{}
+	for _, name := range []string{"ls", "get", "run", "wait", "label", "send", "interrupt", "keep", "errors"} {
+		path := recordingsDir + "/" + name + ".json"
+		data, err := recordedFiles.ReadFile(path)
+		if err != nil {
+			t.Fatalf("%v. Record with SXF_RECORD_HC=1 go test ./cmd/sxf -run TestRecordHC", err)
+		}
+		r := &recording{file: path, types: map[string]map[string]bool{}, objects: map[string][][]string{}, absent: map[string]bool{}}
+		if err := json.Unmarshal(data, &r.samples); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		for _, s := range r.samples {
+			body := s.Stdout
+			if s.Exit != 0 {
+				body = s.Stderr
+			}
+			dec := json.NewDecoder(bytes.NewReader(body))
+			dec.UseNumber()
+			var v any
+			if err := dec.Decode(&v); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			r.docs = append(r.docs, v)
+			r.collect("", v)
+		}
+		r.finish()
+		all[name] = r
+	}
+	return all
+}
+
+type builder struct {
+	t   testing.TB
+	r   *recording
+	err error
+}
+
+func (b *builder) fail(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	if b.err == nil {
+		b.err = errors.New(msg)
+		b.t.Error(msg)
+	}
+}
+
+func (b *builder) set(obj map[string]any, objPath, key string, value any) {
+	path := joinPath(objPath, key)
+	kinds, known := b.r.types[path]
+	if !known {
+		b.fail("%s has no field %s; record it", b.r.file, path)
+		return
+	}
+	if !kinds[typeName(value)] {
+		b.fail("%s has no %s as field %s; record it", b.r.file, typeName(value), path)
+		return
+	}
+	obj[key] = value
+}
+
+func (b *builder) unset(obj map[string]any, objPath, key string) {
+	path := joinPath(objPath, key)
+	if !b.r.absent[path] {
+		b.fail("%s never lacks field %s; record it", b.r.file, path)
+		return
+	}
+	delete(obj, key)
+}
+
+func (b *builder) pick(candidates []map[string]any, what string, preferences ...func(map[string]any) bool) map[string]any {
+	for _, prefer := range preferences {
+		for _, c := range candidates {
+			if prefer(c) {
+				return clone(c).(map[string]any)
+			}
+		}
+	}
+	b.fail("%s has no sample for %s; record it", b.r.file, what)
+	return map[string]any{}
+}
+
+func (b *builder) documents() []map[string]any {
+	var docs []map[string]any
+	for i, d := range b.r.docs {
+		if m, ok := d.(map[string]any); ok && b.r.samples[i].Exit == 0 {
+			docs = append(docs, m)
+		}
+	}
+	return docs
+}
+
+func (b *builder) elements(key string) []map[string]any {
+	var found []map[string]any
+	for _, doc := range b.documents() {
+		list, _ := doc[key].([]any)
+		for _, item := range list {
+			if m, ok := item.(map[string]any); ok {
+				found = append(found, m)
+			}
+		}
+	}
+	return found
+}
+
+type fakeTerm struct {
+	address, name, parent, cwd, state, status string
+	labels                                    map[string]string
+	createdMS                                 int64
+}
+
+type fakeEntry struct {
+	fakeTerm
+	turn int
+	rm   bool
+	sent []string
+}
+
+type step struct {
+	kind    string
+	address string
+	status  string
+	labels  map[string]string
+}
+
+func startsIdle(address string) step { return step{kind: "startsIdle", address: address} }
+
+func turnEnds(address, status string) step {
+	return step{kind: "turnEnds", address: address, status: status}
+}
+
+func silent(address string) step { return step{kind: "silent", address: address} }
+
+func exits(address string) step { return step{kind: "exits", address: address} }
+
+func childStops(child, status string) step {
+	return step{kind: "childStops", address: child, status: status}
+}
+
+func (s step) label(key, value string) step {
+	labels := maps.Clone(s.labels)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[key] = value
+	s.labels = labels
+	return s
+}
+
+func (s step) String() string {
+	return s.kind + " " + s.address
+}
+
+type outcome struct {
+	reason string
+	child  *fakeEntry
+}
+
+type fakeHC struct {
+	t          testing.TB
+	recordings map[string]*recording
+	exitErrors map[int]*exec.ExitError
+	mu         sync.Mutex
+	terms      map[string]*fakeEntry
+	order      []string
+	steps      []step
+	log        []string
+	slept      []time.Duration
+	hook       func(string)
+	broken     map[string]error
+	answered   []rawAnswer
+	clock      int64
+}
+
+func newFakeHC(t testing.TB) *fakeHC {
+	t.Helper()
+	f := &fakeHC{t: t, recordings: loadRecordings(t), exitErrors: map[int]*exec.ExitError{}, terms: map[string]*fakeEntry{}, broken: map[string]error{}}
+	for _, s := range f.recordings["errors"].samples {
+		if _, done := f.exitErrors[s.Exit]; done {
+			continue
+		}
+		exit, ok := errors.AsType[*exec.ExitError](exec.Command("sh", "-c", "exit "+strconv.Itoa(s.Exit)).Run())
+		if !ok {
+			t.Fatalf("exit %d did not give an exit error", s.Exit)
+		}
+		f.exitErrors[s.Exit] = exit
+	}
+	t.Cleanup(func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.steps) > 0 {
+			t.Errorf("%d expected steps were not used, the next is %s", len(f.steps), f.steps[0])
+		}
+	})
+	return f
+}
+
+func (f *fakeHC) herdr() herdr {
+	return herdr{exec: f.exec, pause: f.pause}
+}
+
+func (f *fakeHC) pause(ctx context.Context, d time.Duration) error {
+	f.mu.Lock()
+	f.slept = append(f.slept, d)
+	f.mu.Unlock()
+	return ctx.Err()
+}
+
+func (f *fakeHC) add(term fakeTerm) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, exists := f.terms[term.address]; exists {
+		f.t.Fatalf("terminal %s is already added", term.address)
+	}
+	if term.state == "" {
+		term.state = "live"
+	}
+	term.labels = maps.Clone(term.labels)
+	if term.labels == nil {
+		term.labels = map[string]string{}
+	}
+	f.terms[term.address] = &fakeEntry{fakeTerm: term}
+	f.order = append(f.order, term.address)
+}
+
+func (f *fakeHC) remove(address string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.terms, address)
+	f.order = slices.DeleteFunc(f.order, func(a string) bool { return a == address })
+}
+
+func (f *fakeHC) expect(steps ...step) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.steps = append(f.steps, steps...)
+}
+
+func (f *fakeHC) onCall(hook func(call string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hook = hook
+}
+
+func (f *fakeHC) breaks(call string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.broken[call] = err
+}
+
+func (f *fakeHC) exitErr(code int) *exec.ExitError {
+	f.t.Helper()
+	exit, ok := f.exitErrors[code]
+	if !ok {
+		f.t.Fatalf("testdata/hc/errors.json has no exit %d; record it", code)
+	}
+	return exit
+}
+
+func (f *fakeHC) pauses() []time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.slept)
+}
+
+func (f *fakeHC) rawAnswers() []rawAnswer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.answered)
+}
+
+func (f *fakeHC) behave(address, behaviour string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e := f.terms[address]
+	switch behaviour {
+	case "reports":
+		e.status, e.turn = "done", 1
+	case "working", "brief", "cycles":
+		e.status = "working"
+	case "blocked":
+		e.status = "blocked"
+	}
+}
+
+func (f *fakeHC) exec(ctx context.Context, _, program string, args ...string) (string, error) {
+	call := strings.Join(append([]string{program}, args...), " ")
+	f.mu.Lock()
+	f.log = append(f.log, call)
+	count, hook, broken := len(f.log), f.hook, f.broken[call]
+	f.mu.Unlock()
+	if hook != nil {
+		hook(call)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if count > maxFakeCalls {
+		return "", fmt.Errorf("fake hc: more than %d calls", maxFakeCalls)
+	}
+	if program != "hc" {
+		return "", exec.ErrNotFound
+	}
+	if broken != nil {
+		return "", broken
+	}
+	if len(args) == 0 {
+		return "", errors.New("fake hc: no command")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out, err := f.answer(args)
+	if err == nil {
+		f.answered = append(f.answered, rawAnswer{args: slices.Clone(args), stdout: out})
+	}
+	return out, err
+}
+
+func (f *fakeHC) lookup(ref string) *fakeEntry {
+	if e, ok := f.terms[ref]; ok {
+		return e
+	}
+	for _, a := range f.order {
+		if f.terms[a].name == ref {
+			return f.terms[a]
+		}
+	}
+	return nil
+}
+
+func (f *fakeHC) answer(args []string) (string, error) {
+	command := args[0]
+	if command == "run" {
+		return f.runTerminal(args)
+	}
+	if command == "ls" {
+		return f.list(args)
+	}
+	if len(args) < 2 {
+		return "", fmt.Errorf("fake hc: %s needs a terminal", command)
+	}
+	e := f.lookup(args[1])
+	if e == nil {
+		return "", f.notFound(args)
+	}
+	switch command {
+	case "get", "keep":
+		return f.render(f.terminalDocument(command, e))
+	case "label":
+		for _, kv := range args[2:] {
+			key, value, found := strings.Cut(kv, "=")
+			switch {
+			case !found:
+			case value == "":
+				delete(e.labels, key)
+			default:
+				e.labels[key] = value
+			}
+		}
+		return f.render(f.terminalDocument(command, e))
+	case "send":
+		e.sent = append(e.sent, strings.Join(args[2:], " "))
+		return f.render(f.sendDocument(e))
+	case "interrupt":
+		return f.verbatim(command)
+	case "wait":
+		return f.wait(args, e)
+	}
+	return "", fmt.Errorf("fake hc: unexpected command %s", command)
+}
+
+func (f *fakeHC) render(doc map[string]any, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	out, err := json.Marshal(doc)
+	return string(out), err
+}
+
+func (f *fakeHC) verbatim(command string) (string, error) {
+	b := &builder{t: f.t, r: f.recordings[command]}
+	docs := b.documents()
+	if len(docs) == 0 {
+		b.fail("%s has no sample; record it", b.r.file)
+		return "", b.err
+	}
+	return f.render(docs[0], nil)
+}
+
+func (f *fakeHC) sendDocument(e *fakeEntry) (map[string]any, error) {
+	b := &builder{t: f.t, r: f.recordings["send"]}
+	reported := e.status != ""
+	m := b.pick(b.documents(), "a terminal that reported "+strconv.FormatBool(reported), func(c map[string]any) bool { return (c["status"] != nil) == reported })
+	if reported {
+		b.set(m, "", "status", e.status)
+	}
+	b.set(m, "", "turn", e.turn)
+	return m, b.err
+}
+
+func (f *fakeHC) notFound(args []string) error {
+	b := &builder{t: f.t, r: f.recordings["errors"]}
+	var found *sample
+	for i, s := range b.r.samples {
+		doc, _ := b.r.docs[i].(map[string]any)
+		inner, _ := doc["error"].(map[string]any)
+		if inner["kind"] != "not_found" {
+			continue
+		}
+		if found == nil || s.Args[0] == args[0] {
+			found = &b.r.samples[i]
+		}
+	}
+	if found == nil {
+		b.fail("%s has no not_found answer; record it", b.r.file)
+		return b.err
+	}
+	var text bytes.Buffer
+	if err := json.Compact(&text, found.Stderr); err != nil {
+		return err
+	}
+	stderr := strings.ReplaceAll(text.String(), found.Args[1], args[1])
+	return fmt.Errorf("hc %s: %w: %s", args[0], f.exitErr(found.Exit), stderr)
+}
+
+func (f *fakeHC) listEntry(b *builder, e *fakeEntry) map[string]any {
+	m := b.pick(b.elements("terminals"), "a "+e.state+" terminal", func(c map[string]any) bool { return c["state"] == e.state })
+	const path = "terminals.*"
+	b.set(m, path, "address", e.address)
+	if e.name == "" {
+		b.unset(m, path, "name")
+	} else {
+		b.set(m, path, "name", e.name)
+	}
+	if e.cwd != "" {
+		b.set(m, path, "cwd", e.cwd)
+	}
+	if e.parent == "" {
+		b.unset(m, path, "parent")
+	} else {
+		b.set(m, path, "parent", e.parent)
+	}
+	if e.status == "" {
+		b.unset(m, path, "status")
+	} else {
+		b.set(m, path, "status", e.status)
+	}
+	b.set(m, path, "state", e.state)
+	b.set(m, path, "turn", e.turn)
+	return m
+}
+
+func (f *fakeHC) list(args []string) (string, error) {
+	b := &builder{t: f.t, r: f.recordings["ls"]}
+	filters := map[string]string{}
+	for i, a := range args {
+		if a == "--label" && i+1 < len(args) {
+			key, value, _ := strings.Cut(args[i+1], "=")
+			filters[key] = value
+		}
+	}
+	all := slices.Contains(args, "--all")
+	doc := b.pick(b.documents(), "a listing", func(map[string]any) bool { return true })
+	entries := []any{}
+	hidden := 0
+	for _, a := range f.order {
+		e := f.terms[a]
+		if !labelsInclude(e.labels, filters) {
+			continue
+		}
+		if e.state == "finished" && !all {
+			hidden++
+			continue
+		}
+		entries = append(entries, f.listEntry(b, e))
+	}
+	b.set(doc, "", "hidden_finished", hidden)
+	b.set(doc, "", "terminals", entries)
+	return f.render(doc, b.err)
+}
+
+func labelsInclude(labels, filters map[string]string) bool {
+	for k, v := range filters {
+		if labels[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *fakeHC) terminalDocument(command string, e *fakeEntry) (map[string]any, error) {
+	b := &builder{t: f.t, r: f.recordings[command]}
+	reported := e.status != ""
+	m := b.pick(b.documents(), "a "+e.state+" terminal",
+		func(c map[string]any) bool { return c["state"] == e.state && c["reported"] == reported },
+		func(c map[string]any) bool { return c["state"] == e.state })
+	b.set(m, "", "address", e.address)
+	if e.name == "" {
+		b.set(m, "", "name", nil)
+	} else {
+		b.set(m, "", "name", e.name)
+	}
+	if e.cwd != "" {
+		b.set(m, "", "cwd", e.cwd)
+	}
+	if e.parent == "" {
+		b.set(m, "", "parent", nil)
+	} else {
+		b.set(m, "", "parent", e.parent)
+	}
+	labels := map[string]any{}
+	for k, v := range e.labels {
+		labels[k] = v
+	}
+	b.set(m, "", "labels", labels)
+	if e.createdMS != 0 {
+		b.set(m, "", "created_ms", e.createdMS)
+	}
+	b.set(m, "", "state", e.state)
+	b.set(m, "", "turn", e.turn)
+	b.set(m, "", "reported", reported)
+	if reported {
+		status := map[string]any{}
+		b.set(status, "status", "state", e.status)
+		b.set(m, "", "status", status)
+	} else {
+		b.set(m, "", "status", nil)
+	}
+	return m, b.err
+}
+
+func (f *fakeHC) runTerminal(args []string) (string, error) {
+	term := fakeTerm{state: "live", labels: map[string]string{}}
+	rm := false
+	for i := 1; i < len(args) && args[i] != "--"; i++ {
+		value := ""
+		if i+1 < len(args) {
+			value = args[i+1]
+		}
+		switch args[i] {
+		case "--name":
+			term.name = value
+		case "--cwd":
+			term.cwd = value
+		case "--parent":
+			term.parent = value
+		case "--label":
+			key, label, _ := strings.Cut(value, "=")
+			term.labels[key] = label
+		case "--rm":
+			rm = true
+		}
+	}
+	n := 1
+	for f.terms["t"+strconv.Itoa(n)] != nil {
+		n++
+	}
+	term.address = "t" + strconv.Itoa(n)
+	f.clock++
+	term.createdMS = 1000 + f.clock
+	f.terms[term.address] = &fakeEntry{fakeTerm: term, rm: rm}
+	f.order = append(f.order, term.address)
+	b := &builder{t: f.t, r: f.recordings["run"]}
+	hasParent := func(c map[string]any) bool { _, ok := c["parent"]; return ok == (term.parent != "") }
+	hasName := func(c map[string]any) bool { _, ok := c["name"]; return ok == (term.name != "") }
+	m := b.pick(b.documents(), "a started terminal", func(c map[string]any) bool { return hasParent(c) && hasName(c) }, hasParent)
+	b.set(m, "", "address", term.address)
+	if term.name == "" {
+		b.unset(m, "", "name")
+	} else {
+		b.set(m, "", "name", term.name)
+	}
+	if term.cwd != "" {
+		b.set(m, "", "cwd", term.cwd)
+	}
+	if term.parent == "" {
+		b.unset(m, "", "parent")
+	} else {
+		b.set(m, "", "parent", term.parent)
+	}
+	b.set(m, "", "state", "live")
+	b.set(m, "", "turn", 0)
+	return f.render(m, b.err)
+}
+
+func (f *fakeHC) wait(args []string, e *fakeEntry) (string, error) {
+	children := slices.Contains(args, "--children")
+	var o outcome
+	if len(f.steps) == 0 {
+		o = f.quietOutcome(e, children)
+	} else {
+		next := f.steps[0]
+		if !f.matches(next, e, children) {
+			err := fmt.Errorf("fake hc: %s while the next step is %s", strings.Join(args, " "), next)
+			f.t.Error(err)
+			return "", err
+		}
+		f.steps = f.steps[1:]
+		o = f.apply(next, e)
+	}
+	return f.render(f.waitDocument(e, o))
+}
+
+func (f *fakeHC) matches(s step, e *fakeEntry, children bool) bool {
+	if s.kind == "childStops" {
+		child := f.terms[s.address]
+		return children && child != nil && child.parent == e.address
+	}
+	return !children && s.address == e.address
+}
+
+func (f *fakeHC) apply(s step, e *fakeEntry) outcome {
+	switch s.kind {
+	case "startsIdle":
+		e.status = "idle"
+		return outcome{reason: "status"}
+	case "turnEnds":
+		e.turn++
+		e.status = s.status
+		maps.Copy(e.labels, s.labels)
+		return outcome{reason: "status"}
+	case "exits":
+		e.state, e.status = "finished", ""
+		if e.rm {
+			delete(f.terms, e.address)
+			f.order = slices.DeleteFunc(f.order, func(a string) bool { return a == e.address })
+		}
+		return outcome{reason: "exit"}
+	case "childStops":
+		child := f.terms[s.address]
+		child.turn++
+		child.status = s.status
+		return outcome{reason: "children", child: child}
+	}
+	return outcome{reason: "timeout"}
+}
+
+func (f *fakeHC) quietOutcome(e *fakeEntry, children bool) outcome {
+	if children {
+		for _, a := range f.order {
+			if c := f.terms[a]; c.parent == e.address && c.state == "live" && c.status != "working" {
+				return outcome{reason: "children", child: c}
+			}
+		}
+		return outcome{reason: "timeout"}
+	}
+	switch {
+	case e.state == "finished":
+		return outcome{reason: "exit"}
+	case e.status == "done" || e.status == "idle":
+		return outcome{reason: "status"}
+	}
+	return outcome{reason: "timeout"}
+}
+
+func (f *fakeHC) waitDocument(e *fakeEntry, o outcome) (map[string]any, error) {
+	b := &builder{t: f.t, r: f.recordings["wait"]}
+	m := b.pick(b.documents(), "reason "+o.reason, func(c map[string]any) bool { return c["reason"] == o.reason })
+	b.set(m, "", "terminal", e.address)
+	switch o.reason {
+	case "status", "timeout":
+		if e.status == "" {
+			b.set(m, "", "status", nil)
+		} else {
+			b.set(m, "", "status", e.status)
+		}
+		b.set(m, "", "turn", e.turn)
+	case "children":
+		var elements []map[string]any
+		for _, c := range b.elements("children") {
+			if c["reason"] == "status" {
+				elements = append(elements, c)
+			}
+		}
+		item := b.pick(elements, "a child that stopped", func(map[string]any) bool { return true })
+		b.set(item, "children.*", "terminal", o.child.address)
+		if o.child.status == "" {
+			b.set(item, "children.*", "status", nil)
+		} else {
+			b.set(item, "children.*", "status", o.child.status)
+		}
+		b.set(item, "children.*", "turn", o.child.turn)
+		b.set(m, "", "children", []any{item})
+	}
+	return m, b.err
+}
+
+func (f *fakeHC) calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.log)
+}
+
+func (f *fakeHC) term(address string) fakeTerm {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e := f.terms[address]
+	if e == nil {
+		f.t.Fatalf("terminal %s is not in the fake", address)
+	}
+	term := e.fakeTerm
+	term.labels = maps.Clone(e.labels)
+	return term
+}
+
+func (f *fakeHC) sent(address string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if e := f.terms[address]; e != nil {
+		return slices.Clone(e.sent)
+	}
+	return nil
+}
+
+const fakeFile = "fakehc_test.go"
+
+func programName(text string) bool {
+	for _, name := range []string{"hc", "herdr-app"} {
+		if text == name || strings.HasSuffix(text, "/"+name) {
+			return true
+		}
+	}
+	return false
+}
+
+func standInProblems(name string, source any) ([]string, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, name, source, 0)
+	if err != nil {
+		return nil, err
+	}
+	isFake := name == fakeFile
+	var problems []string
+	report := func(pos token.Pos, format string, args ...any) {
+		problem := fset.Position(pos).String() + ": " + fmt.Sprintf(format, args...)
+		if !slices.Contains(problems, problem) {
+			problems = append(problems, problem)
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CompositeLit:
+			if id, ok := n.Type.(*ast.Ident); ok && id.Name == "herdr" && !isFake {
+				report(n.Pos(), "builds a herdr value; use newFakeHC")
+			}
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				if sel, ok := lhs.(*ast.SelectorExpr); ok && (sel.Sel.Name == "exec" || sel.Sel.Name == "pause") && !isFake {
+					report(n.Pos(), "assigns the field %s of a herdr value", sel.Sel.Name)
+				}
+			}
+		case *ast.CallExpr:
+			if isFake {
+				break
+			}
+			for _, arg := range n.Args {
+				ast.Inspect(arg, func(inner ast.Node) bool {
+					if lit, ok := inner.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						if text, err := strconv.Unquote(lit.Value); err == nil && programName(text) {
+							report(lit.Pos(), "names the program %s in a call", text)
+						}
+					}
+					return true
+				})
+			}
+		case *ast.BasicLit:
+			if n.Kind != token.STRING {
+				break
+			}
+			text, err := strconv.Unquote(n.Value)
+			if err != nil {
+				break
+			}
+			if isFake && text != "" && slices.Contains([]byte{'{', '['}, text[0]) {
+				report(n.Pos(), "holds a JSON document; copy a recorded answer")
+			}
+			for _, word := range []string{"terminals", "reason", "reported", "created_ms"} {
+				if !isFake && (text == word || strings.Contains(text, `"`+word+`"`)) {
+					report(n.Pos(), "types an answer of hc (%s); record it instead", word)
+				}
+			}
+		}
+		return true
+	})
+	return problems, nil
+}
+
+func TestNoHCStandIns(t *testing.T) {
+	files, err := filepath.Glob("*_test.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no test files scanned: %v", err)
+	}
+	for _, name := range files {
+		problems, err := standInProblems(name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, problem := range problems {
+			t.Error(problem)
+		}
+	}
+}
+
+func TestStandInGuardCatchesStandIns(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, source string
+		want               int
+	}{
+		{"literal", "x_test.go", "package p\nvar _ = herdr{}", 1},
+		{"exec field", "x_test.go", "package p\nfunc f(h *herdr) { h.exec = nil }", 1},
+		{"pause field", "x_test.go", "package p\nfunc f(h *herdr) { h.pause = nil }", 1},
+		{"program", "x_test.go", "package p\nfunc f() { exec.Command(\"hc\", \"ls\") }", 1},
+		{"script", "x_test.go", "package p\nfunc f() { put(t, filepath.Join(dir, \"hc\"), \"\") }", 1},
+		{"script path", "x_test.go", "package p\nfunc f() { put(t, dir+\"/herdr-app\", \"\") }", 1},
+		{"command", "x_test.go", "package p\nfunc f() { command(ctx, \"\", \"hc\", \"ls\") }", 1},
+		{"answer", "x_test.go", "package p\nvar _ = `{\"reason\":1}`", 1},
+		{"key", "x_test.go", "package p\nvar _ = m[\"reason\"]", 1},
+		{"prose", "x_test.go", "package p\nvar _ = \"a <reason> why\"", 0},
+		{"fields", "x_test.go", "package p\nvar _, _, _ = \"terminals\", \"reported\", \"created_ms\"", 3},
+		{"fake document", fakeFile, "package p\nvar _, _ = \"{}\", \"[]\"", 2},
+		{"fake program", fakeFile, "package p\nfunc f() { exec.Command(\"hc\") }\nvar _ = herdr{}\nvar _ = \"terminals\"", 0},
+		{"names", "x_test.go", "package p\nvar _ = []string{\"hc\", \"claude\"}\nfunc f() { git(\"init\") }", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems, err := standInProblems(tc.file, tc.source)
+			if err != nil || len(problems) != tc.want {
+				t.Fatalf("%d problems, want %d: %q, %v", len(problems), tc.want, problems, err)
+			}
+		})
+	}
+}

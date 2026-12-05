@@ -1,0 +1,30 @@
+[
+  {
+    "args": [
+      "send",
+      "t1",
+      "Continue your interrupted task."
+    ],
+    "exit": 0,
+    "stdout": {
+      "started": false,
+      "status": "done",
+      "turn": 1
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "send",
+      "t3",
+      "Continue your interrupted task."
+    ],
+    "exit": 0,
+    "stdout": {
+      "started": null,
+      "status": null,
+      "turn": 0
+    },
+    "stderr": ""
+  }
+]
