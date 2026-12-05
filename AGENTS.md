@@ -15,3 +15,7 @@ Default vocabulary: needs-triage, needs-info, ready-for-agent, ready-for-human, 
 ### Domain docs
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### herdr experiments
+
+If a task needs to run `hc` to see what herdr does, first read `docs/agents/herdr-experiments.md`.
