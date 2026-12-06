@@ -14,8 +14,8 @@ func TestDefaultPrompts(t *testing.T) {
 	const rolesOpen = "Start every sub-agent the skill calls for with exactly this command for its role:\n"
 	const rolesEnd = "\nStart each one without a task, wait until it is ready, then send it its task, so hc tracks the task."
 	const review = "Fix what the review finds, run the tests, commit, and push. Post the judgement calls that you declined as one PR comment.\n\n" +
-		"Tell each reviewer to end its report, outside the word limit, with a list of every file changed since the base ref marked as reviewed or skipped with a reason, with optional folder grouping for reviewed files only and each skipped file named individually. " +
-		"Compare each list with the changed files, personally review on both axes any file a reviewer omits or skips for a reason other than being generated, vendored, binary, or a lock file, handle any findings as usual, and keep the lists in your report only."
+		"Tell each reviewer to end its report, outside the word limit, with a list of every file changed since the base ref marked as reviewed or skipped with a reason; reviewed files may be grouped by folder, and each skipped file is named on its own. " +
+		"Compare each list with the files changed since the base ref, personally review on both axes any file a reviewer omits or skips for a reason other than being generated, vendored, binary, or a lock file, handle any findings as usual, and keep the lists to your final message."
 	want := map[string][]string{
 		"sxf-implement":      {"/sxf-implement #42", "Open a draft PR marked as closing ticket #42. Leave the issue open. The PR closes it."},
 		"sxf-implement-spec": {"/sxf-implement-spec #42", rolesOpen + "- implementer: claude --permission-mode auto --model claude-sonnet-5-5 --effort medium\n- merger: claude --permission-mode auto --model claude-haiku-5-5 --effort high" + rolesEnd, "Create each ticket branch with `gh issue develop <ticket> --base feature`. Put each ticket worktree in /repo-worktrees/<ticket branch>/. During clean-up, delete each ticket branch locally and on GitHub. Leave the issues open. The PR closes them."},
