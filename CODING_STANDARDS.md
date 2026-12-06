@@ -8,6 +8,8 @@ Follow the [Google Go Style Guide](https://google.github.io/styleguide/go/): the
 
 `./lint.sh` passes. It formats the code and runs golangci-lint with the custom build from `.custom-gcl.yml`. `./lint.sh --check` only checks, for places where code must not change, such as CI.
 
+Use the output module in `cmd/sxf/output.go` for terminal output, as enforced by `forbidigo` in production and test code.
+
 No comments in Go code. If code needs explaining, rename, extract or restructure it until it doesn't. This overrides the Google guide's rules on doc comments. Compiler directives such as `//go:build` and `//go:embed` are not comments. `//nolint` is not allowed: fix the finding instead.
 
 ## Layout
