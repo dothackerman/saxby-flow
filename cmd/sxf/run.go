@@ -123,6 +123,8 @@ func checkClean(ctx context.Context, worktree string) *phaseStop {
 
 func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address string, out *terminalOutput) (err error) {
 	started := time.Now()
+	stopSpinner := out.spin(ctx, p.Name, started)
+	defer stopSpinner()
 	fresh := address == ""
 	if fresh {
 		var stop *phaseStop
@@ -136,6 +138,7 @@ func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address strin
 	}
 	defer func() {
 		if ctx.Err() != nil {
+			stopSpinner()
 			out.say("%s", interruptNotice(p.Name))
 			err = stoppedError(run, p.Name, address, h.interruptAgents(context.WithoutCancel(ctx), address))
 		}
@@ -167,6 +170,7 @@ func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address strin
 	if stop := checkClean(ctx, run.Worktree); stop != nil {
 		return stop.report(run, p.Name, address)
 	}
+	stopSpinner()
 	out.say("phase %s: done in %s", p.Name, time.Since(started).Truncate(time.Second))
 	return nil
 }

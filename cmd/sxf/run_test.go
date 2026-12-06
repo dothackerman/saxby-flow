@@ -518,3 +518,97 @@ func TestRunPhaseIgnoresFailedTerminalLabel(t *testing.T) {
 		t.Fatal(hc.calls())
 	}
 }
+
+func (s *spinnerTest) drain() []streamEvent {
+	var events []streamEvent
+	for {
+		select {
+		case e := <-s.events:
+			events = append(events, e)
+		default:
+			return events
+		}
+	}
+}
+
+func screenRows(events []streamEvent) []string {
+	rows := []string{""}
+	col := 0
+	for _, e := range events {
+		for _, r := range e.text {
+			row := &rows[len(rows)-1]
+			switch r {
+			case '\r':
+				col = 0
+			case '\n':
+				rows = append(rows, "")
+				col = 0
+			default:
+				line := []rune(*row)
+				for len(line) <= col {
+					line = append(line, ' ')
+				}
+				line[col] = r
+				*row = string(line)
+				col++
+			}
+		}
+	}
+	for i := range rows {
+		rows[i] = strings.TrimRight(rows[i], " ")
+	}
+	return rows
+}
+
+func TestRunPhaseSpinnerIsGoneWhenThePhaseIsDone(t *testing.T) {
+	t.Setenv("HC_TERMINAL_ID", "")
+	worktree := t.TempDir()
+	gitTest(t, worktree, "init")
+	hc := newFakeHC(t)
+	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
+	s := newSpinnerTest(t, true)
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
+	if err := hc.herdr().runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, "", s.out); err != nil {
+		t.Fatal(err)
+	}
+	events := s.drain()
+	if len(events) == 0 || events[0] != draw("| phase implement 0s") {
+		t.Fatalf("the spinner did not start first: %q", events)
+	}
+	want := []string{"09:08:07 phase implement: lead agent t1. Open it with hc attach t1", "09:08:07 phase implement: done in 0s", ""}
+	if got := screenRows(events); !slices.Equal(got, want) {
+		t.Fatalf("screen %q, want %q", got, want)
+	}
+}
+
+func TestRunPhaseRemovesSpinnerBeforeCtrlCNotice(t *testing.T) {
+	t.Setenv("HC_TERMINAL_ID", "")
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "t1", status: "working"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	hc.onCall(func(call string) {
+		if call == "hc wait t1 --timeout 120 --json" {
+			cancel()
+		}
+	})
+	s := newSpinnerTest(t, true)
+	err := hc.herdr().runPhase(ctx, runInfo{Kind: "ticket", Issue: "7", Worktree: t.TempDir()}, phase{Name: "implement"}, "t1", s.out)
+	if err == nil {
+		t.Fatal("no error after Ctrl-C")
+	}
+	events := s.drain()
+	notice := slices.IndexFunc(events, func(e streamEvent) bool { return strings.Contains(e.text, "Ctrl-C received") })
+	if notice < 1 || events[notice-1] != clearWidth(len("| phase implement 0s")) {
+		t.Fatalf("the spinner line is not removed before the notice: %q", events)
+	}
+	for _, e := range events[notice:] {
+		if strings.Contains(e.text, "\r") {
+			t.Fatalf("spinner output after the notice: %q", events)
+		}
+	}
+	rows := screenRows(events)
+	if rows[len(rows)-1] != "" || slices.ContainsFunc(rows, func(row string) bool { return strings.Contains(row, "phase implement 0s") }) {
+		t.Fatalf("spinner left on screen: %q", rows)
+	}
+}
