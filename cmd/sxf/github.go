@@ -70,6 +70,7 @@ func (r githubRepo) branch(ctx context.Context, issue, issueID string) (runBranc
 func prepareRun(ctx context.Context, root string, inv invocation) (runInfo, error) {
 	var run runInfo
 	issue := inv.Issue
+	say("run #%s: reading %s #%s and the repo on GitHub", issue, inv.Kind, issue)
 	if err := checkRoot(ctx, root); err != nil {
 		return run, err
 	}
@@ -105,13 +106,16 @@ func prepareRun(ctx context.Context, root string, inv invocation) (runInfo, erro
 	}
 	base := project.DefaultBranchRef.Name
 	repo.URL = project.URL
+	say("run #%s: checking that %s is pushed", issue, base)
 	if err := checkPushed(ctx, root, base); err != nil {
 		return run, err
 	}
+	say("run #%s: finding or creating the run branch on GitHub", issue)
 	found, err := repo.branch(ctx, issue, item.ID)
 	if err != nil {
 		return run, err
 	}
+	say("run #%s: fetching and preparing the run worktree", issue)
 	branch := found.Name
 	if !filepath.IsLocal(branch) {
 		return run, fmt.Errorf("invalid run branch %q", branch)
