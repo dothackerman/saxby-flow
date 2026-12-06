@@ -133,8 +133,8 @@ func (r *realHC) call(ctx context.Context, args ...string) (stdout, stderr strin
 	return strings.TrimSpace(out.String()), strings.TrimSpace(errs.String()), code, err
 }
 
-func (r *realHC) herdr() herdr {
-	return herdr{exec: func(ctx context.Context, _, program string, args ...string) (string, error) {
+func (r *realHC) client() hcClient {
+	return hcClient{exec: func(ctx context.Context, _, program string, args ...string) (string, error) {
 		if program != "hc" {
 			return "", exec.ErrNotFound
 		}
@@ -143,7 +143,7 @@ func (r *realHC) herdr() herdr {
 		r.answers = append(r.answers, rawAnswer{args: args, stdout: out})
 		r.mu.Unlock()
 		return out, err
-	}, pause: sleep}
+	}}
 }
 
 type recorder struct {
@@ -645,8 +645,16 @@ func newFakeHC(t testing.TB) *fakeHC {
 	return f
 }
 
-func (f *fakeHC) herdr() herdr {
-	return herdr{exec: f.exec, pause: f.pause}
+func (f *fakeHC) client() hcClient {
+	return hcClient{exec: f.exec}
+}
+
+func (f *fakeHC) supervisor(out *terminalOutput) phaseSupervisor {
+	return newPhaseSupervisor(f.client(), out, f.pause)
+}
+
+func (r *realHC) supervisor(out *terminalOutput) phaseSupervisor {
+	return newPhaseSupervisor(r.client(), out, sleep)
 }
 
 func (f *fakeHC) pause(ctx context.Context, d time.Duration) error {
@@ -1187,6 +1195,14 @@ func programName(text string) bool {
 	return false
 }
 
+func standInType(name string) bool {
+	return name == "hcClient" || name == "phaseSupervisor"
+}
+
+func standInField(name string) bool {
+	return slices.Contains([]string{"exec", "hc", "output", "pause", "parentTerminal"}, name)
+}
+
 func standInProblems(name string, source any) ([]string, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, name, source, 0)
@@ -1204,18 +1220,34 @@ func standInProblems(name string, source any) ([]string, error) {
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CompositeLit:
-			if id, ok := n.Type.(*ast.Ident); ok && id.Name == "herdr" && !isFake {
-				report(n.Pos(), "builds a herdr value; use newFakeHC")
+			if id, ok := n.Type.(*ast.Ident); ok && standInType(id.Name) && !isFake {
+				report(n.Pos(), "builds a %s value; use newFakeHC", id.Name)
 			}
 		case *ast.AssignStmt:
 			for _, lhs := range n.Lhs {
-				if sel, ok := lhs.(*ast.SelectorExpr); ok && (sel.Sel.Name == "exec" || sel.Sel.Name == "pause") && !isFake {
-					report(n.Pos(), "assigns the field %s of a herdr value", sel.Sel.Name)
+				if sel, ok := lhs.(*ast.SelectorExpr); ok && standInField(sel.Sel.Name) && !isFake {
+					report(n.Pos(), "assigns the hc client or phase supervisor field %s", sel.Sel.Name)
 				}
+			}
+		case *ast.ValueSpec:
+			if id, ok := n.Type.(*ast.Ident); ok && standInType(id.Name) && len(n.Values) == 0 && !isFake {
+				report(n.Pos(), "builds a %s value; use newFakeHC", id.Name)
 			}
 		case *ast.CallExpr:
 			if isFake {
 				break
+			}
+			if id, ok := n.Fun.(*ast.Ident); ok {
+				switch id.Name {
+				case "newHCClient", "newPhaseSupervisor":
+					report(n.Pos(), "calls %s; use newFakeHC", id.Name)
+				case "new":
+					if len(n.Args) == 1 {
+						if typ, ok := n.Args[0].(*ast.Ident); ok && standInType(typ.Name) {
+							report(n.Pos(), "builds a %s value; use newFakeHC", typ.Name)
+						}
+					}
+				}
 			}
 			for _, arg := range n.Args {
 				ast.Inspect(arg, func(inner ast.Node) bool {
@@ -1270,9 +1302,17 @@ func TestStandInGuardCatchesStandIns(t *testing.T) {
 		name, file, source string
 		want               int
 	}{
-		{"literal", "x_test.go", "package p\nvar _ = herdr{}", 1},
-		{"exec field", "x_test.go", "package p\nfunc f(h *herdr) { h.exec = nil }", 1},
-		{"pause field", "x_test.go", "package p\nfunc f(h *herdr) { h.pause = nil }", 1},
+		{"client literal", "x_test.go", "package p\nvar _ = hcClient{}", 1},
+		{"supervisor literal", "x_test.go", "package p\nvar _ = phaseSupervisor{}", 1},
+		{"production client", "x_test.go", "package p\nvar _ = newHCClient()", 1},
+		{"supervisor constructor", "x_test.go", "package p\nvar _ = newPhaseSupervisor(client, out, pause)", 1},
+		{"zero client", "x_test.go", "package p\nvar _ hcClient", 1},
+		{"new supervisor", "x_test.go", "package p\nvar _ = new(phaseSupervisor)", 1},
+		{"exec field", "x_test.go", "package p\nfunc f(h *hcClient) { h.exec = nil }", 1},
+		{"pause field", "x_test.go", "package p\nfunc f(s *phaseSupervisor) { s.pause = nil }", 1},
+		{"client field", "x_test.go", "package p\nfunc f(s *phaseSupervisor) { s.hc = client }", 1},
+		{"output field", "x_test.go", "package p\nfunc f(s *phaseSupervisor) { s.output = nil }", 1},
+		{"terminal field", "x_test.go", "package p\nfunc f(s *phaseSupervisor) { s.parentTerminal = tab }", 1},
 		{"program", "x_test.go", "package p\nfunc f() { exec.Command(\"hc\", \"ls\") }", 1},
 		{"script", "x_test.go", "package p\nfunc f() { put(t, filepath.Join(dir, \"hc\"), \"\") }", 1},
 		{"script path", "x_test.go", "package p\nfunc f() { put(t, dir+\"/herdr-app\", \"\") }", 1},
@@ -1282,7 +1322,7 @@ func TestStandInGuardCatchesStandIns(t *testing.T) {
 		{"prose", "x_test.go", "package p\nvar _ = \"a <reason> why\"", 0},
 		{"fields", "x_test.go", "package p\nvar _, _, _ = \"terminals\", \"reported\", \"created_ms\"", 3},
 		{"fake document", fakeFile, "package p\nvar _, _ = \"{}\", \"[]\"", 2},
-		{"fake program", fakeFile, "package p\nfunc f() { exec.Command(\"hc\") }\nvar _ = herdr{}\nvar _ = \"terminals\"", 0},
+		{"fake program", fakeFile, "package p\nfunc f() { exec.Command(\"hc\") }\nvar _ = hcClient{}\nvar _ = phaseSupervisor{}\nvar _ = \"terminals\"", 0},
 		{"names", "x_test.go", "package p\nvar _ = []string{\"hc\", \"claude\"}\nfunc f() { git(\"init\") }", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

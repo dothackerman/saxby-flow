@@ -2,7 +2,7 @@
 
 Tests of `sxf` use `hc` only through one fake in `cmd/sxf/fakehc_test.go`. Every answer of the fake is a copy of a sample recorded from the real `hc` in `cmd/sxf/testdata/hc/`. Only `TestRecordHC` and `TestHCContract` start the `hc` program, and each starts it in a new, empty herdr session, so the herdr of the user is never touched.
 
-A defect passed every test because the answers typed by hand did not match the real ones. `hc ls --json` gives a status as a string. `hc get --json` gives it as an object. `TestNoHCStandIns` fails when another test file builds a `herdr` value, writes a program named `hc`, or types an `hc` answer as JSON.
+A defect passed every test because the answers typed by hand did not match the real ones. `hc ls --json` gives a status as a string. `hc get --json` gives it as an object. `TestNoHCStandIns` fails when another test file builds or changes the fields of an `hcClient` or `phaseSupervisor` value. The test also catches scripts named `hc` and JSON answers typed by hand.
 
 ## Considered Options
 

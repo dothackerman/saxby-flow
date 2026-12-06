@@ -1,0 +1,349 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+)
+
+type phaseSupervisor struct {
+	hc             hcClient
+	output         *terminalOutput
+	pause          func(context.Context, time.Duration) error
+	parentTerminal string
+}
+
+func newPhaseSupervisor(hc hcClient, out *terminalOutput, pause func(context.Context, time.Duration) error) phaseSupervisor {
+	return phaseSupervisor{hc: hc, output: out, pause: pause, parentTerminal: os.Getenv("HC_TERMINAL_ID")}
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+func (s phaseSupervisor) resumePoint(ctx context.Context, run runInfo, phases []phase) (start int, lead string, err error) {
+	latest, err := s.latestLead(ctx, run)
+	if err != nil {
+		return 0, "", err
+	}
+	start, err = phaseIndex(phases, latest.Labels[labelPhase])
+	if err != nil {
+		return 0, "", err
+	}
+	if latest.Labels[labelVerdict] != "done" {
+		return start, latest.Address, nil
+	}
+	if stop := checkClean(ctx, run.Worktree); stop != nil {
+		return 0, "", stop.report(run, phases[start].Name, latest.Address)
+	}
+	return start + 1, "", nil
+}
+
+func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, address string) (err error) {
+	started := time.Now()
+	stopSpinner := s.output.spin(ctx, p.Name, started)
+	defer stopSpinner()
+	fresh := address == ""
+	if fresh {
+		var stop *phaseStop
+		address, stop = s.start(ctx, p, run)
+		if stop != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("run #%s: stopped before the lead agent of phase %s started", run.Issue, p.Name)
+			}
+			return stop.report(run, p.Name, address)
+		}
+	}
+	defer func() {
+		if ctx.Err() != nil {
+			stopSpinner()
+			s.output.say("%s", interruptNotice(p.Name))
+			err = stoppedError(run, p.Name, address, s.interruptAgents(context.WithoutCancel(ctx), address))
+		}
+	}()
+	s.output.say("phase %s: lead agent %s. Open it with hc attach %s", p.Name, address, address)
+	if fresh {
+		s.show(ctx, address)
+		if s.parentTerminal != "" {
+			_ = s.hc.label(ctx, s.parentTerminal, phaseLabels(run, p))
+		}
+	} else if err := s.continueAgents(ctx, address); err != nil {
+		stop := phaseStop{reason: continuationFailed, cause: err}
+		if ctx.Err() == nil {
+			lead, getErr := s.hc.get(ctx, address)
+			switch {
+			case getErr != nil:
+				stop.reason = verdictWatchFailed
+			case lead.State != "live":
+				stop = phaseStop{reason: leadExited}
+			case lead.Status.State == "blocked":
+				stop.detail = lead.humanWaitDetail()
+			}
+		}
+		return stop.report(run, p.Name, address)
+	}
+	if stop := s.waitVerdict(ctx, address); stop != nil {
+		return stop.report(run, p.Name, address)
+	}
+	if stop := checkClean(ctx, run.Worktree); stop != nil {
+		return stop.report(run, p.Name, address)
+	}
+	stopSpinner()
+	s.output.say("phase %s: done in %s", p.Name, time.Since(started).Truncate(time.Second))
+	return nil
+}
+
+func (s phaseSupervisor) start(ctx context.Context, p phase, run runInfo) (string, *phaseStop) {
+	terms, err := s.hc.list(ctx, nil)
+	if err != nil {
+		return "", &phaseStop{reason: leadPreparationFailed, cause: err}
+	}
+	prompt, err := buildPrompt(p, run)
+	if err != nil {
+		return "", &phaseStop{reason: leadPreparationFailed, cause: err}
+	}
+	name := nextName("run"+run.Issue+"-"+p.Name, terms)
+	labels := phaseLabels(run, p)
+	labels[labelLead] = "true"
+	command := append(run.agentCommand(p.Lead), prompt)
+	if err := ctx.Err(); err != nil {
+		return "", &phaseStop{reason: leadPreparationFailed, cause: err}
+	}
+	launch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	address, err := s.hc.run(launch, name, run.Worktree, labels, command)
+	if err != nil {
+		return "", &phaseStop{reason: leadLaunchFailed, cause: err}
+	}
+	if address == "" {
+		return "", &phaseStop{reason: leadLaunchFailed, cause: errors.New("hc run returned no lead agent address")}
+	}
+	return address, nil
+}
+
+func phaseLabels(run runInfo, p phase) map[string]string {
+	return map[string]string{
+		labelIssue: run.Issue,
+		labelPhase: p.Name,
+		labelWhere: "#" + run.Issue + " " + p.Name,
+	}
+}
+
+func (s phaseSupervisor) show(ctx context.Context, address string) {
+	for range 6 {
+		placed, err := s.hc.placeTab(ctx, address)
+		if placed || errors.Is(err, exec.ErrNotFound) {
+			break
+		}
+		if s.pause(ctx, 500*time.Millisecond) != nil {
+			break
+		}
+	}
+	_ = s.hc.releaseKeep(ctx, address)
+}
+
+func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phaseStop {
+	quiet := 0
+	countedTurn := 0
+	for ctx.Err() == nil {
+		event, err := s.hc.wait(ctx, address, 120*time.Second, false)
+		if err != nil {
+			return &phaseStop{reason: verdictWatchFailed, cause: err}
+		}
+		switch event.Reason {
+		case "exit":
+			return &phaseStop{reason: leadExited}
+		case "timeout":
+			lead, err := s.hc.get(ctx, address)
+			if err != nil {
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
+			}
+			if !lead.Reported {
+				return &phaseStop{reason: leadSilent}
+			}
+		}
+		switch event.Status {
+		case "blocked":
+			lead, err := s.hc.get(ctx, address)
+			if err != nil {
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
+			}
+			return &phaseStop{reason: leadWaiting, detail: lead.humanWaitDetail()}
+		case "error":
+			return &phaseStop{reason: leadError}
+		case "done", "idle":
+			if event.Turn == 0 {
+				if err := s.pause(ctx, 2*time.Second); err != nil {
+					return &phaseStop{reason: verdictWatchFailed, cause: err}
+				}
+				continue
+			}
+			if event.Turn != countedTurn {
+				quiet = 0
+				countedTurn = event.Turn
+			}
+			lead, err := s.hc.get(ctx, address)
+			if err != nil {
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
+			}
+			switch verdict := lead.Labels[labelVerdict]; verdict {
+			case "done":
+				return nil
+			case "":
+			default:
+				return &phaseStop{reason: verdictNotDone, detail: verdict}
+			}
+			children, err := s.hc.children(ctx, address)
+			if err != nil {
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
+			}
+			working := false
+			for _, child := range children {
+				if child.Status.State == "working" {
+					working = true
+					break
+				}
+			}
+			if working {
+				quiet = 0
+				if _, err := s.hc.wait(ctx, address, 600*time.Second, true); err != nil {
+					return &phaseStop{reason: verdictWatchFailed, cause: err}
+				}
+				continue
+			}
+			quiet++
+			if quiet > 3 {
+				return &phaseStop{reason: verdictMissing}
+			}
+			if err := s.pause(ctx, 20*time.Second); err != nil {
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
+			}
+		}
+	}
+	return &phaseStop{reason: verdictWatchFailed, cause: ctx.Err()}
+}
+
+func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal, error) {
+	terms, err := s.hc.list(ctx, map[string]string{labelIssue: run.Issue, labelLead: "true"})
+	var latest terminal
+	if err != nil {
+		return latest, err
+	}
+	for _, t := range terms {
+		if t.State != "live" || t.Cwd != run.Worktree {
+			continue
+		}
+		lead, err := s.hc.get(ctx, t.Address)
+		if err != nil {
+			return latest, err
+		}
+		if latest.Address == "" || lead.CreatedMS > latest.CreatedMS {
+			latest = lead
+		}
+	}
+	if latest.Address == "" {
+		return latest, errors.New("no live lead agent for this run. Start a fresh lead with --resume <phase>")
+	}
+	return latest, nil
+}
+
+func (s phaseSupervisor) continueAgents(ctx context.Context, address string) error {
+	if err := s.hc.label(ctx, address, map[string]string{labelVerdict: ""}); err != nil {
+		return err
+	}
+	children, err := s.hc.children(ctx, address)
+	if err != nil {
+		return err
+	}
+	message, err := instructionFiles.ReadFile("instructions/continue.md")
+	if err != nil {
+		return err
+	}
+	resume := func(t string) error {
+		return s.hc.send(ctx, t, strings.TrimSpace(string(message)))
+	}
+	for _, child := range children {
+		if child.Labels[labelInterrupted] != "true" {
+			continue
+		}
+		if err := resume(child.Address); err != nil {
+			return err
+		}
+		if err := s.hc.label(ctx, child.Address, map[string]string{labelInterrupted: ""}); err != nil {
+			return err
+		}
+	}
+	lead, err := s.hc.get(ctx, address)
+	if err != nil || lead.Status.State == "working" {
+		return err
+	}
+	return resume(address)
+}
+
+func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) error {
+	children, err := s.hc.children(ctx, address)
+	problems := []error{err}
+	var working []string
+	for _, child := range children {
+		if child.Status.State != "working" {
+			continue
+		}
+		err := s.hc.label(ctx, child.Address, map[string]string{labelInterrupted: "true"})
+		problems = append(problems, err)
+		working = append(working, child.Address)
+	}
+	var group sync.WaitGroup
+	failures := make([]error, len(working))
+	for i, child := range working {
+		group.Go(func() { failures[i] = s.hc.interrupt(ctx, child) })
+	}
+	group.Wait()
+	problems = append(problems, failures...)
+	err = s.hc.interrupt(ctx, address)
+	problems = append(problems, err)
+	if err := s.pause(ctx, 15*time.Second); err != nil {
+		return errors.Join(append(problems, err)...)
+	}
+	lead, err := s.hc.get(ctx, address)
+	problems = append(problems, err)
+	if err == nil && lead.Status.State == "working" {
+		err = s.hc.interrupt(ctx, address)
+		problems = append(problems, err)
+	}
+	return errors.Join(problems...)
+}
+
+func interruptNotice(phase string) string {
+	return fmt.Sprintf("phase %s: Ctrl-C received. Interrupting the lead agent and its sub-agents. This takes 15 to 60 seconds. They stay open in herdr.\n"+
+		"phase %[1]s: Press Ctrl-C again to stop sxf at once. Agents not yet interrupted then keep working and nothing watches them.", phase)
+}
+
+func stoppedError(run runInfo, phase, address string, interruptErr error) error {
+	lines := []string{fmt.Sprintf("run #%s: stopped in phase %s. The agents are interrupted and stay open in herdr.", run.Issue, phase)}
+	if interruptErr != nil {
+		lines = []string{fmt.Sprintf("run #%s: stopped in phase %s, but interrupting the agents failed. Some may still be working.", run.Issue, phase), interruptErr.Error()}
+	}
+	lines = append(lines, "Open the lead agent: hc attach "+address, fmt.Sprintf("Continue the run: ./sxf %s %s --resume", run.Kind, run.Issue))
+	return errors.New(strings.Join(lines, "\n"))
+}
+
+func checkClean(ctx context.Context, worktree string) *phaseStop {
+	status, err := command(ctx, worktree, "git", "status", "--porcelain")
+	if err != nil {
+		return &phaseStop{reason: worktreeUnreadable, cause: err}
+	}
+	if status != "" {
+		return &phaseStop{reason: worktreeDirty}
+	}
+	return nil
+}

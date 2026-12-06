@@ -152,7 +152,7 @@ func TestPhaseStopGuidance(t *testing.T) {
 				address = tc.setup(t, hc, run.Worktree)
 			}
 			hc.expect(tc.steps...)
-			err := hc.herdr().runPhase(t.Context(), run, p, address, discardOutput())
+			err := hc.supervisor(discardOutput()).runPhase(t.Context(), run, p, address)
 			if err == nil {
 				t.Fatal("phase did not stop")
 			}

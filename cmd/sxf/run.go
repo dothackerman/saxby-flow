@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
 
-func runCommand(ctx context.Context, inv invocation, h herdr, out *terminalOutput) error {
+func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalOutput, pause func(context.Context, time.Duration) error) error {
 	root, err := os.Getwd()
 	if err != nil {
 		return err
@@ -59,21 +60,22 @@ func runCommand(ctx context.Context, inv invocation, h herdr, out *terminalOutpu
 		out.say("run #%s: env.md passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
 	}
 	for _, p := range phases {
-		settings := []string{"skill=" + p.Skill, "lead=" + p.Lead.Name + ":" + p.Lead.Effort}
+		settings := []string{"skill=" + p.Skill, labelLead + "=" + p.Lead.Name + ":" + p.Lead.Effort}
 		for _, r := range p.Roles {
 			settings = append(settings, r.Name+"="+r.Model.Name+":"+r.Model.Effort)
 		}
 		out.say("phase %s: %s", p.Name, strings.Join(settings, ", "))
 	}
+	supervisor := newPhaseSupervisor(hc, out, pause)
 	lead := ""
 	if inv.Resume && inv.Phase == "" {
-		start, lead, err = h.resumePoint(ctx, run, phases)
+		start, lead, err = supervisor.resumePoint(ctx, run, phases)
 		if err != nil {
 			return stoppedBeforeAgents(ctx, inv.Issue, unnamedPhase(err, config))
 		}
 	}
 	for _, p := range phases[start:] {
-		if err := h.runPhase(ctx, run, p, lead, out); err != nil {
+		if err := supervisor.runPhase(ctx, run, p, lead); err != nil {
 			return err
 		}
 		lead = ""
@@ -96,81 +98,21 @@ func stoppedBeforeAgents(ctx context.Context, issue string, err error) error {
 	return err
 }
 
-func interruptNotice(phase string) string {
-	return fmt.Sprintf("phase %s: Ctrl-C received. Interrupting the lead agent and its sub-agents. This takes 15 to 60 seconds. They stay open in herdr.\n"+
-		"phase %[1]s: Press Ctrl-C again to stop sxf at once. Agents not yet interrupted then keep working and nothing watches them.", phase)
+type noPhaseError struct{ name string }
+
+func (e *noPhaseError) Error() string { return fmt.Sprintf("no phase is named %q", e.name) }
+
+func unnamedPhase(err error, config string) error {
+	if missing, ok := errors.AsType[*noPhaseError](err); ok {
+		return fmt.Errorf("no phase is named %q in %s", missing.name, config)
+	}
+	return err
 }
 
-func stoppedError(run runInfo, phase, address string, interruptErr error) error {
-	lines := []string{fmt.Sprintf("run #%s: stopped in phase %s. The agents are interrupted and stay open in herdr.", run.Issue, phase)}
-	if interruptErr != nil {
-		lines = []string{fmt.Sprintf("run #%s: stopped in phase %s, but interrupting the agents failed. Some may still be working.", run.Issue, phase), interruptErr.Error()}
+func phaseIndex(phases []phase, name string) (int, error) {
+	i := slices.IndexFunc(phases, func(p phase) bool { return p.Name == name })
+	if i < 0 {
+		return 0, &noPhaseError{name}
 	}
-	lines = append(lines, "Open the lead agent: hc attach "+address, fmt.Sprintf("Continue the run: ./sxf %s %s --resume", run.Kind, run.Issue))
-	return errors.New(strings.Join(lines, "\n"))
-}
-
-func checkClean(ctx context.Context, worktree string) *phaseStop {
-	status, err := command(ctx, worktree, "git", "status", "--porcelain")
-	if err != nil {
-		return &phaseStop{reason: worktreeUnreadable, cause: err}
-	}
-	if status != "" {
-		return &phaseStop{reason: worktreeDirty}
-	}
-	return nil
-}
-
-func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address string, out *terminalOutput) (err error) {
-	started := time.Now()
-	stopSpinner := out.spin(ctx, p.Name, started)
-	defer stopSpinner()
-	fresh := address == ""
-	if fresh {
-		var stop *phaseStop
-		address, stop = h.start(ctx, p, run)
-		if stop != nil {
-			if ctx.Err() != nil {
-				return fmt.Errorf("run #%s: stopped before the lead agent of phase %s started", run.Issue, p.Name)
-			}
-			return stop.report(run, p.Name, address)
-		}
-	}
-	defer func() {
-		if ctx.Err() != nil {
-			stopSpinner()
-			out.say("%s", interruptNotice(p.Name))
-			err = stoppedError(run, p.Name, address, h.interruptAgents(context.WithoutCancel(ctx), address))
-		}
-	}()
-	out.say("phase %s: lead agent %s. Open it with hc attach %s", p.Name, address, address)
-	if fresh {
-		h.show(ctx, address)
-		if parent := os.Getenv("HC_TERMINAL_ID"); parent != "" {
-			_, _ = h.hc(ctx, "label", parent, "issue="+run.Issue, "phase="+p.Name, "where=#"+run.Issue+" "+p.Name)
-		}
-	} else if err := h.continueAgents(ctx, address); err != nil {
-		stop := phaseStop{reason: continuationFailed, cause: err}
-		if ctx.Err() == nil {
-			lead, getErr := h.get(ctx, address)
-			switch {
-			case getErr != nil:
-				stop.reason = verdictWatchFailed
-			case lead.State != "live":
-				stop = phaseStop{reason: leadExited}
-			case lead.Status.State == "blocked":
-				stop.detail = lead.humanWaitDetail()
-			}
-		}
-		return stop.report(run, p.Name, address)
-	}
-	if stop := h.waitVerdict(ctx, address); stop != nil {
-		return stop.report(run, p.Name, address)
-	}
-	if stop := checkClean(ctx, run.Worktree); stop != nil {
-		return stop.report(run, p.Name, address)
-	}
-	stopSpinner()
-	out.say("phase %s: done in %s", p.Name, time.Since(started).Truncate(time.Second))
-	return nil
+	return i, nil
 }

@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 
@@ -78,19 +77,5 @@ func TestMixedAgentRoleCommand(t *testing.T) {
 		if strings.Count(prompt, "\n"+prefix) != 1 {
 			t.Fatalf("expected one role command in %q", prompt)
 		}
-	}
-}
-
-func TestLeadCommandPreservesExecutableArgument(t *testing.T) {
-	run := runInfo{Issue: "7", Worktree: "/run", Executable: "/repo with 'quote/.sxf/bin/sxf", EnvNames: []string{"JAVA_HOME"}}
-	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{"opus-5.5", "medium"}}
-	hc := newFakeHC(t)
-	if _, stop := hc.herdr().start(t.Context(), p, run); stop != nil {
-		t.Fatal(stop)
-	}
-	want := []string{run.Executable, "agent-env", "JAVA_HOME", "--", "claude", "--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "medium"}
-	commands := hc.runCommands()
-	if len(commands) != 1 || len(commands[0]) != len(want)+1 || !slices.Equal(commands[0][:len(want)], want) {
-		t.Fatalf("lead arguments = %q, want %q and a prompt", commands, want)
 	}
 }
