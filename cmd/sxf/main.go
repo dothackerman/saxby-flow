@@ -52,7 +52,7 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
-	return runCommand(ctx, inv, herdr{exec: herdrCommand, pause: sleep}, out)
+	return runCommand(ctx, inv, newHCClient(), out, sleep)
 }
 
 type invocation struct {

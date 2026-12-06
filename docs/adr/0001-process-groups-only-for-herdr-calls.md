@@ -2,7 +2,7 @@
 
 `herdrCommand` runs `hc` and `herdr-app` with `Setpgid`, so a Ctrl-C does not reach them. `command` runs `git`, `gh` and `ssh` in the group of `sxf`.
 
-`herdr.start` lets `hc run` finish after a Ctrl-C, because its answer holds the address of the lead agent. `interruptAgents` then runs `hc label` and `hc interrupt`, and a second Ctrl-C must not kill them halfway. These calls never ask a question on the terminal. On cancel, `sxf` kills the whole group, and `waitDelay` bounds the wait.
+`phaseSupervisor.start` lets `hc run` finish after a Ctrl-C, because its answer holds the address of the lead agent. `phaseSupervisor.interruptAgents` then runs `hc label` and `hc interrupt`, and a second Ctrl-C must not kill them halfway. These calls never ask a question on the terminal. On cancel, `sxf` kills the whole group, and `waitDelay` bounds the wait.
 
 `git`, `gh` and `ssh` stay in the group of `sxf`, because Linux stops a program outside the foreground group when it uses the terminal. A `git fetch` that asked for an SSH passphrase then stopped, and `sxf` hung with no message. A Ctrl-C that kills them loses nothing, because `sxf` does not need their answer to stop the agents.
 
