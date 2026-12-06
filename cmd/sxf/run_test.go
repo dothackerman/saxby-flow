@@ -162,6 +162,8 @@ esac
 		existing      bool
 	}{
 		{name: "issue lookup fails", kind: "ticket", fail: "gh issue view", wantErr: "gh issue:", lines: 1},
+		{name: "repo lookup fails", kind: "ticket", fail: "gh repo view", wantErr: "gh repo:", lines: 1},
+		{name: "unpushed default branch", kind: "ticket", wantErr: "unpushed commits", lines: 2},
 		{name: "default branch fetch fails", kind: "spec", fail: "git fetch -q origin +refs/heads/trunk:refs/remotes/origin/trunk", wantErr: "git fetch:", lines: 2},
 		{name: "branch lookup fails", kind: "ticket", fail: "gh pr list", wantErr: "gh pr:", lines: 3},
 		{name: "worktree fetch fails", kind: "ticket", fail: "git fetch -q origin", wantErr: "git fetch:", lines: 4},
@@ -187,6 +189,9 @@ esac
 				if err := os.Remove(filepath.Join(worktree, ".claude/skills/sxf-implement/SKILL.md")); err != nil {
 					t.Fatal(err)
 				}
+			case "unpushed default branch":
+				gitTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+					"commit", "--allow-empty", "-m", "local only")
 			case "bad config":
 				put(t, filepath.Join(root, ".sxf/config/spec.md"), "## implement\nlead: bad\n", 0o644)
 			}
