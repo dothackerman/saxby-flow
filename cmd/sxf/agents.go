@@ -9,8 +9,9 @@ import (
 )
 
 type runInfo struct {
-	Repo                                                      githubRepo
-	Kind, Issue, Branch, BaseRef, Worktree, Worktrees, GitDir string
+	Repo                                                                  githubRepo
+	Kind, Issue, Branch, BaseRef, Worktree, Worktrees, GitDir, Executable string
+	EnvNames                                                              []string
 }
 
 var (
@@ -29,6 +30,13 @@ func (m model) command(gitDir string) []string {
 		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "sandbox_workspace_write.writable_roots=" + string(roots)}
 	}
 	return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort}
+}
+
+func (run runInfo) agentCommand(m model) []string {
+	args := []string{run.Executable, "agent-env"}
+	args = append(args, run.EnvNames...)
+	args = append(args, "--")
+	return append(args, m.command(run.GitDir)...)
 }
 
 func quoteArg(arg string) string {
@@ -69,7 +77,7 @@ func buildPrompt(p phase, run runInfo) (string, error) {
 	if len(p.Roles) > 0 {
 		names = append(names, "roles.md")
 		for _, r := range p.Roles {
-			data.Roles = append(data.Roles, roleCommand{r.Name, shellCommand(r.Model.command(run.GitDir))})
+			data.Roles = append(data.Roles, roleCommand{r.Name, shellCommand(run.agentCommand(r.Model))})
 		}
 	}
 	if name := p.Skill + ".md"; instructions.Lookup(name) != nil && name != "every-lead.md" && name != "roles.md" && name != "continue.md" {

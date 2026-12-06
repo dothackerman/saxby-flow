@@ -2,10 +2,12 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func gitTest(t *testing.T, dir string, args ...string) string {
@@ -221,10 +223,7 @@ esac
 		if err != nil {
 			t.Fatal(err)
 		}
-		stdout := os.Stdout
-		os.Stdout = file
-		_, err = prepareRun(t.Context(), root, ticket42)
-		os.Stdout = stdout
+		_, err = prepareRun(t.Context(), root, ticket42, newOutput(file, io.Discard, time.Now))
 		if closeErr := file.Close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}

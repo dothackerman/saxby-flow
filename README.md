@@ -16,6 +16,7 @@ The install writes into your repo:
 
 - `sxf`, a small launcher in the repo root.
 - `.sxf/config/spec.md` and `.sxf/config/ticket.md`, the phases of a run.
+- `.sxf/config/env.md`, the extra environment variable names to pass to agents. Install leaves an existing file in place.
 - The `sxf-*` skills in `.agents/skills/`, with relative symlinks in `.claude/skills/`.
 - `.sxf/bin/`, the program itself, and `.sxf/.gitignore`, which keeps it out of git.
 
@@ -54,6 +55,42 @@ During a run, saxby-flow and its agents:
 - never merge the pull request and never push to your default branch.
 
 Each phase names a skill and the models to use. Edit the two files to change models, or to add a phase of your own with a skill from your repo.
+
+## Environment variables
+
+Lead agents and sub-agents start with the same allow list. They receive the values herdr has for these names and prefixes.
+
+```text
+HOME USER LOGNAME SHELL PATH
+LANG LANGUAGE LC_* TZ TMPDIR
+TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION
+XDG_*
+SSH_AUTH_SOCK DBUS_SESSION_BUS_ADDRESS
+HC_*
+GH_TOKEN GH_HOST GH_ENTERPRISE_TOKEN GH_CONFIG_DIR GITHUB_TOKEN
+HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy
+SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS
+```
+
+To pass more variables, add one name per line to `.sxf/config/env.md`.
+
+```text
+# Environment
+
+GOPRIVATE
+GOFLAGS
+JAVA_HOME
+```
+
+Use ASCII letters, digits, and underscores. Start each name with a letter or underscore. Blank lines, lines indented by four spaces, and lines starting with `#` after trimming are ignored. Each clone shares the file through Git. The file holds only names. Each agent gets the value from its herdr terminal, including an empty value if set. An unset name has no effect.
+
+sxf reads the file once at startup from the checkout where you start the run. When the file lists names, sxf prints them after the run summary. An existing lead agent continued with `--resume` keeps the role commands from its original prompt.
+
+Claude Code and Codex use their normal login files. Login variables such as `ANTHROPIC_API_KEY` are filtered out unless `env.md` lists them.
+
+Read `env.md` before starting a run in a cloned repo. Review each change to the file in a pull request, including changes an agent wrote. A name can restore behavior the allow list avoids. For example, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` prevents Claude Code from reporting status to herdr. sxf checks only the name's syntax.
+
+A missing variable may first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name to `env.md` and start sxf again.
 
 ## Stop and resume
 

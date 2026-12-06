@@ -1,0 +1,100 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+)
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func readEnvConfig(path string) ([]string, error) {
+	source, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	var problems []error
+	seen := make(map[string]bool)
+	for i, line := range strings.Split(string(source), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.HasPrefix(line, "    ") {
+			continue
+		}
+		name := strings.Trim(line, " \t")
+		if name == "" || strings.HasPrefix(name, "#") {
+			continue
+		}
+		if !envName.MatchString(name) {
+			problems = append(problems, fmt.Errorf("line %d: expected a name", i+1))
+			continue
+		}
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	if err := errors.Join(problems...); err != nil {
+		return nil, fmt.Errorf("%s:\n%w", path, err)
+	}
+	return names, nil
+}
+
+func agentEnvironment(environment, names []string) []string {
+	allowed := make(map[string]bool, len(names))
+	for _, name := range names {
+		allowed[name] = true
+	}
+	var filtered []string
+	for _, entry := range environment {
+		name, _, _ := strings.Cut(entry, "=")
+		if allowed[name] || builtinEnv(name) {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
+}
+
+func builtinEnv(name string) bool {
+	switch name {
+	case "HOME", "USER", "LOGNAME", "SHELL", "PATH",
+		"LANG", "LANGUAGE", "TZ", "TMPDIR",
+		"TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION",
+		"SSH_AUTH_SOCK", "DBUS_SESSION_BUS_ADDRESS",
+		"GH_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GH_CONFIG_DIR", "GITHUB_TOKEN",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS":
+		return true
+	}
+	return strings.HasPrefix(name, "LC_") || strings.HasPrefix(name, "XDG_") || strings.HasPrefix(name, "HC_")
+}
+
+func execAgent(args []string) error {
+	separator := slices.Index(args, "--")
+	if separator < 0 || separator == len(args)-1 {
+		return errors.New("usage: sxf agent-env [NAME…] -- program [args…]")
+	}
+	names, command := args[:separator], args[separator+1:]
+	for i, name := range names {
+		if !envName.MatchString(name) {
+			return fmt.Errorf("agent-env: argument %d: expected a name", i+1)
+		}
+	}
+	path, err := exec.LookPath(command[0])
+	if err != nil && !errors.Is(err, exec.ErrDot) {
+		return err
+	}
+	if err := syscall.Exec(path, command, agentEnvironment(os.Environ(), names)); err != nil {
+		return fmt.Errorf("exec %s: %w", path, err)
+	}
+	return nil
+}

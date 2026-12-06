@@ -32,6 +32,10 @@ func (o *terminalOutput) reportError(err error) {
 	o.writeLines(o.stderr, err.Error(), true)
 }
 
+func (o *terminalOutput) plainError(err error) {
+	o.writeLines(o.stderr, err.Error(), false)
+}
+
 func (o *terminalOutput) plain(message string) {
 	o.writeLines(o.stdout, message, false)
 }

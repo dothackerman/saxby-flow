@@ -12,6 +12,13 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "agent-env" {
+		if err := execAgent(os.Args[2:]); err != nil {
+			newTerminalOutput(time.Now).plainError(err)
+			os.Exit(1)
+		}
+		return
+	}
 	out := newTerminalOutput(time.Now)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	context.AfterFunc(ctx, stop)

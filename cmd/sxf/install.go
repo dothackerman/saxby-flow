@@ -108,7 +108,7 @@ func installFiles(dir, executable string) error {
 			return err
 		}
 	}
-	for _, kind := range []string{"spec", "ticket"} {
+	for _, kind := range []string{"spec", "ticket", "env"} {
 		name := "config/" + kind + ".md"
 		path := filepath.Join(dir, ".sxf", name)
 		if _, err := os.Lstat(path); err == nil {
