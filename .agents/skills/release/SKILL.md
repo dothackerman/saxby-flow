@@ -1,6 +1,7 @@
 ---
 name: release
-description: Prepare and publish a saxby-flow release, including its changelog pull request and release tag.
+description: Prepare and publish a saxby-flow release.
+disable-model-invocation: true
 ---
 
 # Release
