@@ -195,3 +195,50 @@ esac
 		t.Fatal(got, err)
 	}
 }
+
+func TestPrepareRunWithoutDefaultBranch(t *testing.T) {
+	for _, reply := range []string{`{"defaultBranchRef":null,"url":"https://github.com/owner/repo"}`, `{"defaultBranchRef":{"name":""},"url":"https://github.com/owner/repo"}`} {
+		temp := t.TempDir()
+		root := filepath.Join(temp, "repo")
+		gitTest(t, temp, "init", "--bare", "-b", "main", "remote")
+		gitTest(t, temp, "clone", "-q", "remote", "repo")
+		realGit, err := command(t.Context(), temp, "sh", "-c", "command -v git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := filepath.Join(temp, "calls")
+		put(t, filepath.Join(temp, "bin", "git"), "#!/bin/sh\necho \"git $*\" >> "+calls+"\nexec "+realGit+" \"$@\"\n", 0o755)
+		put(t, filepath.Join(temp, "bin", "gh"), `#!/bin/sh
+echo "gh $*" >> `+calls+`
+case "$1 $2" in
+ 'issue view') echo '{"id":"I_target","state":"OPEN"}' ;;
+ 'repo view') echo '`+reply+`' ;;
+ *) exit 1 ;;
+esac
+`, 0o755)
+		t.Setenv("PATH", filepath.Join(temp, "bin")+":"+os.Getenv("PATH"))
+		file, err := os.OpenFile(calls, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout := os.Stdout
+		os.Stdout = file
+		_, err = prepareRun(t.Context(), root, ticket42)
+		os.Stdout = stdout
+		if closeErr := file.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err == nil || !strings.Contains(err.Error(), "has no default branch on GitHub") {
+			t.Fatalf("%s: %v", reply, err)
+		}
+		log, err := os.ReadFile(calls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.SplitSeq(string(log), "\n") {
+			if strings.Contains(line, "  ") || strings.Contains(line, "refs/heads/:") || strings.Contains(line, "origin/ ") || strings.HasSuffix(line, "origin/") || strings.HasSuffix(line, "refs/heads/") {
+				t.Fatalf("%s: call or progress line with an empty branch name: %s", reply, line)
+			}
+		}
+	}
+}

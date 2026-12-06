@@ -105,6 +105,9 @@ func prepareRun(ctx context.Context, root string, inv invocation) (runInfo, erro
 		return run, err
 	}
 	base := project.DefaultBranchRef.Name
+	if base == "" {
+		return run, fmt.Errorf("%s has no default branch on GitHub. Push a first commit to it, then start the run again", remote)
+	}
 	repo.URL = project.URL
 	say("run #%s: checking that %s is pushed", issue, base)
 	if err := checkPushed(ctx, root, base); err != nil {
