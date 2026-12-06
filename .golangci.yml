@@ -2,13 +2,34 @@ version: "2"
 linters:
   default: standard
   enable:
+    - forbidigo
     - modernize
     - nocomments
   settings:
+    forbidigo:
+      analyze-types: true
+      exclude-godoc-examples: false
+      forbid:
+        - pattern: '^fmt\.Print.*$'
+          pkg: '^fmt$'
+          msg: Use the output module in cmd/sxf/output.go.
+        - pattern: '^print(ln)?$'
+          msg: Use the output module in cmd/sxf/output.go.
+        - pattern: '^log\.'
+          pkg: '^log$'
+          msg: Use the output module in cmd/sxf/output.go.
+        - pattern: '^os\.(Stdout|Stderr|NewFile)$'
+          pkg: '^os$'
+          msg: Use the output module in cmd/sxf/output.go.
     custom:
       nocomments:
         type: module
         description: Reports every comment that is not a compiler directive.
+  exclusions:
+    rules:
+      - path: '^cmd/sxf/output\.go$'
+        linters:
+          - forbidigo
 formatters:
   enable:
     - gofumpt

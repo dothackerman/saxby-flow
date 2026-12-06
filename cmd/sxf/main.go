@@ -3,28 +3,29 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/signal"
 	"strconv"
+	"time"
 )
 
 var version = "dev"
 
 func main() {
+	out := newTerminalOutput(time.Now)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	context.AfterFunc(ctx, stop)
-	err := dispatch(ctx, os.Args[1:])
+	err := dispatch(ctx, os.Args[1:], out)
 	stop()
 	if err != nil {
-		logLines(os.Stderr, err.Error())
+		out.reportError(err)
 		os.Exit(1)
 	}
 }
 
-func dispatch(ctx context.Context, args []string) error {
+func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
-		fmt.Println(version)
+		out.plain(version)
 		return nil
 	}
 	if len(args) == 1 && args[0] == "install" {
@@ -35,16 +36,16 @@ func dispatch(ctx context.Context, args []string) error {
 		if err := install(ctx, dir); err != nil {
 			return err
 		}
-		fmt.Println("git add sxf .sxf/.gitignore .sxf/config .agents/skills/sxf-* .claude/skills/sxf-*")
-		fmt.Println("git commit -m 'Install saxby-flow'")
-		fmt.Println("git push")
+		out.plain("git add sxf .sxf/.gitignore .sxf/config .agents/skills/sxf-* .claude/skills/sxf-*\n" +
+			"git commit -m 'Install saxby-flow'\n" +
+			"git push")
 		return nil
 	}
 	inv, err := parseArgs(args)
 	if err != nil {
 		return err
 	}
-	return runCommand(ctx, inv, herdr{exec: herdrCommand, pause: sleep})
+	return runCommand(ctx, inv, herdr{exec: herdrCommand, pause: sleep}, out)
 }
 
 type invocation struct {

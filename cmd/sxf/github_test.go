@@ -36,7 +36,7 @@ case "$1 $2" in
 esac
 `, 0o755)
 	t.Setenv("PATH", temp+":"+os.Getenv("PATH"))
-	run, err := prepareRun(t.Context(), root, ticket42)
+	run, err := prepareRun(t.Context(), root, ticket42, discardOutput())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,15 +54,15 @@ esac
 	if err := checkSkills(run.Worktree, phases); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareRun(t.Context(), root, ticket42); err != nil {
+	if _, err := prepareRun(t.Context(), root, ticket42, discardOutput()); err != nil {
 		t.Fatalf("reuse worktree: %v", err)
 	}
 	gitTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "local")
-	if _, err := prepareRun(t.Context(), root, ticket42); err == nil || !strings.Contains(err.Error(), "git push origin main") {
+	if _, err := prepareRun(t.Context(), root, ticket42, discardOutput()); err == nil || !strings.Contains(err.Error(), "git push origin main") {
 		t.Fatal(err)
 	}
 	t.Setenv("ISSUE_STATE", "CLOSED")
-	if _, err := prepareRun(t.Context(), root, ticket42); err == nil || !strings.Contains(err.Error(), "closed") {
+	if _, err := prepareRun(t.Context(), root, ticket42, discardOutput()); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatal(err)
 	}
 }
@@ -97,14 +97,14 @@ case "$1 $2" in
 esac
 `, 0o755)
 			t.Setenv("PATH", temp+":"+os.Getenv("PATH"))
-			run, err := prepareRun(t.Context(), root, ticket42)
+			run, err := prepareRun(t.Context(), root, ticket42, discardOutput())
 			if err != nil {
 				t.Fatal(err)
 			}
 			if run.Branch != "feature/42" || run.BaseRef != base {
 				t.Fatalf("%+v", run)
 			}
-			if _, err := prepareRun(t.Context(), root, ticket42); err != nil {
+			if _, err := prepareRun(t.Context(), root, ticket42, discardOutput()); err != nil {
 				t.Fatalf("reuse worktree: %v", err)
 			}
 		})
@@ -138,7 +138,7 @@ esac
 	t.Setenv("PATH", temp+":"+os.Getenv("PATH"))
 	worktree := root + "-worktrees/feature/42"
 
-	_, err := prepareRun(t.Context(), root, ticket42)
+	_, err := prepareRun(t.Context(), root, ticket42, discardOutput())
 	for _, want := range []string{"the branch of pull request #9 by mallory", "(commits: 1)", "git log origin/main..origin/feature/42", "./sxf ticket 42 --adopt"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("want %q in: %v", want, err)
@@ -153,14 +153,14 @@ esac
 
 	adopt := ticket42
 	adopt.Adopt = true
-	run, err := prepareRun(t.Context(), root, adopt)
+	run, err := prepareRun(t.Context(), root, adopt, discardOutput())
 	if err != nil || run.Worktree != worktree || gitTest(t, worktree, "rev-parse", "HEAD") != theirs {
 		t.Fatalf("%+v, %v", run, err)
 	}
 
 	commit(peer, "later")
 	gitTest(t, peer, "push", "origin", "HEAD:refs/heads/feature/42")
-	if _, err := prepareRun(t.Context(), root, ticket42); err != nil {
+	if _, err := prepareRun(t.Context(), root, ticket42, discardOutput()); err != nil {
 		t.Fatalf("reuse the run worktree without --adopt: %v", err)
 	}
 	if got := gitTest(t, worktree, "rev-parse", "HEAD"); got != theirs {
