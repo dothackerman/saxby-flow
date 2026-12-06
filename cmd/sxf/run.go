@@ -106,32 +106,34 @@ func stoppedError(run runInfo, phase, address string, interruptErr error) error 
 	return errors.New(strings.Join(lines, "\n"))
 }
 
-func checkClean(ctx context.Context, worktree string) error {
+func checkClean(ctx context.Context, worktree string) *phaseStop {
 	status, err := command(ctx, worktree, "git", "status", "--porcelain")
-	if err == nil && status != "" {
-		return fmt.Errorf("phase said done but left uncommitted changes in %s", worktree)
+	if err != nil {
+		return &phaseStop{reason: worktreeUnreadable, cause: err}
 	}
-	return err
+	if status != "" {
+		return &phaseStop{reason: worktreeDirty}
+	}
+	return nil
 }
 
 func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address string) (err error) {
 	started := time.Now()
 	fresh := address == ""
 	if fresh {
-		address, err = h.start(ctx, p, run)
-		if err != nil {
+		var stop *phaseStop
+		address, stop = h.start(ctx, p, run)
+		if stop != nil {
 			if ctx.Err() != nil {
 				return fmt.Errorf("run #%s: stopped before the lead agent of phase %s started", run.Issue, p.Name)
 			}
-			return err
+			return stop.report(run, p.Name, address)
 		}
 	}
 	defer func() {
 		if ctx.Err() != nil {
 			say("%s", interruptNotice(p.Name))
 			err = stoppedError(run, p.Name, address, h.interruptAgents(context.WithoutCancel(ctx), address))
-		} else if err != nil {
-			err = fmt.Errorf("phase %s: %w. Open it with hc attach %s", p.Name, err, address)
 		}
 	}()
 	say("phase %s: lead agent %s. Open it with hc attach %s", p.Name, address, address)
@@ -141,13 +143,25 @@ func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address strin
 			_, _ = h.hc(ctx, "label", parent, "issue="+run.Issue, "phase="+p.Name, "where=#"+run.Issue+" "+p.Name)
 		}
 	} else if err := h.continueAgents(ctx, address); err != nil {
-		return err
+		stop := phaseStop{reason: continuationFailed, cause: err}
+		if ctx.Err() == nil {
+			lead, getErr := h.get(ctx, address)
+			switch {
+			case getErr != nil:
+				stop.reason = verdictWatchFailed
+			case lead.State != "live":
+				stop = phaseStop{reason: leadExited}
+			case lead.Status.State == "blocked":
+				stop.detail = lead.humanWaitDetail()
+			}
+		}
+		return stop.report(run, p.Name, address)
 	}
-	if err := h.waitVerdict(ctx, address); err != nil {
-		return err
+	if stop := h.waitVerdict(ctx, address); stop != nil {
+		return stop.report(run, p.Name, address)
 	}
-	if err := checkClean(ctx, run.Worktree); err != nil {
-		return err
+	if stop := checkClean(ctx, run.Worktree); stop != nil {
+		return stop.report(run, p.Name, address)
 	}
 	say("phase %s: done in %s", p.Name, time.Since(started).Truncate(time.Second))
 	return nil

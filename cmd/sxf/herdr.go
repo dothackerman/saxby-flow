@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -22,10 +21,19 @@ type listing struct {
 
 type terminal struct {
 	Address   string
+	State     string
 	Status    struct{ State, Msg, Kind string }
 	Labels    map[string]string
 	CreatedMS int64 `json:"created_ms"`
 	Reported  bool
+}
+
+func (t terminal) humanWaitDetail() string {
+	detail := strings.TrimSpace(t.Status.Kind + " " + t.Status.Msg)
+	if detail == "" {
+		return "no details reported"
+	}
+	return detail
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -102,33 +110,33 @@ func nextName(base string, terms []listing) string {
 	}
 }
 
-func (h herdr) start(ctx context.Context, p phase, run runInfo) (string, error) {
+func (h herdr) start(ctx context.Context, p phase, run runInfo) (string, *phaseStop) {
 	terms, err := h.list(ctx)
 	if err != nil {
-		return "", err
+		return "", &phaseStop{reason: leadPreparationFailed, cause: err}
 	}
 	prompt, err := buildPrompt(p, run)
 	if err != nil {
-		return "", err
+		return "", &phaseStop{reason: leadPreparationFailed, cause: err}
 	}
 	name := nextName("run"+run.Issue+"-"+p.Name, terms)
 	args := []string{"run", "--json", "--bg", "--outlive-parent", "--name", name, "--cwd", run.Worktree, "--label", "issue=" + run.Issue, "--label", "phase=" + p.Name, "--label", "where=#" + run.Issue + " " + p.Name, "--label", "lead=true", "--"}
 	args = append(args, p.Lead.command(run.GitDir)...)
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", &phaseStop{reason: leadPreparationFailed, cause: err}
 	}
 	launch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	out, err := h.hc(launch, append(args, prompt)...)
 	if err != nil {
-		return "", err
+		return "", &phaseStop{reason: leadLaunchFailed, cause: err}
 	}
 	var term terminal
 	if err := json.Unmarshal([]byte(out), &term); err != nil {
-		return "", err
+		return "", &phaseStop{reason: leadLaunchFailed, cause: err}
 	}
 	if term.Address == "" {
-		return "", errors.New("hc run returned no lead agent address")
+		return "", &phaseStop{reason: leadLaunchFailed, cause: errors.New("hc run returned no lead agent address")}
 	}
 	return term.Address, nil
 }
@@ -167,39 +175,39 @@ func (h herdr) wait(ctx context.Context, address string, options ...string) (wai
 	return result, errors.New("hc wait returned no reason")
 }
 
-func (h herdr) waitVerdict(ctx context.Context, address string) error {
+func (h herdr) waitVerdict(ctx context.Context, address string) *phaseStop {
 	quiet := 0
 	countedTurn := 0
 	for ctx.Err() == nil {
 		event, err := h.wait(ctx, address, "--timeout", "120", "--json")
 		if err != nil {
-			return err
+			return &phaseStop{reason: verdictWatchFailed, cause: err}
 		}
 		switch event.Reason {
 		case "exit":
-			return errors.New("lead agent exited")
+			return &phaseStop{reason: leadExited}
 		case "timeout":
 			lead, err := h.get(ctx, address)
 			if err != nil {
-				return err
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
 			if !lead.Reported {
-				return errors.New("lead agent reported no status for 2 minutes; a \"trust this folder\" dialog is likely open")
+				return &phaseStop{reason: leadSilent}
 			}
 		}
 		switch event.Status {
 		case "blocked":
 			lead, err := h.get(ctx, address)
 			if err != nil {
-				return err
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
-			return fmt.Errorf("lead agent is waiting for a human: %s", strings.TrimSpace(lead.Status.Kind+" "+lead.Status.Msg))
+			return &phaseStop{reason: leadWaiting, detail: lead.humanWaitDetail()}
 		case "error":
-			return errors.New("lead agent reports an error")
+			return &phaseStop{reason: leadError}
 		case "done", "idle":
 			if event.Turn == 0 {
 				if err := h.pause(ctx, 2*time.Second); err != nil {
-					return err
+					return &phaseStop{reason: verdictWatchFailed, cause: err}
 				}
 				continue
 			}
@@ -209,18 +217,18 @@ func (h herdr) waitVerdict(ctx context.Context, address string) error {
 			}
 			lead, err := h.get(ctx, address)
 			if err != nil {
-				return err
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
 			switch verdict := lead.Labels["verdict"]; verdict {
 			case "done":
 				return nil
 			case "":
 			default:
-				return fmt.Errorf("phase verdict: %s", verdict)
+				return &phaseStop{reason: verdictNotDone, detail: verdict}
 			}
 			children, err := h.children(ctx, address)
 			if err != nil {
-				return err
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
 			working := false
 			for _, child := range children {
@@ -232,18 +240,18 @@ func (h herdr) waitVerdict(ctx context.Context, address string) error {
 			if working {
 				quiet = 0
 				if _, err := h.wait(ctx, address, "--children", "any", "--timeout", "600", "--json"); err != nil {
-					return err
+					return &phaseStop{reason: verdictWatchFailed, cause: err}
 				}
 				continue
 			}
 			quiet++
 			if quiet > 3 {
-				return errors.New("lead agent stopped without setting its verdict label")
+				return &phaseStop{reason: verdictMissing}
 			}
 			if err := h.pause(ctx, 20*time.Second); err != nil {
-				return err
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
 		}
 	}
-	return ctx.Err()
+	return &phaseStop{reason: verdictWatchFailed, cause: ctx.Err()}
 }

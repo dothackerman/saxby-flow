@@ -132,8 +132,8 @@ func (h herdr) resumePoint(ctx context.Context, run runInfo, phases []phase) (st
 	if latest.Labels["verdict"] != "done" {
 		return start, latest.Address, nil
 	}
-	if err := checkClean(ctx, run.Worktree); err != nil {
-		return 0, "", fmt.Errorf("phase %s: %w. Open it with hc attach %s", phases[start].Name, err, latest.Address)
+	if stop := checkClean(ctx, run.Worktree); stop != nil {
+		return 0, "", stop.report(run, phases[start].Name, latest.Address)
 	}
 	return start + 1, "", nil
 }
