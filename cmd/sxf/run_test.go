@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -110,6 +112,184 @@ esac
 	hc.add(fakeTerm{address: "t1", cwd: worktree, status: "done", labels: map[string]string{"issue": "7", "lead": "true", "phase": "review", "verdict": "done"}})
 	if err := runTicket(hc, "--resume"); err == nil || !strings.Contains(err.Error(), "uncommitted") {
 		t.Fatal(err)
+	}
+}
+
+func TestRunPreparationProgress(t *testing.T) {
+	tmp := t.TempDir()
+	seed := filepath.Join(tmp, "seed")
+	gitTest(t, tmp, "init", "--bare", "-b", "trunk", "origin")
+	gitTest(t, tmp, "clone", "origin", "seed")
+	put(t, filepath.Join(seed, ".claude/skills/sxf-implement/SKILL.md"), "skill", 0o644)
+	const config = "## implement\nskill: sxf-implement\nlead: opus:high\n"
+	put(t, filepath.Join(seed, ".sxf/config/ticket.md"), config, 0o644)
+	put(t, filepath.Join(seed, ".sxf/config/spec.md"), config, 0o644)
+	gitTest(t, seed, "add", ".")
+	gitTest(t, seed, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "install")
+	base := gitTest(t, seed, "rev-parse", "HEAD")
+	head := gitTest(t, seed, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+		"commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "work on issue")
+	gitTest(t, seed, "push", "origin", "trunk", head+":refs/heads/issue-7")
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(tmp, "git"), `#!/bin/sh
+printf 'git %s\n' "$*" >> "$EVENTS"
+[ "git $*" != "$FAIL_COMMAND" ] || exit 1
+exec "$REAL_GIT" "$@"
+`, 0o755)
+	put(t, filepath.Join(tmp, "gh"), `#!/bin/sh
+printf 'gh %s %s\n' "$1" "$2" >> "$EVENTS"
+[ "gh $1 $2" != "$FAIL_COMMAND" ] || exit 1
+case "$1 $2" in
+ 'issue view') echo '{"id":"I_7","state":"OPEN"}' ;;
+ 'repo view') echo '{"defaultBranchRef":{"name":"trunk"},"url":"https://github.com/owner/repo"}' ;;
+ 'pr list') echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]}]' ;;
+ 'pr view') echo https://example.test/pull/7 ;;
+ *) exit 1 ;;
+esac
+`, 0o755)
+	t.Setenv("REAL_GIT", realGit)
+	t.Setenv("HC_TERMINAL_ID", "")
+
+	for _, tc := range []struct {
+		name, kind    string
+		args          []string
+		fail, wantErr string
+		lines         int
+		existing      bool
+	}{
+		{name: "issue lookup fails", kind: "ticket", fail: "gh issue view", wantErr: "gh issue:", lines: 1},
+		{name: "default branch fetch fails", kind: "spec", fail: "git fetch -q origin +refs/heads/trunk:refs/remotes/origin/trunk", wantErr: "git fetch:", lines: 2},
+		{name: "branch lookup fails", kind: "ticket", fail: "gh pr list", wantErr: "gh pr:", lines: 3},
+		{name: "worktree fetch fails", kind: "ticket", fail: "git fetch -q origin", wantErr: "git fetch:", lines: 4},
+		{name: "adopt required", kind: "ticket", wantErr: "Then start the run with --adopt", lines: 4},
+		{name: "new worktree", kind: "ticket", args: []string{"--adopt"}, lines: 4},
+		{name: "existing worktree", kind: "spec", lines: 4, existing: true},
+		{name: "resume", kind: "ticket", args: []string{"--resume"}, lines: 4, existing: true},
+		{name: "resume named phase", kind: "ticket", args: []string{"--resume", "implement"}, lines: 4, existing: true},
+		{name: "unknown phase", kind: "ticket", args: []string{"--resume", "unknown"}, wantErr: "no phase"},
+		{name: "missing skill", kind: "spec", wantErr: "missing skills", lines: 4, existing: true},
+		{name: "bad config", kind: "spec", wantErr: "line 2:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			root := filepath.Join(dir, "repo")
+			gitTest(t, dir, "clone", filepath.Join(tmp, "origin"), "repo")
+			worktree := root + "-worktrees/issue-7"
+			if tc.existing {
+				gitTest(t, root, "worktree", "add", "-b", "issue-7", worktree, "origin/issue-7")
+			}
+			switch tc.name {
+			case "missing skill":
+				if err := os.Remove(filepath.Join(worktree, ".claude/skills/sxf-implement/SKILL.md")); err != nil {
+					t.Fatal(err)
+				}
+			case "bad config":
+				put(t, filepath.Join(root, ".sxf/config/spec.md"), "## implement\nlead: bad\n", 0o644)
+			}
+			t.Chdir(root)
+			t.Setenv("PATH", tmp+":"+os.Getenv("PATH"))
+			t.Setenv("FAIL_COMMAND", tc.fail)
+			inv, err := parseArgs(append([]string{tc.kind, "7"}, tc.args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			events := recordRunEvents(t, inv, worktree, tc.wantErr)
+			want := []string{
+				"run #7: reading " + tc.kind + " #7 and the repo on GitHub",
+				"run #7: checking that trunk is pushed",
+				"run #7: finding or creating the run branch on GitHub",
+				"run #7: fetching and preparing the run worktree",
+			}
+			programs := []string{
+				"git rev-parse --show-toplevel",
+				"git fetch -q origin +refs/heads/trunk:refs/remotes/origin/trunk",
+				"gh pr list",
+				"git check-ref-format --branch issue-7",
+			}
+			checkPreparationEvents(t, events, want[:tc.lines], programs[:tc.lines],
+				tc.wantErr, "run #7: branch issue-7, worktree "+worktree+", base ref "+base)
+		})
+	}
+}
+
+func recordRunEvents(t *testing.T, inv invocation, worktree, wantErr string) []string {
+	t.Helper()
+	file, err := os.OpenFile(filepath.Join(t.TempDir(), "events"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	t.Setenv("EVENTS", file.Name())
+	stdout := os.Stdout
+	os.Stdout = file
+	defer func() { os.Stdout = stdout }()
+
+	hc := newFakeHC(t)
+	hc.onCall(func(call string) {
+		if _, err := fmt.Fprintln(file, call); err != nil {
+			t.Error(err)
+		}
+	})
+	if inv.Resume && inv.Phase == "" {
+		hc.add(fakeTerm{
+			address: "t1", cwd: worktree, status: "done",
+			labels: map[string]string{"issue": "7", "lead": "true", "phase": "implement", "verdict": "done"},
+		})
+	} else if wantErr == "" {
+		hc.expect(turnEnds("t1", "done").label("verdict", "done"))
+	}
+	err = runCommand(t.Context(), inv, hc.herdr())
+	if wantErr == "" {
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("run error = %v, want %q", err, wantErr)
+	}
+	data, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+func checkPreparationEvents(t *testing.T, events, want, programs []string, wantErr, summary string) {
+	t.Helper()
+	if len(want) == 0 {
+		if len(events) != 0 {
+			t.Fatalf("events before validation error: %q", events)
+		}
+		return
+	}
+	n := 0
+	for i, event := range events {
+		stamp, message, _ := strings.Cut(event, " ")
+		switch stamp {
+		case "git", "gh":
+			continue
+		case "hc":
+			t.Fatalf("hc called before summary: %q", events)
+		}
+		if _, err := time.Parse("15:04:05", stamp); err != nil {
+			t.Fatal(event, err)
+		}
+		if wantErr == "" && message == summary && n == len(want) {
+			return
+		}
+		if n >= len(want) || message != want[n] || n == 0 && i != 0 || i+1 >= len(events) || events[i+1] != programs[n] {
+			t.Fatalf("unexpected progress or command order: %q", events)
+		}
+		n++
+	}
+	if wantErr == "" || n != len(want) {
+		t.Fatalf("incomplete preparation output: %q", events)
 	}
 }
 
