@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,13 +50,17 @@ esac
 	t.Setenv("PATH", tmp+":"+os.Getenv("PATH"))
 	t.Chdir(root)
 	worktree := root + "-worktrees/issue-7"
-	runTicket := func(hc *fakeHC, args ...string) error {
+	runTicketTo := func(out *terminalOutput, hc *fakeHC, args ...string) error {
 		t.Helper()
 		inv, err := parseArgs(append([]string{"ticket", "7"}, args...))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return runCommand(t.Context(), inv, hc.herdr())
+		return runCommand(t.Context(), inv, hc.herdr(), out)
+	}
+	runTicket := func(hc *fakeHC, args ...string) error {
+		t.Helper()
+		return runTicketTo(discardOutput(), hc, args...)
 	}
 	finishes := func(address string) step {
 		return turnEnds(address, "done").label("verdict", "done")
@@ -92,7 +98,10 @@ esac
 					}
 				})
 			}
-			output := captureRunOutput(t, func() error { return runTicket(hc) })
+			var output bytes.Buffer
+			if err := runTicketTo(newOutput(&output, io.Discard, time.Now), hc); err != nil {
+				t.Fatal(err)
+			}
 			if len(tc.names) > 0 {
 				changed, err := os.ReadFile(envPath)
 				if err != nil || string(changed) != "CHANGED_DURING_PHASE\n" {
@@ -110,7 +119,7 @@ esac
 					t.Fatalf("lead argv: %q, want prefix %q", got, want)
 				}
 			}
-			checkEnvSummary(t, output, tc.names)
+			checkEnvSummary(t, output.String(), tc.names)
 		})
 	}
 
@@ -157,27 +166,6 @@ esac
 	if err := runTicket(hc, "--resume"); err == nil || !strings.Contains(err.Error(), "uncommitted") {
 		t.Fatal(err)
 	}
-}
-
-func captureRunOutput(t *testing.T, run func() error) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "output")
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = file.Close() }()
-	stdout := os.Stdout
-	os.Stdout = file
-	defer func() { os.Stdout = stdout }()
-	if err := run(); err != nil {
-		t.Fatal(err)
-	}
-	output, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(output)
 }
 
 func checkEnvSummary(t *testing.T, output string, names []string) {
@@ -333,9 +321,6 @@ func recordRunEvents(t *testing.T, inv invocation, worktree, wantErr string) []s
 	}
 	defer func() { _ = file.Close() }()
 	t.Setenv("EVENTS", file.Name())
-	stdout := os.Stdout
-	os.Stdout = file
-	defer func() { os.Stdout = stdout }()
 
 	hc := newFakeHC(t)
 	hc.onCall(func(call string) {
@@ -351,7 +336,7 @@ func recordRunEvents(t *testing.T, inv invocation, worktree, wantErr string) []s
 	} else if wantErr == "" {
 		hc.expect(turnEnds("t1", "done").label("verdict", "done"))
 	}
-	err = runCommand(t.Context(), inv, hc.herdr())
+	err = runCommand(t.Context(), inv, hc.herdr(), newOutput(file, io.Discard, time.Now))
 	if wantErr == "" {
 		if err != nil {
 			t.Fatal(err)
@@ -405,12 +390,12 @@ func checkPreparationEvents(t *testing.T, events, want, programs []string, wantE
 func TestBadRunInput(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{{"spec", "bad"}, {"ticket", "0"}, {"ticket", "7", "--from", "pr"}, {"spec", "7", "--resume", "pr", "extra"}} {
-		if err := dispatch(t.Context(), args); err == nil || !strings.Contains(err.Error(), "usage") {
+		if err := dispatch(t.Context(), args, discardOutput()); err == nil || !strings.Contains(err.Error(), "usage") {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
 	put(t, ".sxf/config/spec.md", "## review\nlead: bad\n", 0o644)
-	if err := dispatch(t.Context(), []string{"spec", "7"}); err == nil || !strings.Contains(err.Error(), "line 2:") {
+	if err := dispatch(t.Context(), []string{"spec", "7"}, discardOutput()); err == nil || !strings.Contains(err.Error(), "line 2:") {
 		t.Fatal(err)
 	}
 }
@@ -427,7 +412,7 @@ func TestRunPhaseInterruptedWhileWaiting(t *testing.T) {
 			cancel()
 		}
 	})
-	err := hc.herdr().runPhase(ctx, runInfo{Kind: "ticket", Issue: "7", Worktree: t.TempDir()}, phase{Name: "implement"}, "t1")
+	err := hc.herdr().runPhase(ctx, runInfo{Kind: "ticket", Issue: "7", Worktree: t.TempDir()}, phase{Name: "implement"}, "t1", discardOutput())
 	want := "run #7: stopped in phase implement. The agents are interrupted and stay open in herdr.\n" +
 		"Open the lead agent: hc attach t1\n" +
 		"Continue the run: ./sxf ticket 7 --resume"
@@ -457,7 +442,7 @@ func TestRunPhaseInterruptFailureIsReported(t *testing.T) {
 			cancel()
 		}
 	})
-	err := hc.herdr().runPhase(ctx, runInfo{Kind: "spec", Issue: "7", Worktree: t.TempDir()}, phase{Name: "review"}, "t1")
+	err := hc.herdr().runPhase(ctx, runInfo{Kind: "spec", Issue: "7", Worktree: t.TempDir()}, phase{Name: "review"}, "t1", discardOutput())
 	for _, want := range []string{"stopped in phase review, but interrupting the agents failed", "interrupt failed", "hc attach t1", "./sxf spec 7 --resume"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("want %q in %v", want, err)
@@ -469,7 +454,7 @@ func TestRunPhaseStoppedBeforeLeadStarted(t *testing.T) {
 	hc := newFakeHC(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := hc.herdr().runPhase(ctx, runInfo{Kind: "ticket", Issue: "7"}, phase{Name: "review"}, "")
+	err := hc.herdr().runPhase(ctx, runInfo{Kind: "ticket", Issue: "7"}, phase{Name: "review"}, "", discardOutput())
 	if err == nil || err.Error() != "run #7: stopped before the lead agent of phase review started" || len(leadLaunches(hc.calls())) != 0 {
 		t.Fatal(err, hc.calls())
 	}
@@ -510,7 +495,7 @@ func TestRunStoppedBeforeAnyAgent(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	time.AfterFunc(100*time.Millisecond, cancel)
-	err := dispatch(ctx, []string{"ticket", "7"})
+	err := dispatch(ctx, []string{"ticket", "7"}, discardOutput())
 	if err == nil || err.Error() != "run #7: stopped before an agent started" {
 		t.Fatal(err)
 	}
@@ -526,7 +511,7 @@ func TestRunPhaseIgnoresFailedTerminalLabel(t *testing.T) {
 	hc.breaks(label, errors.New("label failed"))
 	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
 	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
-	if err := hc.herdr().runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, ""); err != nil {
+	if err := hc.herdr().runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, "", discardOutput()); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(hc.calls(), label) {

@@ -4,22 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
-func logLines(w io.Writer, message string) {
-	for line := range strings.SplitSeq(message, "\n") {
-		_, _ = fmt.Fprintf(w, "%s %s\n", time.Now().Format("15:04:05"), line)
-	}
-}
-
-func say(format string, args ...any) { logLines(os.Stdout, fmt.Sprintf(format, args...)) }
-
-func runCommand(ctx context.Context, inv invocation, h herdr) error {
+func runCommand(ctx context.Context, inv invocation, h herdr, out *terminalOutput) error {
 	root, err := os.Getwd()
 	if err != nil {
 		return err
@@ -53,7 +44,7 @@ func runCommand(ctx context.Context, inv invocation, h herdr) error {
 		return err
 	}
 	started := time.Now()
-	run, err := prepareRun(ctx, root, inv)
+	run, err := prepareRun(ctx, root, inv, out)
 	if err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
@@ -63,16 +54,16 @@ func runCommand(ctx context.Context, inv invocation, h herdr) error {
 	if err := checkSkills(run.Worktree, phases); err != nil {
 		return err
 	}
-	say("run #%s: branch %s, worktree %s, base ref %s", inv.Issue, run.Branch, run.Worktree, run.BaseRef)
+	out.say("run #%s: branch %s, worktree %s, base ref %s", inv.Issue, run.Branch, run.Worktree, run.BaseRef)
 	if len(run.EnvNames) > 0 {
-		say("run #%s: env.md passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
+		out.say("run #%s: env.md passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
 	}
 	for _, p := range phases {
 		settings := []string{"skill=" + p.Skill, "lead=" + p.Lead.Name + ":" + p.Lead.Effort}
 		for _, r := range p.Roles {
 			settings = append(settings, r.Name+"="+r.Model.Name+":"+r.Model.Effort)
 		}
-		say("phase %s: %s", p.Name, strings.Join(settings, ", "))
+		out.say("phase %s: %s", p.Name, strings.Join(settings, ", "))
 	}
 	lead := ""
 	if inv.Resume && inv.Phase == "" {
@@ -82,7 +73,7 @@ func runCommand(ctx context.Context, inv invocation, h herdr) error {
 		}
 	}
 	for _, p := range phases[start:] {
-		if err := h.runPhase(ctx, run, p, lead); err != nil {
+		if err := h.runPhase(ctx, run, p, lead, out); err != nil {
 			return err
 		}
 		lead = ""
@@ -94,7 +85,7 @@ func runCommand(ctx context.Context, inv invocation, h herdr) error {
 	if err != nil {
 		url = "none found for branch " + run.Branch
 	}
-	say("run #%s: done in %s. PR: %s", inv.Issue, time.Since(started).Truncate(time.Second), url)
+	out.say("run #%s: done in %s. PR: %s", inv.Issue, time.Since(started).Truncate(time.Second), url)
 	return nil
 }
 
@@ -130,7 +121,7 @@ func checkClean(ctx context.Context, worktree string) *phaseStop {
 	return nil
 }
 
-func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address string) (err error) {
+func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address string, out *terminalOutput) (err error) {
 	started := time.Now()
 	fresh := address == ""
 	if fresh {
@@ -145,11 +136,11 @@ func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address strin
 	}
 	defer func() {
 		if ctx.Err() != nil {
-			say("%s", interruptNotice(p.Name))
+			out.say("%s", interruptNotice(p.Name))
 			err = stoppedError(run, p.Name, address, h.interruptAgents(context.WithoutCancel(ctx), address))
 		}
 	}()
-	say("phase %s: lead agent %s. Open it with hc attach %s", p.Name, address, address)
+	out.say("phase %s: lead agent %s. Open it with hc attach %s", p.Name, address, address)
 	if fresh {
 		h.show(ctx, address)
 		if parent := os.Getenv("HC_TERMINAL_ID"); parent != "" {
@@ -176,6 +167,6 @@ func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address strin
 	if stop := checkClean(ctx, run.Worktree); stop != nil {
 		return stop.report(run, p.Name, address)
 	}
-	say("phase %s: done in %s", p.Name, time.Since(started).Truncate(time.Second))
+	out.say("phase %s: done in %s", p.Name, time.Since(started).Truncate(time.Second))
 	return nil
 }

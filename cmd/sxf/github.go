@@ -67,10 +67,10 @@ func (r githubRepo) branch(ctx context.Context, issue, issueID string) (runBranc
 	return head, err
 }
 
-func prepareRun(ctx context.Context, root string, inv invocation) (runInfo, error) {
+func prepareRun(ctx context.Context, root string, inv invocation, out *terminalOutput) (runInfo, error) {
 	var run runInfo
 	issue := inv.Issue
-	say("run #%s: reading %s #%s and the repo on GitHub", issue, inv.Kind, issue)
+	out.say("run #%s: reading %s #%s and the repo on GitHub", issue, inv.Kind, issue)
 	if err := checkRoot(ctx, root); err != nil {
 		return run, err
 	}
@@ -79,12 +79,12 @@ func prepareRun(ctx context.Context, root string, inv invocation) (runInfo, erro
 		return run, err
 	}
 	repo := githubRepo{Dir: root, Remote: remote}
-	out, err := repo.gh(ctx, "issue", "view", issue, "--json", "id,state")
+	response, err := repo.gh(ctx, "issue", "view", issue, "--json", "id,state")
 	if err != nil {
 		return run, err
 	}
 	var item struct{ ID, State string }
-	if err := json.Unmarshal([]byte(out), &item); err != nil {
+	if err := json.Unmarshal([]byte(response), &item); err != nil {
 		return run, err
 	}
 	if item.ID == "" {
@@ -93,7 +93,7 @@ func prepareRun(ctx context.Context, root string, inv invocation) (runInfo, erro
 	if item.State != "OPEN" {
 		return run, fmt.Errorf("issue #%s is %s", issue, strings.ToLower(item.State))
 	}
-	out, err = command(ctx, root, "gh", "repo", "view", remote, "--json", "defaultBranchRef,url")
+	response, err = command(ctx, root, "gh", "repo", "view", remote, "--json", "defaultBranchRef,url")
 	if err != nil {
 		return run, err
 	}
@@ -101,21 +101,24 @@ func prepareRun(ctx context.Context, root string, inv invocation) (runInfo, erro
 		URL              string
 		DefaultBranchRef struct{ Name string }
 	}
-	if err := json.Unmarshal([]byte(out), &project); err != nil {
+	if err := json.Unmarshal([]byte(response), &project); err != nil {
 		return run, err
 	}
 	base := project.DefaultBranchRef.Name
+	if base == "" {
+		return run, fmt.Errorf("%s has no default branch on GitHub. Push a first commit to it, then start the run again", remote)
+	}
 	repo.URL = project.URL
-	say("run #%s: checking that %s is pushed", issue, base)
+	out.say("run #%s: checking that %s is pushed", issue, base)
 	if err := checkPushed(ctx, root, base); err != nil {
 		return run, err
 	}
-	say("run #%s: finding or creating the run branch on GitHub", issue)
+	out.say("run #%s: finding or creating the run branch on GitHub", issue)
 	found, err := repo.branch(ctx, issue, item.ID)
 	if err != nil {
 		return run, err
 	}
-	say("run #%s: fetching and preparing the run worktree", issue)
+	out.say("run #%s: fetching and preparing the run worktree", issue)
 	branch := found.Name
 	if !filepath.IsLocal(branch) {
 		return run, fmt.Errorf("invalid run branch %q", branch)

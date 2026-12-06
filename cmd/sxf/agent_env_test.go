@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReadEnvConfig(t *testing.T) {
@@ -121,8 +122,10 @@ func TestAgentEnvProbe(t *testing.T) {
 		return
 	}
 	observation := agentEnvObservation{PID: os.Getpid(), Args: os.Args[3:], Env: os.Environ()}
-	if err := json.NewEncoder(os.Stdout).Encode(observation); err != nil {
+	encoded, err := json.Marshal(observation)
+	if err != nil {
 		t.Fatal(err)
 	}
+	newTerminalOutput(time.Now).plain(string(encoded))
 	os.Exit(0)
 }
