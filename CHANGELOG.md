@@ -4,6 +4,10 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- In a terminal, a running phase shows one spinner line with the phase name and the time since the phase started.
+
 ## [0.1.0] - 2026-12-05
 
 First release.
