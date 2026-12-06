@@ -84,9 +84,9 @@ func (s phaseStop) message(worktree string) (summary, guidance string) {
 	case continuationFailed:
 		guidance := "Answer in the lead agent, then continue the run."
 		if s.detail != "" {
-			guidance = "The lead agent is waiting for an answer: " + s.detail + ". " + guidance
+			guidance = "The lead agent is waiting for an answer:\n  " + s.detail + "\n" + guidance
 		}
-		return "could not tell the agents to continue", guidance
+		return "could not tell the agents to continue", "Sub-agents that sxf told to continue can be working again.\n" + guidance
 	case leadExited:
 		return "lead agent exited. Its sub-agents ended with it.", "Start the phase again with a fresh lead agent."
 	case leadPreparationFailed:

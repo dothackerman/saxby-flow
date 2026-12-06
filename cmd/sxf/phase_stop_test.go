@@ -74,8 +74,29 @@ func TestPhaseStopGuidance(t *testing.T) {
 				hc.breaks("hc label t1 verdict=", errors.New("label failed"))
 				return "t1"
 			},
-			messages: []string{"could not tell the agents to continue: label failed", "Answer in the lead agent"},
+			messages: []string{"could not tell the agents to continue: label failed", "Sub-agents that sxf told to continue can be working again", "Answer in the lead agent"},
 			notice:   liveNotice, commands: []string{attach, resume},
+		},
+		{
+			name: "continue failed after lead exited",
+			setup: func(_ *testing.T, hc *fakeHC, _ string) string {
+				hc.add(fakeTerm{address: "t1", state: "finished", status: "done"})
+				hc.breaks("hc label t1 verdict=", errors.New("label failed"))
+				return "t1"
+			},
+			messages: []string{"lead agent exited", "Start the phase again with a fresh lead agent"},
+			commands: []string{read, restart},
+		},
+		{
+			name: "continue failed and lead state unknown",
+			setup: func(_ *testing.T, hc *fakeHC, _ string) string {
+				hc.add(fakeTerm{address: "t1", status: "done"})
+				hc.breaks("hc label t1 verdict=", errors.New("label failed"))
+				hc.breaks("hc get t1 --json", errors.New("get failed"))
+				return "t1"
+			},
+			messages: []string{"cannot tell the state of the lead agent: label failed", "Look in herdr"},
+			notice:   unsureNotice, commands: []string{resume, restart},
 		},
 		{
 			name: "continue failed while lead is waiting",
@@ -84,7 +105,7 @@ func TestPhaseStopGuidance(t *testing.T) {
 				hc.breaks("hc send t1 Continue your interrupted task.", hc.exitErr(9))
 				return "t1"
 			},
-			messages: []string{"could not tell the agents to continue: exit status 9", "lead agent is waiting for an answer", "Answer in the lead agent"},
+			messages: []string{"could not tell the agents to continue: exit status 9", "lead agent is waiting for an answer:\n  ", "\nAnswer in the lead agent"},
 			notice:   liveNotice, commands: []string{attach, resume},
 		},
 		{

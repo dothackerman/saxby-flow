@@ -21,6 +21,7 @@ type listing struct {
 
 type terminal struct {
 	Address   string
+	State     string
 	Status    struct{ State, Msg, Kind string }
 	Labels    map[string]string
 	CreatedMS int64 `json:"created_ms"`

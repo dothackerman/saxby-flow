@@ -145,7 +145,13 @@ func (h herdr) runPhase(ctx context.Context, run runInfo, p phase, address strin
 	} else if err := h.continueAgents(ctx, address); err != nil {
 		stop := phaseStop{reason: continuationFailed, cause: err}
 		if ctx.Err() == nil {
-			if lead, getErr := h.get(ctx, address); getErr == nil && lead.Status.State == "blocked" {
+			lead, getErr := h.get(ctx, address)
+			switch {
+			case getErr != nil:
+				stop.reason = verdictWatchFailed
+			case lead.State != "live":
+				stop = phaseStop{reason: leadExited}
+			case lead.Status.State == "blocked":
 				stop.detail = lead.humanWaitDetail()
 			}
 		}
