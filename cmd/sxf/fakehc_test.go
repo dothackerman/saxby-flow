@@ -738,6 +738,9 @@ func (f *fakeHC) exec(ctx context.Context, _, program string, args ...string) (s
 	f.mu.Lock()
 	f.log = append(f.log, call)
 	count, hook, broken := len(f.log), f.hook, f.broken[call]
+	if broken == nil && len(args) > 0 {
+		broken = f.broken[program+" "+args[0]]
+	}
 	f.mu.Unlock()
 	if hook != nil {
 		hook(call)

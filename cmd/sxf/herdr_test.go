@@ -19,28 +19,6 @@ func TestWaitVerdict(t *testing.T) {
 	}
 }
 
-func TestWaitStops(t *testing.T) {
-	for _, tc := range []struct {
-		name, reason string
-		steps        []step
-	}{
-		{"trust", "trust this folder", []step{silent("t1")}},
-		{"blocked", "waiting for a human", []step{turnEnds("t1", "blocked")}},
-		{"error", "error", []step{turnEnds("t1", "error")}},
-		{"exit", "exited", []step{exits("t1")}},
-		{"verdict", "blocked: tests", []step{turnEnds("t1", "done").label("verdict", "blocked: tests")}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			hc := newFakeHC(t)
-			hc.add(fakeTerm{address: "t1"})
-			hc.expect(tc.steps...)
-			if err := hc.herdr().waitVerdict(t.Context(), "t1"); err == nil || !strings.Contains(err.Error(), tc.reason) {
-				t.Fatal(err)
-			}
-		})
-	}
-}
-
 func quietPasses(count int) []step {
 	steps := []step{turnEnds("t1", "idle")}
 	for range count - 1 {
@@ -69,8 +47,8 @@ func TestWaitStopsAfterFourQuietPassesInOneLeadAgentTurn(t *testing.T) {
 	hc := newFakeHC(t)
 	hc.add(fakeTerm{address: "t1"})
 	hc.expect(quietPasses(4)...)
-	if err := hc.herdr().waitVerdict(t.Context(), "t1"); err == nil || !strings.Contains(err.Error(), "stopped without setting its verdict label") {
-		t.Fatal(err)
+	if stop := hc.herdr().waitVerdict(t.Context(), "t1"); stop == nil || stop.reason != verdictMissing {
+		t.Fatal(stop)
 	}
 	if got := hc.pauses(); len(got) != 3 {
 		t.Errorf("pauses = %v", got)

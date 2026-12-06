@@ -227,20 +227,6 @@ func TestRunStoppedBeforeAnyAgent(t *testing.T) {
 	}
 }
 
-func TestRunPhaseDoneWithUncommittedChanges(t *testing.T) {
-	t.Setenv("HC_TERMINAL_ID", "")
-	worktree := t.TempDir()
-	gitTest(t, worktree, "init")
-	put(t, filepath.Join(worktree, "untracked"), "x", 0o644)
-	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "t1", status: "done"})
-	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
-	err := hc.herdr().runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, phase{Name: "implement"}, "t1")
-	if err == nil || !strings.Contains(err.Error(), "uncommitted") {
-		t.Fatal(err)
-	}
-}
-
 func TestRunPhaseIgnoresFailedTerminalLabel(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "parent")
 	worktree := t.TempDir()

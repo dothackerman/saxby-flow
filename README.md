@@ -61,7 +61,9 @@ Press Ctrl-C to stop a run. The agents stop working but stay open in herdr, so y
 
 The stop takes a moment while sxf interrupts the agents. Press Ctrl-C a second time to stop sxf at once; agents that were not yet interrupted keep working, with no sxf watching them.
 
-Continue with the agents that are still open, or name a phase to start it with a fresh lead:
+A phase can also stop by itself. sxf reports what it saw, whether the agents may still be running, and what to do next.
+
+Use `--resume` to continue with a lead agent that is still open in herdr. Use `--resume <phase>` to restart the phase with a fresh lead agent if its lead exited or never started. If sxf cannot tell, check herdr before choosing a command.
 
 ```sh
 ./sxf ticket 42 --resume
