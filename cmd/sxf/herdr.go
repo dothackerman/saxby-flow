@@ -121,7 +121,7 @@ func (h herdr) start(ctx context.Context, p phase, run runInfo) (string, *phaseS
 	}
 	name := nextName("run"+run.Issue+"-"+p.Name, terms)
 	args := []string{"run", "--json", "--bg", "--outlive-parent", "--name", name, "--cwd", run.Worktree, "--label", "issue=" + run.Issue, "--label", "phase=" + p.Name, "--label", "where=#" + run.Issue + " " + p.Name, "--label", "lead=true", "--"}
-	args = append(args, p.Lead.command(run.GitDir)...)
+	args = append(args, run.agentCommand(p.Lead)...)
 	if err := ctx.Err(); err != nil {
 		return "", &phaseStop{reason: leadPreparationFailed, cause: err}
 	}

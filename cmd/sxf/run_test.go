@@ -60,14 +60,58 @@ esac
 		return turnEnds(address, "done").label("verdict", "done")
 	}
 
-	hc := newFakeHC(t)
-	hc.expect(finishes("t1"), finishes("t2"))
-	if err := runTicket(hc); err != nil {
+	executable, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	launches := leadLaunches(hc.calls())
-	if len(launches) != 2 || !strings.Contains(launches[0], "run7-implement") || !strings.Contains(launches[1], "run7-review") || strings.Count(strings.Join(launches, " "), "lead=true") != 2 {
-		t.Fatalf("launches: %q", launches)
+	envPath := filepath.Join(root, ".sxf/config/env.md")
+	for _, tc := range []struct {
+		name, source string
+		names        []string
+	}{
+		{name: "missing"},
+		{name: "no names", source: "# Environment\n    Example: FOO"},
+		{
+			name: "names from starting checkout", source: "JAVA_HOME\nGOPRIVATE\nHOME\nJAVA_HOME\nLC_ALL\n",
+			names: []string{"JAVA_HOME", "GOPRIVATE", "HOME", "LC_ALL"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.source != "" {
+				put(t, envPath, tc.source, 0o644)
+			}
+			hc := newFakeHC(t)
+			hc.expect(finishes("t1"), finishes("t2"))
+			if len(tc.names) > 0 {
+				put(t, filepath.Join(worktree, ".sxf/config/env.md"), "BRANCH_ONLY\n", 0o644)
+				gitTest(t, worktree, "add", ".sxf/config/env.md")
+				gitTest(t, worktree, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "change run branch environment")
+				hc.onCall(func(call string) {
+					if strings.HasPrefix(call, "hc wait t1 ") {
+						put(t, envPath, "CHANGED_DURING_PHASE\n", 0o644)
+					}
+				})
+			}
+			output := captureRunOutput(t, func() error { return runTicket(hc) })
+			if len(tc.names) > 0 {
+				changed, err := os.ReadFile(envPath)
+				if err != nil || string(changed) != "CHANGED_DURING_PHASE\n" {
+					t.Fatalf("env.md after first phase: %q, %v", changed, err)
+				}
+			}
+			launches := leadLaunches(hc.calls())
+			if len(launches) != 2 || !strings.Contains(launches[0], "run7-implement") || !strings.Contains(launches[1], "run7-review") || strings.Count(strings.Join(launches, " "), "lead=true") != 2 {
+				t.Fatalf("launches: %q", launches)
+			}
+			for i, program := range []string{"claude", "codex"} {
+				want := slices.Concat([]string{executable, "agent-env"}, tc.names, []string{"--", program})
+				got := hc.runCommands()[i]
+				if len(got) < len(want) || !slices.Equal(got[:len(want)], want) || !filepath.IsAbs(got[0]) {
+					t.Fatalf("lead argv: %q, want prefix %q", got, want)
+				}
+			}
+			checkEnvSummary(t, output, tc.names)
+		})
 	}
 
 	for _, tc := range []struct {
@@ -108,10 +152,56 @@ esac
 		}
 	}
 	put(t, worktree+"/uncommitted", "dirty", 0o644)
-	hc = newFakeHC(t)
+	hc := newFakeHC(t)
 	hc.add(fakeTerm{address: "t1", cwd: worktree, status: "done", labels: map[string]string{"issue": "7", "lead": "true", "phase": "review", "verdict": "done"}})
 	if err := runTicket(hc, "--resume"); err == nil || !strings.Contains(err.Error(), "uncommitted") {
 		t.Fatal(err)
+	}
+}
+
+func captureRunOutput(t *testing.T, run func() error) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "output")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	stdout := os.Stdout
+	os.Stdout = file
+	defer func() { os.Stdout = stdout }()
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	output, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(output)
+}
+
+func checkEnvSummary(t *testing.T, output string, names []string) {
+	t.Helper()
+	var messages []string
+	for line := range strings.SplitSeq(output, "\n") {
+		_, message, _ := strings.Cut(line, " ")
+		messages = append(messages, message)
+	}
+	summary := slices.IndexFunc(messages, func(message string) bool { return strings.HasPrefix(message, "run #7: branch ") })
+	if summary < 0 || summary+2 >= len(messages) {
+		t.Fatalf("missing run summary in %q", output)
+	}
+	next := summary + 1
+	if len(names) > 0 {
+		if want := "run #7: env.md passes " + strings.Join(names, ", "); messages[next] != want {
+			t.Fatalf("after run summary got %q, want %q", messages[next], want)
+		}
+		next++
+	} else if strings.Contains(output, "env.md passes") {
+		t.Fatalf("unexpected env.md summary in %q", output)
+	}
+	if !strings.HasPrefix(messages[next], "phase implement: skill=") {
+		t.Fatalf("first phase missing after run summary in %q", output)
 	}
 }
 
@@ -175,6 +265,9 @@ esac
 		{name: "unknown phase", kind: "ticket", args: []string{"--resume", "unknown"}, wantErr: "no phase"},
 		{name: "missing skill", kind: "spec", wantErr: "missing skills", lines: 4, existing: true},
 		{name: "bad config", kind: "spec", wantErr: "line 2:"},
+		{name: "bad env", kind: "ticket", wantErr: "env.md:\nline 2: expected a name\nline 3: expected a name"},
+		{name: "bad env before unknown phase", kind: "ticket", args: []string{"--resume", "unknown"}, wantErr: "env.md:\nline 2: expected a name\nline 3: expected a name"},
+		{name: "env directory", kind: "ticket", wantErr: "env.md: is a directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -194,6 +287,13 @@ esac
 					"commit", "--allow-empty", "-m", "local only")
 			case "bad config":
 				put(t, filepath.Join(root, ".sxf/config/spec.md"), "## implement\nlead: bad\n", 0o644)
+				put(t, filepath.Join(root, ".sxf/config/env.md"), "FOO=secret", 0o600)
+			case "bad env", "bad env before unknown phase":
+				put(t, filepath.Join(root, ".sxf/config/env.md"), "# Environment\nFOO=secret\nexport BAR\n", 0o600)
+			case "env directory":
+				if err := os.Mkdir(filepath.Join(root, ".sxf/config/env.md"), 0o755); err != nil {
+					t.Fatal(err)
+				}
 			}
 			t.Chdir(root)
 			t.Setenv("PATH", tmp+":"+os.Getenv("PATH"))
@@ -202,7 +302,11 @@ esac
 			if err != nil {
 				t.Fatal(err)
 			}
-			events := recordRunEvents(t, inv, worktree, tc.wantErr)
+			wantErr := tc.wantErr
+			if strings.HasPrefix(wantErr, "env.md:") {
+				wantErr = filepath.Join(root, ".sxf/config", wantErr)
+			}
+			events := recordRunEvents(t, inv, worktree, wantErr)
 			want := []string{
 				"run #7: reading " + tc.kind + " #7 and the repo on GitHub",
 				"run #7: checking that trunk is pushed",
@@ -252,7 +356,7 @@ func recordRunEvents(t *testing.T, inv invocation, worktree, wantErr string) []s
 		if err != nil {
 			t.Fatal(err)
 		}
-	} else if err == nil || !strings.Contains(err.Error(), wantErr) {
+	} else if err == nil || !strings.Contains(err.Error(), wantErr) || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("run error = %v, want %q", err, wantErr)
 	}
 	data, err := os.ReadFile(file.Name())

@@ -37,6 +37,10 @@ func runCommand(ctx context.Context, inv invocation, h herdr) error {
 	if err != nil {
 		return fmt.Errorf("%s:\n%w", config, err)
 	}
+	envNames, err := readEnvConfig(filepath.Join(filepath.Dir(config), "env.md"))
+	if err != nil {
+		return err
+	}
 	start := 0
 	if inv.Phase != "" {
 		start, err = phaseIndex(phases, inv.Phase)
@@ -44,16 +48,25 @@ func runCommand(ctx context.Context, inv invocation, h herdr) error {
 			return unnamedPhase(err, config)
 		}
 	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
 	started := time.Now()
 	run, err := prepareRun(ctx, root, inv)
 	if err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
 	run.Kind = inv.Kind
+	run.Executable = executable
+	run.EnvNames = envNames
 	if err := checkSkills(run.Worktree, phases); err != nil {
 		return err
 	}
 	say("run #%s: branch %s, worktree %s, base ref %s", inv.Issue, run.Branch, run.Worktree, run.BaseRef)
+	if len(run.EnvNames) > 0 {
+		say("run #%s: env.md passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
+	}
 	for _, p := range phases {
 		settings := []string{"skill=" + p.Skill, "lead=" + p.Lead.Name + ":" + p.Lead.Effort}
 		for _, r := range p.Roles {

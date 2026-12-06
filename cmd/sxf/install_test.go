@@ -51,9 +51,23 @@ func TestInstallAndReinstall(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == 0 {
+			path := filepath.Join(dir, ".sxf/config/env.md")
+			want, err := assets.Files.ReadFile("config/env.md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(path)
+			names, configErr := readEnvConfig(path)
+			if err != nil || configErr != nil || string(got) != string(want) || len(names) != 0 {
+				t.Fatalf("installed env.md: %q, %v, names %q, %v", got, err, names, configErr)
+			}
+			put(t, path, "JAVA_HOME\n", 0o644)
 			put(t, filepath.Join(dir, ".sxf/config/spec.md"), "custom", 0o644)
 			put(t, filepath.Join(dir, ".agents/skills/sxf-pr/obsolete"), "old", 0o644)
 		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, ".sxf/config/env.md")); err != nil || string(b) != "JAVA_HOME\n" {
+		t.Fatalf("reinstalled env.md: %q %v", b, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, ".sxf/config/spec.md")); err != nil || string(b) != "custom" {
 		t.Fatalf("config: %q %v", b, err)

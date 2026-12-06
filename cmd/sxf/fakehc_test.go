@@ -614,6 +614,7 @@ type fakeHC struct {
 	order      []string
 	steps      []step
 	log        []string
+	commands   [][]string
 	slept      []time.Duration
 	hook       func(string)
 	broken     map[string]error
@@ -983,6 +984,9 @@ func (f *fakeHC) terminalDocument(command string, e *fakeEntry) (map[string]any,
 }
 
 func (f *fakeHC) runTerminal(args []string) (string, error) {
+	if i := slices.Index(args, "--"); i >= 0 {
+		f.commands = append(f.commands, slices.Clone(args[i+1:]))
+	}
 	term := fakeTerm{state: "live", labels: map[string]string{}}
 	rm := false
 	for i := 1; i < len(args) && args[i] != "--"; i++ {
@@ -1136,6 +1140,12 @@ func (f *fakeHC) waitDocument(e *fakeEntry, o outcome) (map[string]any, error) {
 		b.set(m, "", "children", []any{item})
 	}
 	return m, b.err
+}
+
+func (f *fakeHC) runCommands() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.commands)
 }
 
 func (f *fakeHC) calls() []string {
