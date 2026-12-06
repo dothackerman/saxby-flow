@@ -4,9 +4,22 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+## [0.1.1] - 2026-12-06
+
 ### Added
 
 - In a terminal, a running phase shows one spinner line with the phase name and the time since the phase started.
+- Run preparation reports progress while it reads the issue, checks the default branch, finds the run branch, and prepares the worktree.
+- When a phase stops, guidance explains how to inspect or resume the run.
+- Code reviewers account for every changed file in their reports.
+
+### Changed
+
+- Claude Code and Codex agents receive a filtered environment. List additional variable names in `.sxf/config/env.md` to pass them through.
+
+### Fixed
+
+- Report a clear error when GitHub returns an empty default branch.
 
 ## [0.1.0] - 2026-12-05
 
