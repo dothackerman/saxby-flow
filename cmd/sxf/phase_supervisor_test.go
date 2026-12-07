@@ -79,7 +79,7 @@ func TestResumePointUsesNewestLeadInRunWorktree(t *testing.T) {
 	if err != nil || index != len(phases) || address != "" {
 		t.Fatal(index, address, err)
 	}
-	want := []string{"hc ls --json --label issue=42 --label lead=true", "hc get new --json", "hc get old --json"}
+	want := []string{"hc ls --json --label issue=42 --label lead=true", "hc get new --json", "hc get old --json", "hc ls --json"}
 	if got := hc.calls(); !slices.Equal(got, want) {
 		t.Errorf("resume calls = %q, want %q", got, want)
 	}
@@ -91,7 +91,7 @@ func TestContinueAgents(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			hc := newFakeHC(t)
 			hc.add(fakeTerm{address: "t1", status: state, labels: map[string]string{"verdict": "blocked: tests"}})
-			hc.add(fakeTerm{address: "a", parent: "t1", labels: map[string]string{"interrupted": "true"}})
+			hc.add(fakeTerm{address: "a", parent: "t1", labels: map[string]string{"interrupted": "ready"}})
 			hc.add(fakeTerm{address: "b", parent: "t1"})
 			worktree := t.TempDir()
 			gitTest(t, worktree, "init")
@@ -128,7 +128,7 @@ func TestContinueAgents(t *testing.T) {
 
 func TestInterruptAgents(t *testing.T) {
 	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "t1", status: "working"})
+	hc.add(fakeTerm{address: "t1", status: "working", interruptOutcome: "still_working"})
 	hc.add(fakeTerm{address: "a", parent: "t1", status: "working"})
 	hc.add(fakeTerm{address: "b", parent: "t1", status: "working"})
 	hc.add(fakeTerm{address: "c", parent: "t1", status: "idle"})
@@ -169,7 +169,7 @@ func TestInterruptAgents(t *testing.T) {
 		t.Errorf("pauses = %v", pauses)
 	}
 	for _, address := range []string{"a", "b"} {
-		if hc.term(address).labels["interrupted"] != "true" {
+		if hc.term(address).labels["interrupted"] != "ready" {
 			t.Errorf("%s is not marked as interrupted", address)
 		}
 	}
@@ -252,7 +252,7 @@ func TestRunPhaseInterruptedWhileWaiting(t *testing.T) {
 	if err == nil || err.Error() != want {
 		t.Fatal(err)
 	}
-	if hc.term("a").labels["interrupted"] != "true" {
+	if hc.term("a").labels["interrupted"] != "ready" {
 		t.Error("the working sub-agent is not marked as interrupted")
 	}
 	calls := hc.calls()

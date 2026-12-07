@@ -10,5 +10,33 @@
       "outcome": "exited"
     },
     "stderr": ""
+  },
+  {
+    "args": [
+      "interrupt",
+      "--timeout",
+      "2",
+      "t9"
+    ],
+    "exit": 0,
+    "stdout": {
+      "key": "esc",
+      "outcome": "stopped"
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "interrupt",
+      "--timeout",
+      "2",
+      "t10"
+    ],
+    "exit": 0,
+    "stdout": {
+      "key": "esc",
+      "outcome": "still_working"
+    },
+    "stderr": ""
   }
 ]

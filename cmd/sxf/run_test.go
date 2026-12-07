@@ -160,6 +160,48 @@ esac
 			t.Fatalf("%v: %q", tc, launches)
 		}
 	}
+	t.Run("resolve interrupted sub-agents before advancing a done phase", func(t *testing.T) {
+		hc := newFakeHC(t)
+		hc.add(fakeTerm{address: "t1", cwd: worktree, status: "done", labels: map[string]string{
+			"issue": "7", "lead": "true", "phase": "implement", "verdict": "done",
+		}})
+		hc.add(fakeTerm{address: "a", parent: "t1", labels: map[string]string{"interrupted": "resuming"}})
+		hc.add(fakeTerm{address: "b", parent: "t1", labels: map[string]string{"interrupted": "submitted"}})
+		hc.add(fakeTerm{address: "c", parent: "t1", labels: map[string]string{"interrupted": "ready"}})
+		err := runTicket(hc, "--resume")
+		checkResumeReport(t, err,
+			"Sub-agent a: Continue message delivery is uncertain",
+			"Sub-agent b: Herdr submitted the continue message earlier. Cleared the interruption label.",
+			"Sub-agent c: Recovery is pending in a completed phase. Skipped the send",
+			"Lead agent t1: Phase verdict is done. Skipped the continue message",
+		)
+		if launches := leadLaunches(hc.calls()); len(launches) != 0 {
+			t.Errorf("next phase started with unresolved sub-agent recovery: %q", launches)
+		}
+		if got := hc.term("b").labels["interrupted"]; got != "" {
+			t.Errorf("sub-agent b still has an interruption label %q", got)
+		}
+		for _, address := range []string{"a", "c"} {
+			if err := hc.client().label(t.Context(), address, map[string]string{"interrupted": ""}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hc.expect(finishes("t2"))
+		if err := runTicket(hc, "--resume"); err != nil {
+			t.Fatal(err)
+		}
+		if launches := leadLaunches(hc.calls()); len(launches) != 1 || !strings.Contains(launches[0], "run7-review") {
+			t.Errorf("expected to start only the review phase, got %q", launches)
+		}
+		if verdict := hc.term("t1").labels["verdict"]; verdict != "done" {
+			t.Errorf("completed lead's verdict = %q, want done", verdict)
+		}
+		for _, address := range []string{"t1", "a", "b", "c"} {
+			if got := hc.sent(address); len(got) != 0 {
+				t.Errorf("unexpected continue to %s: %q", address, got)
+			}
+		}
+	})
 	put(t, worktree+"/uncommitted", "dirty", 0o644)
 	hc := newFakeHC(t)
 	hc.add(fakeTerm{address: "t1", cwd: worktree, status: "done", labels: map[string]string{"issue": "7", "lead": "true", "phase": "review", "verdict": "done"}})

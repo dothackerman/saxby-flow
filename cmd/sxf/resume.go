@@ -1,0 +1,254 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"time"
+)
+
+const (
+	interruptionRequested = "interrupting"
+	continuationReady     = "ready"
+	continuationPending   = "resuming"
+	continuationSubmitted = "submitted"
+)
+
+type resumeReport struct {
+	lines       []string
+	causes      []error
+	incomplete  bool
+	leadGone    bool
+	leadCommand string
+}
+
+func (r *resumeReport) add(line string) {
+	r.lines = append(r.lines, line)
+}
+
+func (r *resumeReport) fail(line string, cause error) {
+	r.incomplete = true
+	if cause != nil {
+		r.causes = append(r.causes, cause)
+		line += ": " + cause.Error()
+	}
+	r.add(line)
+}
+
+func (r *resumeReport) Error() string   { return strings.Join(r.lines, "\n") }
+func (r *resumeReport) Unwrap() []error { return r.causes }
+
+func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase, address string, verdictDone bool) error {
+	report := &resumeReport{lines: []string{"phase " + phase + ": agent continuation incomplete"}}
+	instruction, err := instructionFiles.ReadFile("instructions/continue.md")
+	message := strings.TrimSpace(string(instruction))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		report.fail("Sub-agent continuation skipped after cancellation", ctxErr)
+	} else if err != nil {
+		report.fail("Sub-agent continuation skipped. Could not read the continue message", err)
+	} else {
+		if !verdictDone {
+			err = s.hc.label(ctx, address, map[string]string{labelVerdict: ""})
+			if err != nil {
+				report.fail("Sub-agent continuation skipped. Could not clear the lead agent's phase verdict", err)
+			}
+		}
+		if err == nil {
+			children, err := s.hc.children(ctx, address)
+			if err != nil {
+				report.fail("Some or all sub-agent continuation attempts skipped because sxf could not check their state", err)
+			}
+			for _, child := range children {
+				s.continueChild(ctx, report, child, message, verdictDone)
+			}
+		}
+	}
+	if verdictDone {
+		report.add("Lead agent " + address + ": Phase verdict is done. Skipped the continue message.")
+	} else {
+		s.continueLead(ctx, report, address, message)
+	}
+	if !report.incomplete {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return report
+	}
+	next := "./sxf " + run.Kind + " " + run.Issue + " --resume"
+	if verdictDone {
+		report.add("Run progression paused until sub-agent recovery is complete.")
+	} else if !report.leadGone {
+		report.add("Phase supervision paused. Agents can still be working.")
+	}
+	if report.leadCommand != "" {
+		report.add(report.leadCommand)
+	}
+	if report.leadGone {
+		report.add("Start phase " + phase + " again with a fresh lead agent: " + next + " " + phase)
+	} else {
+		report.add("Continue the run: " + next)
+	}
+	return report
+}
+
+func (s phaseSupervisor) continueChild(ctx context.Context, report *resumeReport, child terminal, message string, verdictDone bool) {
+	address := child.Address
+	subject := "Sub-agent " + address
+	state := child.Labels[labelInterrupted]
+	if state == "" || state == "false" {
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		report.fail(subject+": continuation skipped after cancellation", err)
+		return
+	}
+	label := func(ctx context.Context, value string) error {
+		return s.hc.label(ctx, address, map[string]string{labelInterrupted: value})
+	}
+	switch state {
+	case continuationSubmitted:
+		if err := label(ctx, ""); err != nil {
+			report.fail(subject+": Herdr submitted the continue message earlier. Could not clear the interruption label", err)
+			report.add("Retry --resume to clear the interruption label without another send.")
+		} else {
+			report.add(subject + ": Herdr submitted the continue message earlier. Cleared the interruption label.")
+		}
+		return
+	case continuationPending:
+		report.fail(subject+": Continue message delivery is uncertain. Skipped the send", nil)
+		report.add(inspectChild(address, verdictDone))
+		return
+	case "true":
+		report.fail(subject+": Legacy interruption label leaves continue message delivery uncertain. Skipped the send", nil)
+		report.add(inspectChild(address, verdictDone))
+		return
+	case continuationReady:
+		if verdictDone {
+			report.fail(subject+": Recovery is pending in a completed phase. Skipped the send", nil)
+			report.add(inspectChild(address, verdictDone))
+			return
+		}
+		if child.Status.State == "working" {
+			report.fail(subject+": Herdr reports the sub-agent is working despite its interruption label. Skipped the send", nil)
+			report.add(inspectChild(address, verdictDone))
+			return
+		}
+	default:
+		report.fail(subject+": Interruption is uncertain. Skipped the send", nil)
+		report.add(inspectChild(address, verdictDone))
+		return
+	}
+
+	if err := label(ctx, continuationPending); err != nil {
+		report.fail(subject+": Send skipped. Could not record the pending attempt", err)
+		report.add("Check the interruption label with hc get " + address + " --json. If the label is resuming, restore it with " + markChildReady(address) + " before retrying --resume.")
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		report.fail(subject+": Send skipped after cancellation", err)
+		report.add("Restore the interruption label with " + markChildReady(address) + " before retrying --resume.")
+		return
+	}
+	sendErr := s.hc.send(ctx, address, message)
+	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	switch classifySend(sendErr) {
+	case sendSubmitted:
+		markerErr := label(record, continuationSubmitted)
+		if clearErr := label(record, ""); clearErr != nil {
+			report.fail(subject+": Herdr submitted the continue message. Could not clear the interruption label", clearErr)
+			if markerErr != nil {
+				report.fail(subject+": could not record the confirmed submission", markerErr)
+				report.add("If the interruption label remains set, clear it with hc label " + address + " interrupted= before resuming.")
+			} else {
+				report.add("Retry --resume to clear the interruption label without another send.")
+			}
+			return
+		}
+		report.add(subject + ": Herdr submitted the continue message. Cleared the interruption label.")
+		return
+	case sendDidNotStart:
+		report.fail(subject+": Could not start hc send", sendErr)
+		report.add("Restore access to hc before retrying --resume.")
+	case sendBlocked:
+		report.fail(subject+": Herdr rejected the continue message because the sub-agent is blocked", sendErr)
+		report.add("Open the sub-agent with hc attach " + address + ". Resolve the block before retrying --resume.")
+	case sendUnavailable:
+		report.fail(subject+": Herdr rejected the continue message because the sub-agent is unavailable", sendErr)
+		report.add("Check whether the sub-agent is still available with hc get " + address + " --json before retrying --resume.")
+	case sendUncertain:
+		report.fail(subject+": Continue message delivery is uncertain", sendErr)
+		report.add(inspectChild(address, verdictDone))
+		return
+	}
+	if err := label(record, continuationReady); err != nil {
+		report.fail(subject+": Could not restore the interruption label for retry", err)
+		report.add("If the sub-agent still needs a continue message, restore the label with " + markChildReady(address) + " before retrying --resume.")
+	}
+}
+
+func inspectChild(address string, verdictDone bool) string {
+	inspect := "Inspect the sub-agent with hc attach " + address + ". If it is already working or needs no continuation, clear the label with hc label " + address + " interrupted=."
+	if verdictDone {
+		return inspect + " If work still needs to continue, continue it in the terminal and clear the label once it is underway."
+	}
+	return inspect + " If you confirm it still needs a continue message, use " + markChildReady(address) + " and retry --resume."
+}
+
+func markChildReady(address string) string {
+	return "hc label " + address + " interrupted=" + continuationReady
+}
+
+func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport, address, message string) {
+	subject := "Lead agent " + address
+	if err := ctx.Err(); err != nil {
+		report.fail(subject+": continue message skipped after cancellation", err)
+		return
+	}
+	lead, err := s.hc.get(ctx, address)
+	if exitCode(err, 3) || exitCode(err, 11) || (err == nil && lead.State == "finished") {
+		report.fail(subject+": The lead agent exited or is unavailable. Skipped the continue message", err)
+		report.leadCommand = "Read the screen of the lead agent: hc read " + address
+		report.leadGone = true
+		return
+	}
+	if err != nil || lead.State != "live" {
+		report.fail(subject+": Could not check its state. Skipped the continue message", err)
+		report.add("Look in herdr for the lead agent before resuming.")
+		return
+	}
+	if lead.Status.State == "blocked" {
+		report.fail(subject+": Waiting for a human ("+lead.humanWaitDetail()+"). Skipped the continue message", nil)
+		report.leadCommand = "Open the lead agent: hc attach " + address
+		report.add("Answer in the lead agent before continuing the run.")
+		return
+	}
+	if report.incomplete {
+		report.add(subject + ": Continue message skipped while sub-agent recovery is incomplete.")
+		if lead.Status.State != "" {
+			report.add("The lead agent reports " + lead.Status.State + ".")
+		}
+		report.leadCommand = "Open the lead agent: hc attach " + address
+		return
+	}
+	if lead.Status.State == "working" {
+		return
+	}
+	sendErr := s.hc.send(ctx, address, message)
+	switch classifySend(sendErr) {
+	case sendSubmitted:
+	case sendBlocked:
+		report.fail(subject+": Herdr rejected the continue message because the lead agent is waiting for a human", sendErr)
+		report.leadCommand = "Open the lead agent: hc attach " + address
+		report.add("Answer in the lead agent before continuing the run.")
+	case sendUnavailable:
+		report.fail(subject+": The lead agent exited or is unavailable. Herdr rejected the continue message", sendErr)
+		report.leadCommand = "Read the screen of the lead agent: hc read " + address
+		report.leadGone = true
+	case sendDidNotStart:
+		report.fail(subject+": Could not start hc send. The continue message was unsent", sendErr)
+		report.add("Restore access to hc before continuing the run.")
+	case sendUncertain:
+		report.fail(subject+": Continue message delivery is uncertain", sendErr)
+		report.add("Inspect the lead agent with hc attach " + address + ". If it started the work, wait for its phase verdict. Retry --resume when it reports a verdict or you confirm it still needs a continue message.")
+	}
+}
