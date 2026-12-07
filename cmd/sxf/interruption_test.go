@@ -37,11 +37,3 @@ func TestDecideResume(t *testing.T) {
 		t.Errorf("sub-agent without labels: decision %d, want %d", got, resumeNotInterrupted)
 	}
 }
-
-func TestContinuationUnderway(t *testing.T) {
-	for label, want := range map[string]bool{"": false, "interrupting": false, "ready": false, "resuming": true, "submitted": false, "true": false} {
-		if got := continuationUnderway(terminal{Labels: map[string]string{labelInterrupted: label}}); got != want {
-			t.Errorf("label %q: underway %v, want %v", label, got, want)
-		}
-	}
-}

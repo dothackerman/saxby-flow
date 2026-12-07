@@ -46,19 +46,18 @@ func decideResume(sub terminal, verdictDone bool) resumeDecision {
 	}
 }
 
-func continuationUnderway(sub terminal) bool {
-	return sub.Labels[labelInterrupted] == continuationPending
+func markSubAgentReady(address string) string {
+	return "hc label " + address + " interrupted=" + continuationReady
 }
-
-func readyLabelValue() string { return continuationReady }
 
 type interruptionRecord struct {
 	hc      hcClient
 	address string
+	found   string
 }
 
-func interruptionOf(hc hcClient, address string) interruptionRecord {
-	return interruptionRecord{hc: hc, address: address}
+func interruptionOf(hc hcClient, sub terminal) interruptionRecord {
+	return interruptionRecord{hc: hc, address: sub.Address, found: sub.Labels[labelInterrupted]}
 }
 
 func (r interruptionRecord) write(ctx context.Context, value string) error {
@@ -66,13 +65,23 @@ func (r interruptionRecord) write(ctx context.Context, value string) error {
 }
 
 func (r interruptionRecord) recordAttempt(ctx context.Context) error {
+	if r.found == continuationPending {
+		return nil
+	}
 	if err := r.write(ctx, interruptionRequested); err != nil {
 		return r.write(ctx, interruptionRequested)
 	}
 	return nil
 }
 
-func (r interruptionRecord) recordReady(ctx context.Context) error {
+func (r interruptionRecord) recordStopped(ctx context.Context) error {
+	if r.found == continuationPending {
+		return nil
+	}
+	return r.write(ctx, continuationReady)
+}
+
+func (r interruptionRecord) restoreReady(ctx context.Context) error {
 	return r.write(ctx, continuationReady)
 }
 

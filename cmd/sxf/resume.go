@@ -95,7 +95,7 @@ func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeRep
 		report.fail(subject+": continuation skipped after cancellation", err)
 		return
 	}
-	interruption := interruptionOf(s.hc, address)
+	interruption := interruptionOf(s.hc, sub)
 	switch decision {
 	case resumeClearOnly:
 		if err := interruption.clear(ctx); err != nil {
@@ -169,7 +169,7 @@ func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeRep
 		report.add(inspectSubAgent(address, verdictDone))
 		return
 	}
-	if err := interruption.recordReady(record); err != nil {
+	if err := interruption.restoreReady(record); err != nil {
 		report.fail(subject+": Could not restore the interruption label for retry", err)
 		report.add("If the sub-agent still needs a continue message, restore the label with " + markSubAgentReady(address) + " before retrying --resume.")
 	}
@@ -181,10 +181,6 @@ func inspectSubAgent(address string, verdictDone bool) string {
 		return inspect + " If work still needs to continue, continue it in the terminal and clear the label once it is underway."
 	}
 	return inspect + " If you confirm it still needs a continue message, use " + markSubAgentReady(address) + " and retry --resume."
-}
-
-func markSubAgentReady(address string) string {
-	return "hc label " + address + " interrupted=" + readyLabelValue()
 }
 
 func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport, address, message string) {
