@@ -83,6 +83,7 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 		report.add(report.leadCommand)
 	}
 	if report.leadGone {
+		report.add("Read the screen of the lead agent: hc read " + address)
 		report.add("Start phase " + phase + " again with a fresh lead agent: " + next + " " + phase)
 	} else {
 		report.add("Continue the run: " + next)
@@ -207,7 +208,6 @@ func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport,
 	lead, err := s.hc.get(ctx, address)
 	if exitCode(err, 3) || exitCode(err, 11) || (err == nil && lead.State == "finished") {
 		report.fail(subject+": The lead agent exited or is unavailable. Skipped the continue message", err)
-		report.leadCommand = "Read the screen of the lead agent: hc read " + address
 		report.leadGone = true
 		return
 	}
@@ -242,7 +242,6 @@ func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport,
 		report.add("Answer in the lead agent before continuing the run.")
 	case sendUnavailable:
 		report.fail(subject+": The lead agent exited or is unavailable. Herdr rejected the continue message", sendErr)
-		report.leadCommand = "Read the screen of the lead agent: hc read " + address
 		report.leadGone = true
 	case sendDidNotStart:
 		report.fail(subject+": Could not start hc send. The continue message was unsent", sendErr)

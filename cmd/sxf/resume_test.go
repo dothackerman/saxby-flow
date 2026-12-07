@@ -28,6 +28,46 @@ func resumeTestPhase(t *testing.T, leadStatus string) (*fakeHC, func(context.Con
 	}
 }
 
+func TestContinueAgents(t *testing.T) {
+	for _, state := range []string{"working", "done"} {
+		t.Run(state, func(t *testing.T) {
+			hc := newFakeHC(t)
+			hc.add(fakeTerm{address: "t1", status: state, labels: map[string]string{"verdict": "blocked: tests"}})
+			hc.add(fakeTerm{address: "a", parent: "t1", labels: map[string]string{"interrupted": "ready"}})
+			hc.add(fakeTerm{address: "b", parent: "t1"})
+			worktree := t.TempDir()
+			gitTest(t, worktree, "init")
+			hc.onCall(func(call string) {
+				if call == "hc wait t1 --timeout 120 --json" {
+					if got := hc.term("t1").labels["verdict"]; got != "" {
+						t.Errorf("verdict before waiting: %q", got)
+					}
+				}
+			})
+			hc.expect(turnEnds("t1", "done").label("verdict", "done"))
+			if err := hc.supervisor(discardOutput()).runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, phase{Name: "implement"}, "t1"); err != nil {
+				t.Fatal(err)
+			}
+			if got := hc.sent("a"); !slices.Equal(got, []string{resumeMessage}) {
+				t.Errorf("sent to the interrupted child: %q", got)
+			}
+			if got := hc.sent("b"); len(got) != 0 {
+				t.Errorf("sent to the child that was not interrupted: %q", got)
+			}
+			if got := hc.term("a").labels; got["interrupted"] != "" {
+				t.Errorf("labels of the interrupted child: %v", got)
+			}
+			want := []string{resumeMessage}
+			if state == "working" {
+				want = nil
+			}
+			if got := hc.sent("t1"); !slices.Equal(got, want) {
+				t.Errorf("sent to the lead: %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestResumeRequiresInspectionForLegacyInterruptionLabels(t *testing.T) {
 	hc, resume := resumeTestPhase(t, "done")
 	if err := hc.client().label(t.Context(), "a", map[string]string{"interrupted": "true"}); err != nil {
