@@ -689,6 +689,24 @@ func (f *fakeHC) remove(address string) {
 	f.order = slices.DeleteFunc(f.order, func(a string) bool { return a == address })
 }
 
+func (f *fakeHC) addReviewLead(run runInfo, address string, createdMS int64) {
+	f.add(fakeTerm{
+		address: address, cwd: run.Worktree, status: "done", createdMS: createdMS,
+		labels: map[string]string{"issue": run.Issue, "lead": "true", "phase": "review"},
+	})
+}
+
+func (f *fakeHC) finish(address string) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e := f.terms[address]
+	if e == nil {
+		f.t.Fatalf("terminal %s is not in the fake", address)
+	}
+	f.apply(exits(address), e)
+}
+
 func (f *fakeHC) expect(steps ...step) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

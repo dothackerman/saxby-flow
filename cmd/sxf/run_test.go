@@ -160,6 +160,61 @@ esac
 			t.Fatalf("%v: %q", tc, launches)
 		}
 	}
+	t.Run("resume lead discovery", func(t *testing.T) {
+		run := runInfo{Issue: "7", Worktree: worktree}
+		t.Run("newest remaining lead", func(t *testing.T) {
+			hc := newFakeHC(t)
+			hc.addReviewLead(run, "older", 10)
+			hc.addReviewLead(run, "removed", 30)
+			hc.addReviewLead(run, "newer", 20)
+			hc.onCall(func(call string) {
+				if call == "hc get removed --json" {
+					hc.remove("removed")
+				}
+			})
+			hc.expect(finishes("newer"))
+			if err := runTicket(hc, "--resume"); err != nil {
+				t.Fatal(err)
+			}
+			if newer, older := hc.sent("newer"), hc.sent("older"); len(newer) != 1 || len(older) != 0 {
+				t.Errorf("messages to newer lead = %q, to older lead = %q", newer, older)
+			}
+		})
+		t.Run("all leads removed", func(t *testing.T) {
+			hc := newFakeHC(t)
+			hc.addReviewLead(run, "older", 10)
+			hc.addReviewLead(run, "newer", 20)
+			hc.onCall(func(call string) {
+				if call == "hc get older --json" {
+					hc.remove("older")
+				}
+				if call == "hc get newer --json" {
+					hc.remove("newer")
+				}
+			})
+			const want = "no live lead agent for this run. Start a fresh lead with --resume <phase>"
+			if err := runTicket(hc, "--resume"); err == nil || err.Error() != want {
+				t.Errorf("resume error = %v, want %q", err, want)
+			}
+		})
+		for _, tc := range []struct {
+			name, call string
+			exit       int
+		}{
+			{"listing failure", "hc ls --json --label issue=7 --label lead=true", 3},
+			{"read failure", "hc get lead --json", 11},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				hc := newFakeHC(t)
+				hc.addReviewLead(run, "lead", 10)
+				want := hc.exitErr(tc.exit)
+				hc.breaks(tc.call, want)
+				if err := runTicket(hc, "--resume"); !errors.Is(err, want) {
+					t.Errorf("resume error = %v, want %v", err, want)
+				}
+			})
+		}
+	})
 	put(t, worktree+"/uncommitted", "dirty", 0o644)
 	hc := newFakeHC(t)
 	hc.add(fakeTerm{address: "t1", cwd: worktree, status: "done", labels: map[string]string{"issue": "7", "lead": "true", "phase": "review", "verdict": "done"}})

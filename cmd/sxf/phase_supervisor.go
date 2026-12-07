@@ -244,8 +244,14 @@ func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal,
 			continue
 		}
 		lead, err := s.hc.get(ctx, t.Address)
+		if exitCode(err, 3) {
+			continue
+		}
 		if err != nil {
 			return latest, err
+		}
+		if lead.State != "live" {
+			continue
 		}
 		if latest.Address == "" || lead.CreatedMS > latest.CreatedMS {
 			latest = lead
