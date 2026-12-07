@@ -6,13 +6,6 @@ import (
 	"time"
 )
 
-const (
-	interruptionRequested = "interrupting"
-	continuationReady     = "ready"
-	continuationPending   = "resuming"
-	continuationSubmitted = "submitted"
-)
-
 type resumeReport struct {
 	lines       []string
 	causes      []error
@@ -94,52 +87,47 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeReport, sub terminal, message string, verdictDone bool) {
 	address := sub.Address
 	subject := "Sub-agent " + address
-	state := sub.Labels[labelInterrupted]
-	if state == "" || state == "false" {
+	decision := decideResume(sub, verdictDone)
+	if decision == resumeNotInterrupted {
 		return
 	}
 	if err := ctx.Err(); err != nil {
 		report.fail(subject+": continuation skipped after cancellation", err)
 		return
 	}
-	label := func(ctx context.Context, value string) error {
-		return s.hc.label(ctx, address, map[string]string{labelInterrupted: value})
-	}
-	switch state {
-	case continuationSubmitted:
-		if err := label(ctx, ""); err != nil {
+	interruption := interruptionOf(s.hc, address)
+	switch decision {
+	case resumeClearOnly:
+		if err := interruption.clear(ctx); err != nil {
 			report.fail(subject+": Herdr submitted the continue message earlier. Could not clear the interruption label", err)
 			report.add("Retry --resume to clear the interruption label without another send.")
 		} else {
 			report.add(subject + ": Herdr submitted the continue message earlier. Cleared the interruption label.")
 		}
 		return
-	case continuationPending:
+	case resumeInspectPending:
 		report.fail(subject+": Continue message delivery is uncertain. Skipped the send", nil)
 		report.add(inspectSubAgent(address, verdictDone))
 		return
-	case "true":
+	case resumeInspectLegacy:
 		report.fail(subject+": Legacy interruption label leaves continue message delivery uncertain. Skipped the send", nil)
 		report.add(inspectSubAgent(address, verdictDone))
 		return
-	case continuationReady:
-		if verdictDone {
-			report.fail(subject+": Recovery is pending in a completed phase. Skipped the send", nil)
-			report.add(inspectSubAgent(address, verdictDone))
-			return
-		}
-		if sub.Status.State == "working" {
-			report.fail(subject+": Herdr reports the sub-agent is working despite its interruption label. Skipped the send", nil)
-			report.add(inspectSubAgent(address, verdictDone))
-			return
-		}
-	default:
+	case resumeInspectCompleted:
+		report.fail(subject+": Recovery is pending in a completed phase. Skipped the send", nil)
+		report.add(inspectSubAgent(address, verdictDone))
+		return
+	case resumeInspectWorking:
+		report.fail(subject+": Herdr reports the sub-agent is working despite its interruption label. Skipped the send", nil)
+		report.add(inspectSubAgent(address, verdictDone))
+		return
+	case resumeInspectUnknown:
 		report.fail(subject+": Interruption is uncertain. Skipped the send", nil)
 		report.add(inspectSubAgent(address, verdictDone))
 		return
 	}
 
-	if err := label(ctx, continuationPending); err != nil {
+	if err := interruption.recordPending(ctx); err != nil {
 		report.fail(subject+": Send skipped. Could not record the pending attempt", err)
 		report.add("Check the interruption label with hc get " + address + " --json. If the label is resuming, restore it with " + markSubAgentReady(address) + " before retrying --resume.")
 		return
@@ -154,8 +142,8 @@ func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeRep
 	defer cancel()
 	switch classifySend(sendErr) {
 	case sendSubmitted:
-		markerErr := label(record, continuationSubmitted)
-		if clearErr := label(record, ""); clearErr != nil {
+		markerErr := interruption.recordSubmitted(record)
+		if clearErr := interruption.clear(record); clearErr != nil {
 			report.fail(subject+": Herdr submitted the continue message. Could not clear the interruption label", clearErr)
 			if markerErr != nil {
 				report.fail(subject+": could not record the confirmed submission", markerErr)
@@ -181,7 +169,7 @@ func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeRep
 		report.add(inspectSubAgent(address, verdictDone))
 		return
 	}
-	if err := label(record, continuationReady); err != nil {
+	if err := interruption.recordReady(record); err != nil {
 		report.fail(subject+": Could not restore the interruption label for retry", err)
 		report.add("If the sub-agent still needs a continue message, restore the label with " + markSubAgentReady(address) + " before retrying --resume.")
 	}
@@ -196,7 +184,7 @@ func inspectSubAgent(address string, verdictDone bool) string {
 }
 
 func markSubAgentReady(address string) string {
-	return "hc label " + address + " interrupted=" + continuationReady
+	return "hc label " + address + " interrupted=" + readyLabelValue()
 }
 
 func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport, address, message string) {

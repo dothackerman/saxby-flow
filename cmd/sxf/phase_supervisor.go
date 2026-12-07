@@ -286,15 +286,13 @@ func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) er
 
 func (s phaseSupervisor) interruptSubAgent(ctx context.Context, sub terminal) error {
 	address := sub.Address
-	pending := sub.Labels[labelInterrupted] == continuationPending
+	interruption := interruptionOf(s.hc, address)
+	pending := continuationUnderway(sub)
 	if !pending {
-		labels := map[string]string{labelInterrupted: interruptionRequested}
-		if err := s.hc.label(ctx, address, labels); err != nil {
-			if err := s.hc.label(ctx, address, labels); err != nil {
-				guidance := "Inspect the sub-agent with hc attach " + address + ". If you stop it manually and confirm it needs a continue message, use " +
-					markSubAgentReady(address) + " before retrying --resume."
-				return fmt.Errorf("sub-agent %s: skipped interruption because sxf could not record the attempt: %w\n%s", address, err, guidance)
-			}
+		if err := interruption.recordAttempt(ctx); err != nil {
+			guidance := "Inspect the sub-agent with hc attach " + address + ". If you stop it manually and confirm it needs a continue message, use " +
+				markSubAgentReady(address) + " before retrying --resume."
+			return fmt.Errorf("sub-agent %s: skipped interruption because sxf could not record the attempt: %w\n%s", address, err, guidance)
 		}
 	}
 	outcome, err := s.hc.interrupt(ctx, address)
@@ -306,7 +304,7 @@ func (s phaseSupervisor) interruptSubAgent(ctx context.Context, sub terminal) er
 		return nil
 	case "stopped":
 		if !pending {
-			if err := s.hc.label(ctx, address, map[string]string{labelInterrupted: continuationReady}); err != nil {
+			if err := interruption.recordReady(ctx); err != nil {
 				return fmt.Errorf("sub-agent %s: could not record the confirmed interruption: %w\n%s", address, err, inspectSubAgent(address, false))
 			}
 		}
