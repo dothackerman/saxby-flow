@@ -19,8 +19,8 @@ func resumeTestPhase(t *testing.T, leadStatus string) (*fakeHC, func(context.Con
 	run := runInfo{Kind: "ticket", Issue: "7", Worktree: worktree}
 	hc := newFakeHC(t)
 	hc.add(fakeTerm{address: "lead", status: leadStatus, labels: map[string]string{"verdict": "blocked: work"}})
-	for _, child := range []string{"a", "b"} {
-		hc.add(fakeTerm{address: child, parent: "lead", labels: map[string]string{"interrupted": "ready"}})
+	for _, sub := range []string{"a", "b"} {
+		hc.add(fakeTerm{address: sub, parent: "lead", labels: map[string]string{"interrupted": "ready"}})
 	}
 	hc.add(fakeTerm{address: "c", parent: "lead", labels: map[string]string{"interrupted": "false"}})
 	return hc, func(ctx context.Context) error {
@@ -49,13 +49,13 @@ func TestContinueAgents(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got := hc.sent("a"); !slices.Equal(got, []string{resumeMessage}) {
-				t.Errorf("sent to the interrupted child: %q", got)
+				t.Errorf("sent to the interrupted sub-agent: %q", got)
 			}
 			if got := hc.sent("b"); len(got) != 0 {
-				t.Errorf("sent to the child that was not interrupted: %q", got)
+				t.Errorf("sent to the sub-agent that was not interrupted: %q", got)
 			}
 			if got := hc.term("a").labels; got["interrupted"] != "" {
-				t.Errorf("labels of the interrupted child: %v", got)
+				t.Errorf("labels of the interrupted sub-agent: %v", got)
 			}
 			want := []string{resumeMessage}
 			if state == "working" {
@@ -214,7 +214,7 @@ func TestStopRequiresAnInterruptionRecord(t *testing.T) {
 	}
 }
 
-func TestResumeRepairsSubmittedChildAfterLabelFailure(t *testing.T) {
+func TestResumeRepairsSubmittedSubAgentAfterLabelFailure(t *testing.T) {
 	hc, resume := resumeTestPhase(t, "done")
 	const clear = "hc label a interrupted="
 	hc.breaks(clear, errors.New("injected label failure"))
@@ -242,7 +242,7 @@ func TestResumeRepairsSubmittedChildAfterLabelFailure(t *testing.T) {
 	}
 }
 
-func TestResumeContinuesOtherChildrenAfterBlockedSend(t *testing.T) {
+func TestResumeContinuesOtherSubAgentsAfterBlockedSend(t *testing.T) {
 	hc, resume := resumeTestPhase(t, "blocked")
 	const send = "hc send a " + resumeMessage
 	hc.breaks(send, hc.exitErr(9))
@@ -272,10 +272,10 @@ func TestResumeContinuesOtherChildrenAfterBlockedSend(t *testing.T) {
 
 func TestResumeRetriesSendsThatCouldNotStartHC(t *testing.T) {
 	for _, tc := range []struct {
-		address   string
-		startErr  error
-		report    string
-		childSent int
+		address      string
+		startErr     error
+		report       string
+		subAgentSent int
 	}{
 		{"a", syscall.ENOEXEC, "Sub-agent a: Could not start hc send", 0},
 		{"lead", syscall.EACCES, "Lead agent lead: Could not start hc send. The continue message was unsent", 1},
@@ -286,7 +286,7 @@ func TestResumeRetriesSendsThatCouldNotStartHC(t *testing.T) {
 			hc.cannotStartSend(send, tc.startErr)
 			err := resume(t.Context())
 			checkResumeReport(t, err, tc.report, "Restore access to hc", "Sub-agent b: Herdr submitted the continue message")
-			checkResumeSends(t, hc, tc.childSent, 1, 0)
+			checkResumeSends(t, hc, tc.subAgentSent, 1, 0)
 
 			hc.breaks(send, nil)
 			hc.expect(turnEnds("lead", "done").label("verdict", "done"))

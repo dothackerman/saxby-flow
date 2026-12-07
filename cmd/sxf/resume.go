@@ -58,7 +58,7 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 				report.fail("Some or all sub-agent continuation attempts skipped because sxf could not check their state", err)
 			}
 			for _, child := range children {
-				s.continueChild(ctx, report, child, message, verdictDone)
+				s.continueSubAgent(ctx, report, child, message, verdictDone)
 			}
 		}
 	}
@@ -91,10 +91,10 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 	return report
 }
 
-func (s phaseSupervisor) continueChild(ctx context.Context, report *resumeReport, child terminal, message string, verdictDone bool) {
-	address := child.Address
+func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeReport, sub terminal, message string, verdictDone bool) {
+	address := sub.Address
 	subject := "Sub-agent " + address
-	state := child.Labels[labelInterrupted]
+	state := sub.Labels[labelInterrupted]
 	if state == "" || state == "false" {
 		return
 	}
@@ -116,37 +116,37 @@ func (s phaseSupervisor) continueChild(ctx context.Context, report *resumeReport
 		return
 	case continuationPending:
 		report.fail(subject+": Continue message delivery is uncertain. Skipped the send", nil)
-		report.add(inspectChild(address, verdictDone))
+		report.add(inspectSubAgent(address, verdictDone))
 		return
 	case "true":
 		report.fail(subject+": Legacy interruption label leaves continue message delivery uncertain. Skipped the send", nil)
-		report.add(inspectChild(address, verdictDone))
+		report.add(inspectSubAgent(address, verdictDone))
 		return
 	case continuationReady:
 		if verdictDone {
 			report.fail(subject+": Recovery is pending in a completed phase. Skipped the send", nil)
-			report.add(inspectChild(address, verdictDone))
+			report.add(inspectSubAgent(address, verdictDone))
 			return
 		}
-		if child.Status.State == "working" {
+		if sub.Status.State == "working" {
 			report.fail(subject+": Herdr reports the sub-agent is working despite its interruption label. Skipped the send", nil)
-			report.add(inspectChild(address, verdictDone))
+			report.add(inspectSubAgent(address, verdictDone))
 			return
 		}
 	default:
 		report.fail(subject+": Interruption is uncertain. Skipped the send", nil)
-		report.add(inspectChild(address, verdictDone))
+		report.add(inspectSubAgent(address, verdictDone))
 		return
 	}
 
 	if err := label(ctx, continuationPending); err != nil {
 		report.fail(subject+": Send skipped. Could not record the pending attempt", err)
-		report.add("Check the interruption label with hc get " + address + " --json. If the label is resuming, restore it with " + markChildReady(address) + " before retrying --resume.")
+		report.add("Check the interruption label with hc get " + address + " --json. If the label is resuming, restore it with " + markSubAgentReady(address) + " before retrying --resume.")
 		return
 	}
 	if err := ctx.Err(); err != nil {
 		report.fail(subject+": Send skipped after cancellation", err)
-		report.add("Restore the interruption label with " + markChildReady(address) + " before retrying --resume.")
+		report.add("Restore the interruption label with " + markSubAgentReady(address) + " before retrying --resume.")
 		return
 	}
 	sendErr := s.hc.send(ctx, address, message)
@@ -178,24 +178,24 @@ func (s phaseSupervisor) continueChild(ctx context.Context, report *resumeReport
 		report.add("Check whether the sub-agent is still available with hc get " + address + " --json before retrying --resume.")
 	case sendUncertain:
 		report.fail(subject+": Continue message delivery is uncertain", sendErr)
-		report.add(inspectChild(address, verdictDone))
+		report.add(inspectSubAgent(address, verdictDone))
 		return
 	}
 	if err := label(record, continuationReady); err != nil {
 		report.fail(subject+": Could not restore the interruption label for retry", err)
-		report.add("If the sub-agent still needs a continue message, restore the label with " + markChildReady(address) + " before retrying --resume.")
+		report.add("If the sub-agent still needs a continue message, restore the label with " + markSubAgentReady(address) + " before retrying --resume.")
 	}
 }
 
-func inspectChild(address string, verdictDone bool) string {
+func inspectSubAgent(address string, verdictDone bool) string {
 	inspect := "Inspect the sub-agent with hc attach " + address + ". If it is already working or needs no continuation, clear the label with hc label " + address + " interrupted=."
 	if verdictDone {
 		return inspect + " If work still needs to continue, continue it in the terminal and clear the label once it is underway."
 	}
-	return inspect + " If you confirm it still needs a continue message, use " + markChildReady(address) + " and retry --resume."
+	return inspect + " If you confirm it still needs a continue message, use " + markSubAgentReady(address) + " and retry --resume."
 }
 
-func markChildReady(address string) string {
+func markSubAgentReady(address string) string {
 	return "hc label " + address + " interrupted=" + continuationReady
 }
 

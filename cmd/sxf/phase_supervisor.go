@@ -71,8 +71,7 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 		if ctx.Err() != nil {
 			stopSpinner()
 			s.output.say("%s", interruptNotice(p.Name))
-			leadOutcome, interruptErr := s.interruptAgents(context.WithoutCancel(ctx), address)
-			stopped := stoppedError(run, p.Name, address, leadOutcome, interruptErr)
+			stopped := stoppedError(run, p.Name, address, s.interruptAgents(context.WithoutCancel(ctx), address))
 			if _, incomplete := errors.AsType[*resumeReport](err); incomplete {
 				err = errors.Join(err, stopped)
 			} else {
@@ -254,7 +253,7 @@ func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal,
 	return latest, nil
 }
 
-func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) (string, error) {
+func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) error {
 	children, err := s.hc.children(ctx, address)
 	problems := []error{err}
 	var working []terminal
@@ -267,65 +266,40 @@ func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) (s
 	var group sync.WaitGroup
 	failures := make([]error, len(working))
 	for i, child := range working {
-		group.Go(func() { failures[i] = s.interruptChild(ctx, child) })
+		group.Go(func() { failures[i] = s.interruptSubAgent(ctx, child) })
 	}
 	group.Wait()
 	problems = append(problems, failures...)
-	leadOutcome, err := s.interruptLead(ctx, address)
-	return leadOutcome, errors.Join(append(problems, err)...)
+	_, err = s.hc.interrupt(ctx, address)
+	problems = append(problems, err)
+	if err := s.pause(ctx, 15*time.Second); err != nil {
+		return errors.Join(append(problems, err)...)
+	}
+	lead, err := s.hc.get(ctx, address)
+	problems = append(problems, err)
+	if err == nil && lead.Status.State == "working" {
+		_, err = s.hc.interrupt(ctx, address)
+		problems = append(problems, err)
+	}
+	return errors.Join(problems...)
 }
 
-func (s phaseSupervisor) interruptLead(ctx context.Context, address string) (string, error) {
-	outcome, err := s.hc.interrupt(ctx, address)
-	if outcome == "exited" {
-		return outcome, nil
-	}
-
-	subject := "lead agent " + address
-	inspect := "Inspect it in herdr before retrying --resume."
-	if pauseErr := s.pause(ctx, 15*time.Second); pauseErr != nil {
-		return "", fmt.Errorf("%s: could not finish checking the interruption: %w. %s", subject, errors.Join(err, pauseErr), inspect)
-	}
-	lead, checkErr := s.hc.get(ctx, address)
-	if checkErr != nil {
-		return "", fmt.Errorf("%s: could not check its state after interrupting: %w. %s", subject, errors.Join(err, checkErr), inspect)
-	}
-	if lead.State == "finished" {
-		return "exited", nil
-	}
-	if lead.Status.State == "working" {
-		outcome, err = s.hc.interrupt(ctx, address)
-	}
-
-	if err != nil {
-		return "", fmt.Errorf("%s: could not confirm interruption: %w. %s", subject, err, inspect)
-	}
-	switch outcome {
-	case "stopped", "exited":
-		return outcome, nil
-	case "still_working":
-		return outcome, fmt.Errorf("%s: herdr reports still_working after the interruption attempt. %s", subject, inspect)
-	default:
-		return outcome, fmt.Errorf("%s: herdr returned an unknown interruption outcome %q. %s", subject, outcome, inspect)
-	}
-}
-
-func (s phaseSupervisor) interruptChild(ctx context.Context, child terminal) error {
-	address := child.Address
-	pending := child.Labels[labelInterrupted] == continuationPending
+func (s phaseSupervisor) interruptSubAgent(ctx context.Context, sub terminal) error {
+	address := sub.Address
+	pending := sub.Labels[labelInterrupted] == continuationPending
 	if !pending {
 		labels := map[string]string{labelInterrupted: interruptionRequested}
 		if err := s.hc.label(ctx, address, labels); err != nil {
 			if err := s.hc.label(ctx, address, labels); err != nil {
 				guidance := "Inspect the sub-agent with hc attach " + address + ". If you stop it manually and confirm it needs a continue message, use " +
-					markChildReady(address) + " before retrying --resume."
+					markSubAgentReady(address) + " before retrying --resume."
 				return fmt.Errorf("sub-agent %s: skipped interruption because sxf could not record the attempt: %w\n%s", address, err, guidance)
 			}
 		}
 	}
 	outcome, err := s.hc.interrupt(ctx, address)
 	if err != nil {
-		return fmt.Errorf("sub-agent %s: could not confirm interruption: %w\n%s", address, err, inspectChild(address, false))
+		return fmt.Errorf("sub-agent %s: could not confirm interruption: %w\n%s", address, err, inspectSubAgent(address, false))
 	}
 	switch outcome {
 	case "exited":
@@ -333,12 +307,12 @@ func (s phaseSupervisor) interruptChild(ctx context.Context, child terminal) err
 	case "stopped":
 		if !pending {
 			if err := s.hc.label(ctx, address, map[string]string{labelInterrupted: continuationReady}); err != nil {
-				return fmt.Errorf("sub-agent %s: could not record the confirmed interruption: %w\n%s", address, err, inspectChild(address, false))
+				return fmt.Errorf("sub-agent %s: could not record the confirmed interruption: %w\n%s", address, err, inspectSubAgent(address, false))
 			}
 		}
 		return nil
 	default:
-		return fmt.Errorf("sub-agent %s: herdr did not confirm interruption (outcome %q)\n%s", address, outcome, inspectChild(address, false))
+		return fmt.Errorf("sub-agent %s: herdr did not confirm interruption (outcome %q)\n%s", address, outcome, inspectSubAgent(address, false))
 	}
 }
 
@@ -347,21 +321,12 @@ func interruptNotice(phase string) string {
 		"phase %[1]s: Press Ctrl-C again to stop sxf at once. Agents not yet interrupted then keep working and nothing watches them.", phase)
 }
 
-func stoppedError(run runInfo, phase, address, leadOutcome string, interruptErr error) error {
-	summary := fmt.Sprintf("run #%s: stopped in phase %s", run.Issue, phase)
-	lines := []string{summary + ". The agents are interrupted and stay open in herdr."}
+func stoppedError(run runInfo, phase, address string, interruptErr error) error {
+	lines := []string{fmt.Sprintf("run #%s: stopped in phase %s. The agents are interrupted and stay open in herdr.", run.Issue, phase)}
 	if interruptErr != nil {
-		lines = []string{summary + ", but interrupting the agents failed. Some may still be working.", interruptErr.Error()}
-	} else if leadOutcome == "exited" {
-		lines = []string{summary + "."}
+		lines = []string{fmt.Sprintf("run #%s: stopped in phase %s, but interrupting the agents failed. Some may still be working.", run.Issue, phase), interruptErr.Error()}
 	}
-	next := fmt.Sprintf("./sxf %s %s --resume", run.Kind, run.Issue)
-	if leadOutcome == "exited" {
-		lines = append(lines, "Lead agent "+address+" exited.", "Read the screen of the lead agent: hc read "+address,
-			"Start phase "+phase+" again with a fresh lead agent: "+next+" "+phase)
-	} else {
-		lines = append(lines, "Open the lead agent: hc attach "+address, "Continue the run: "+next)
-	}
+	lines = append(lines, "Open the lead agent: hc attach "+address, fmt.Sprintf("Continue the run: ./sxf %s %s --resume", run.Kind, run.Issue))
 	return errors.New(strings.Join(lines, "\n"))
 }
 
