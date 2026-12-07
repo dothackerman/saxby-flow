@@ -123,43 +123,6 @@ esac
 		})
 	}
 
-	for _, tc := range []struct {
-		args     []string
-		previous string
-		launches int
-		fail     string
-	}{
-		{[]string{"--resume", "review"}, "", 1, ""},
-		{[]string{"--resume", "missing"}, "", 0, "no phase"},
-		{[]string{"--resume"}, "", 0, "--resume <phase>"},
-		{[]string{"--resume"}, "implement", 1, ""},
-		{[]string{"--resume"}, "review", 0, ""},
-	} {
-		hc := newFakeHC(t)
-		next := "t1"
-		if tc.previous != "" {
-			hc.add(fakeTerm{
-				address: "t1", name: "run7-" + tc.previous, cwd: worktree, status: "done", createdMS: 1,
-				labels: map[string]string{"issue": "7", "lead": "true", "phase": tc.previous, "verdict": "done"},
-			})
-			next = "t2"
-		}
-		if tc.launches > 0 {
-			hc.expect(finishes(next))
-		}
-		err := runTicket(hc, tc.args...)
-		if tc.fail != "" {
-			if err == nil || !strings.Contains(err.Error(), tc.fail) {
-				t.Fatal(tc, err)
-			}
-		} else if err != nil {
-			t.Fatal(tc, err)
-		}
-		launches := leadLaunches(hc.calls())
-		if len(launches) != tc.launches || strings.Contains(strings.Join(launches, " "), "run7-implement") {
-			t.Fatalf("%v: %q", tc, launches)
-		}
-	}
 	t.Run("resume lead discovery", func(t *testing.T) {
 		run := runInfo{Issue: "7", Worktree: worktree}
 		t.Run("newest remaining lead", func(t *testing.T) {
@@ -215,6 +178,44 @@ esac
 			})
 		}
 	})
+
+	for _, tc := range []struct {
+		args     []string
+		previous string
+		launches int
+		fail     string
+	}{
+		{[]string{"--resume", "review"}, "", 1, ""},
+		{[]string{"--resume", "missing"}, "", 0, "no phase"},
+		{[]string{"--resume"}, "", 0, "--resume <phase>"},
+		{[]string{"--resume"}, "implement", 1, ""},
+		{[]string{"--resume"}, "review", 0, ""},
+	} {
+		hc := newFakeHC(t)
+		next := "t1"
+		if tc.previous != "" {
+			hc.add(fakeTerm{
+				address: "t1", name: "run7-" + tc.previous, cwd: worktree, status: "done", createdMS: 1,
+				labels: map[string]string{"issue": "7", "lead": "true", "phase": tc.previous, "verdict": "done"},
+			})
+			next = "t2"
+		}
+		if tc.launches > 0 {
+			hc.expect(finishes(next))
+		}
+		err := runTicket(hc, tc.args...)
+		if tc.fail != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.fail) {
+				t.Fatal(tc, err)
+			}
+		} else if err != nil {
+			t.Fatal(tc, err)
+		}
+		launches := leadLaunches(hc.calls())
+		if len(launches) != tc.launches || strings.Contains(strings.Join(launches, " "), "run7-implement") {
+			t.Fatalf("%v: %q", tc, launches)
+		}
+	}
 	put(t, worktree+"/uncommitted", "dirty", 0o644)
 	hc := newFakeHC(t)
 	hc.add(fakeTerm{address: "t1", cwd: worktree, status: "done", labels: map[string]string{"issue": "7", "lead": "true", "phase": "review", "verdict": "done"}})
