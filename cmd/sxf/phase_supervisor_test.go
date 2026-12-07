@@ -178,6 +178,49 @@ func TestInterruptAgents(t *testing.T) {
 	}
 }
 
+func TestResumePointSkipsLeadThatFinishedAfterListing(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		liveLeads []string
+		wantLead  string
+		wantError string
+	}{
+		{
+			name:      "newest remaining lead",
+			liveLeads: []string{"newer", "older"},
+			wantLead:  "newer",
+		},
+		{
+			name:      "no live leads remain",
+			wantError: "no live lead agent for this run. Start a fresh lead with --resume <phase>",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hc := newFakeHC(t)
+			run := runInfo{Issue: "42", Worktree: t.TempDir()}
+			hc.addReviewLead(run, "newest", 30)
+			for i, address := range tc.liveLeads {
+				hc.addReviewLead(run, address, 20-int64(i)*10)
+			}
+			hc.onCall(func(call string) {
+				if call == "hc get newest --json" {
+					hc.finish("newest")
+				}
+			})
+			_, address, err := hc.supervisor(discardOutput()).resumePoint(t.Context(), run, []phase{{Name: "review"}})
+			if tc.wantError != "" {
+				if err == nil || err.Error() != tc.wantError {
+					t.Errorf("resume error = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil || address != tc.wantLead {
+				t.Errorf("resume lead = %q, error = %v, want lead %q", address, err, tc.wantLead)
+			}
+		})
+	}
+}
+
 func TestResumePoint(t *testing.T) {
 	phases := []phase{{Name: "implement"}, {Name: "review"}}
 	run := func(worktree string) runInfo { return runInfo{Issue: "42", Worktree: worktree} }
