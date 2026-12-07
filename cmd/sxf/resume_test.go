@@ -146,34 +146,72 @@ func TestResumeOnlySendsAfterAConfirmedInterruption(t *testing.T) {
 	}
 }
 
-func TestStopStillInterruptsWhenRecordingTheAttemptFails(t *testing.T) {
-	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "lead", status: "working"})
-	hc.add(fakeTerm{address: "a", parent: "lead", status: "working"})
-	worktree := t.TempDir()
-	gitTest(t, worktree, "init")
-	run := runInfo{Kind: "ticket", Issue: "7", Worktree: worktree}
-	p := phase{Name: "review"}
-	supervisor := hc.supervisor(discardOutput())
-	hc.breaks("hc label a interrupted=interrupting", errors.New("could not write label"))
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	hc.onCall(func(call string) {
-		if call == "hc wait lead --timeout 120 --json" {
-			cancel()
-		}
-	})
-	err := supervisor.runPhase(ctx, run, p, "lead")
-	checkResumeReport(t, err, "sub-agent a: could not record the interruption attempt", "could not write label")
-	if !slices.Contains(hc.calls(), "hc interrupt a") {
-		t.Fatal("sxf skipped interrupting the working sub-agent")
-	}
+func TestStopRequiresAnInterruptionRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		persistent bool
+	}{
+		{name: "transient label error"},
+		{name: "persistent label error", persistent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hc := newFakeHC(t)
+			hc.add(fakeTerm{address: "lead", status: "working"})
+			hc.add(fakeTerm{address: "a", parent: "lead", status: "working"})
+			hc.add(fakeTerm{address: "b", parent: "lead", status: "working"})
+			worktree := t.TempDir()
+			gitTest(t, worktree, "init")
+			run := runInfo{Kind: "ticket", Issue: "7", Worktree: worktree}
+			p := phase{Name: "review"}
+			supervisor := hc.supervisor(discardOutput())
+			const marker = "hc label a interrupted=interrupting"
+			hc.breaks(marker, errors.New("could not write label"))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			markerWrites := 0
+			hc.onCall(func(call string) {
+				switch call {
+				case "hc wait lead --timeout 120 --json":
+					cancel()
+				case marker:
+					markerWrites++
+					if !tc.persistent {
+						hc.breaks(marker, nil)
+					}
+				case "hc interrupt a":
+					if got := hc.term("a").labels["interrupted"]; got != "interrupting" {
+						t.Errorf("interruption was sent with label %q, want interrupting", got)
+					}
+				}
+			})
+			err := supervisor.runPhase(ctx, run, p, "lead")
+			if markerWrites != 2 {
+				t.Errorf("interruption marker writes = %d, want 2", markerWrites)
+			}
+			if got := hc.term("b").labels["interrupted"]; got != "ready" {
+				t.Errorf("sub-agent b interruption label = %q, want ready", got)
+			}
+			aSends := 1
+			if tc.persistent {
+				checkResumeReport(t, err, "sub-agent a: skipped interruption", "could not write label", "hc attach a")
+				if a := hc.term("a"); a.status != "working" || a.labels["interrupted"] != "" {
+					t.Errorf("sub-agent a had status %q and labels %v", a.status, a.labels)
+				}
+				aSends = 0
+			} else {
+				checkResumeReport(t, err, "The agents are interrupted and stay open in herdr.")
+				if got := hc.term("a").labels["interrupted"]; got != "ready" {
+					t.Errorf("sub-agent a interruption label = %q, want ready", got)
+				}
+			}
 
-	hc.expect(turnEnds("lead", "done").label("verdict", "done"))
-	if err := supervisor.runPhase(t.Context(), run, p, "lead"); err != nil {
-		t.Fatal(err)
+			hc.expect(turnEnds("lead", "done").label("verdict", "done"))
+			if err := supervisor.runPhase(t.Context(), run, p, "lead"); err != nil {
+				t.Fatal(err)
+			}
+			checkResumeSends(t, hc, aSends, 1, 1)
+		})
 	}
-	checkResumeSends(t, hc, 1, 0, 1)
 }
 
 func TestResumeRepairsSubmittedChildAfterLabelFailure(t *testing.T) {
