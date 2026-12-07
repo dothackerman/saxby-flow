@@ -5,6 +5,7 @@ This skill is a copy of `tdd` from [mattpocock/skills](https://github.com/mattpo
 Changes made by saxby-flow:
 
 - The `name` in the header of `SKILL.md` is `sxf-tdd`.
+- Before writing a test during an unattended delivery run, the seam confirmation step accepts a recorded agreement from the ticket or spec, or a recorded decision delegated by the run.
 
 The original is licensed under the MIT License:
 

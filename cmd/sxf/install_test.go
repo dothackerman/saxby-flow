@@ -115,6 +115,35 @@ func TestInstallAndReinstall(t *testing.T) {
 	}
 }
 
+func TestInstalledTDDSeamInstructions(t *testing.T) {
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "download")
+	put(t, executable, "#!/bin/sh\n", 0o755)
+	if err := installFiles(dir, executable); err != nil {
+		t.Fatal(err)
+	}
+	for _, client := range []string{".agents", ".claude"} {
+		t.Run(client, func(t *testing.T) {
+			skill, err := os.ReadFile(filepath.Join(dir, client, "skills/sxf-tdd/SKILL.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, instruction := range []string{
+				"Before writing any test, write down the seams under test. Give each seam a one-line note on what it catches and what it misses.",
+				`- **Interactive use.** Ask the user, "What's the public interface, and which seams should we test?" Wait for the user to confirm the seams before writing any test.`,
+				"When the work calls for a test, check the ticket and, if a spec is provided, its Testing Decisions.",
+				"A recorded seam agreement counts as confirmation for the work it covers. Cite the source when writing down the seams.",
+				"If a required seam lacks a recorded agreement, follow the seam instructions in your run task.",
+				"A delegated seam decision counts as confirmation once you record its seam, coverage, and rationale.",
+			} {
+				if !strings.Contains(string(skill), instruction) {
+					t.Errorf("installed sxf-tdd lacks instruction %q", instruction)
+				}
+			}
+		})
+	}
+}
+
 func TestOriginURL(t *testing.T) {
 	bin := t.TempDir()
 	put(t, filepath.Join(bin, "ssh"), `#!/bin/sh

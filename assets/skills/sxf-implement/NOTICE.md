@@ -6,6 +6,7 @@ Changes made by saxby-flow:
 
 - The `name` in the header of `SKILL.md` is `sxf-implement`.
 - The `tdd` skill is called by its shipped name, `sxf-tdd`.
+- The instruction to use pre-agreed seams delegates confirmation to `sxf-tdd`, which also handles decisions made during unattended runs.
 - Removed the closing step that calls the `code-review` skill and commits its fixes. Review is its own phase of a run.
 
 The original is licensed under the MIT License:
