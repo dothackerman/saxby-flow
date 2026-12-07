@@ -73,23 +73,15 @@ func buildPrompt(p phase, run runInfo) (string, error) {
 		Phase, QuotedBranch string
 		Roles               []roleCommand
 	}{runInfo: run, Phase: p.Name, QuotedBranch: quoteArg(run.Branch)}
-	for _, r := range p.Roles {
-		data.Roles = append(data.Roles, roleCommand{r.Name, shellCommand(run.agentCommand(r.Model))})
-	}
-	seamAdvisor := p.Skill == "sxf-implement" || p.Skill == "sxf-implement-spec"
-	if seamAdvisor {
-		astra := model{"gpt-6.2-astra", "high"}
-		data.Roles = append(data.Roles, roleCommand{"Astra seam advisor", shellCommand(run.agentCommand(astra))})
-	}
 	names := []string{"every-lead.md"}
-	if len(data.Roles) > 0 {
+	if len(p.Roles) > 0 {
 		names = append(names, "roles.md")
+		for _, r := range p.Roles {
+			data.Roles = append(data.Roles, roleCommand{r.Name, shellCommand(run.agentCommand(r.Model))})
+		}
 	}
-	if name := p.Skill + ".md"; instructions.Lookup(name) != nil && name != "every-lead.md" && name != "roles.md" && name != "continue.md" && name != "tdd-seam.md" {
+	if name := p.Skill + ".md"; instructions.Lookup(name) != nil && name != "every-lead.md" && name != "roles.md" && name != "continue.md" {
 		names = append(names, name)
-	}
-	if seamAdvisor {
-		names = append(names, "tdd-seam.md")
 	}
 	parts := []string{call}
 	for _, name := range names {
