@@ -132,7 +132,7 @@ func TestInstalledTDDSeamInstructions(t *testing.T) {
 				"Before writing any test, write down the seams under test. Give each seam a one-line note on what it catches and what it misses.",
 				`- **Interactive use.** Ask the user, "What's the public interface, and which seams should we test?" Wait for the user to confirm the seams before writing any test.`,
 				"When the work calls for a test, check the ticket and, if a spec is provided, its Testing Decisions.",
-				"A recorded seam agreement counts as confirmation for the work it covers. Cite the source when writing down the seams.",
+				"A recorded seam agreement counts as confirmation for the work it covers.",
 				"If a required seam lacks a recorded agreement, follow the seam instructions in your run task.",
 				"A delegated seam decision counts as confirmation once you record its seam, coverage, and rationale.",
 			} {

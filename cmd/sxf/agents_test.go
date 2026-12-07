@@ -21,13 +21,17 @@ func TestDefaultPrompts(t *testing.T) {
 		"sxf-implement": {
 			"/sxf-implement #42",
 			rolesOpen + advisor + rolesEnd,
-			"Call `sxf-tdd` where test-first development is applicable to the ticket. Follow its unattended seam confirmation. If a required seam lacks a recorded agreement, follow the Astra seam advisor instructions below. Record the returned decision before writing the first test at that seam.",
+			"Call `sxf-tdd` where test-first development is applicable to the ticket. Follow its unattended seam confirmation. Cite the source of each recorded agreement when writing down the seams. If a required seam lacks a recorded agreement, follow the Astra seam advisor instructions below. Record the returned decision before writing the first test at that seam.",
 			"Open a draft PR marked as closing ticket #42. Leave the issue open. The PR closes it.",
 		},
 		"sxf-implement-spec": {
 			"/sxf-implement-spec #42",
 			rolesOpen + "- implementer: /repo/.sxf/bin/sxf agent-env -- claude --permission-mode auto --model claude-sonnet-5-5 --effort medium\n- merger: /repo/.sxf/bin/sxf agent-env -- claude --permission-mode auto --model claude-haiku-5-5 --effort high\n" + advisor + rolesEnd,
-			"Tell each fresh implementer in its task that it is in an unattended delivery run. Give it the spec and ticket references and your terminal ID. Tell it to follow the unattended seam confirmation in `sxf-tdd`. If a required seam lacks a recorded agreement, have the implementer run `hc send LEAD_ID` with the request as one text argument and your terminal ID in place of `LEAD_ID`. Have it include its terminal ID, the ticket, the required coverage, and its current commit, then wait for your reply before writing the test. Follow the Astra seam advisor instructions below as the lead. Use `hc send` to return the decision or blocker to that implementer. Tell it to record a returned decision before writing the first test at that seam.",
+			"Tell each fresh implementer in its task that it is in an unattended delivery run. Give it the spec and ticket references and your terminal ID. Tell it to follow the unattended seam confirmation in `sxf-tdd`. Have it cite the source of each recorded agreement when writing down the seams.",
+			"If a required seam lacks a recorded agreement, have the implementer run `hc send LEAD_ID` with the request as one text argument and your terminal ID in place of `LEAD_ID`. " +
+				"Have it include the ticket number, its terminal ID, the exact seam question, the required coverage, and its current commit. Tell it to wait for your reply before writing the test. " +
+				"Follow the Astra seam advisor instructions below. Use `hc send` to return the decision or blocker only to the requesting implementer. " +
+				"Include the ticket number, requester terminal ID, and seam question in your reply. Have the implementer match the reply to its request. Tell it to record a returned decision before writing the first test at that seam.",
 			"Create each ticket branch with `gh issue develop <ticket> --base feature`. Put each ticket worktree in /repo-worktrees/<ticket branch>/. During clean-up, delete each ticket branch locally and on GitHub. Leave the issues open. The PR closes them.",
 		},
 		"sxf-code-review": {"$sxf-code-review abc123", rolesOpen + "- reviewer: /repo/.sxf/bin/sxf agent-env -- codex --no-daemon --approve-for-me -m gpt-6.2-sol -c model_reasoning_effort=medium -c check_for_update_on_startup=false -c sandbox_workspace_write.network_access=true -c 'sandbox_workspace_write.writable_roots=[\"/repo/.git\"]'" + rolesEnd, review},
@@ -53,13 +57,17 @@ func TestDefaultPrompts(t *testing.T) {
 						t.Fatalf("missing conditional Astra seam advisor instructions in %q", got)
 					}
 					for _, instruction := range []string{
-						"create a separate detached worktree at the current implementation commit",
-						"Give the advisor a read-only decision task. Include the current commit, the ticket reference, the spec reference if there is one",
+						"For each uncovered decision, create a separate detached worktree. For a ticket run, use your current commit. For a spec run, use the commit reported by the requesting implementer.",
+						"Include the ticket number, the requester terminal ID, and the exact seam question",
+						"For a ticket run, use your own terminal ID as the requester. For a spec run, copy these details from the requesting implementer",
+						"Include the current implementation commit and the spec reference if there is one",
 						"Ask for a public seam, what it should catch and what it would miss, and why it fits the work",
 						"Run `printenv HC_TERMINAL_ID` in your own terminal",
 						"`hc send LEAD_ID`, then run `hc send LEAD_ID 'done'`",
 						"`hc send LEAD_ID 'blocked: <reason>'`",
-						"report the affected ticket and the specific unresolved decision or launch failure as the blocked phase verdict for the maintainer",
+						"include the ticket number, requester terminal ID, and seam question in every decision or blocker",
+						"Match the result to its request using the ticket number, requester terminal ID, and seam question",
+						"report the affected ticket number, requester terminal ID, seam question, and the specific unresolved decision or launch failure as the blocked phase verdict for the maintainer",
 					} {
 						if !strings.Contains(seam, instruction) {
 							t.Errorf("Astra seam advisor lacks instruction %q", instruction)
@@ -107,12 +115,8 @@ func TestAstraSeamAdvisorInCustomPhase(t *testing.T) {
 			if command == "" {
 				t.Fatalf("missing Astra seam advisor command in %q", prompt)
 			}
-			script := "set -- " + command + "; printf '%s\\0' \"$@\""
-			out, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
 			want := append([]string{run.Executable, "agent-env", "GOPRIVATE", "--"}, (model{"gpt-6.2-astra", "high"}).command(run.GitDir)...)
-			if err != nil || string(out) != strings.Join(want, "\x00")+"\x00" {
-				t.Fatalf("role command = %q, %v, want %q", out, err, want)
-			}
+			assertShellArgs(t, command, want)
 		})
 	}
 }
@@ -139,16 +143,24 @@ func TestMixedAgentRoleCommand(t *testing.T) {
 			if !ok {
 				continue
 			}
-			script := "set -- " + command + "; printf '%s\\0' \"$@\""
-			out, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
 			want := append([]string{run.Executable, "agent-env", "JAVA_HOME", "GOPRIVATE", "--"}, tc.sub.command(run.GitDir)...)
-			if err != nil || want[5] != tc.program || string(out) != strings.Join(want, "\x00")+"\x00" {
-				t.Fatalf("role command = %q, %v, want %q", out, err, want)
+			if want[5] != tc.program {
+				t.Fatalf("role program = %q, want %q", want[5], tc.program)
 			}
+			assertShellArgs(t, command, want)
 			break
 		}
 		if strings.Count(prompt, "\n"+prefix) != 1 {
 			t.Fatalf("expected one role command in %q", prompt)
 		}
+	}
+}
+
+func assertShellArgs(t *testing.T, command string, want []string) {
+	t.Helper()
+	script := "set -- " + command + "; printf '%s\\0' \"$@\""
+	out, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
+	if err != nil || string(out) != strings.Join(want, "\x00")+"\x00" {
+		t.Fatalf("role command = %q, %v, want %q", out, err, want)
 	}
 }
