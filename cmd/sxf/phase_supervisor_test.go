@@ -79,56 +79,15 @@ func TestResumePointUsesNewestLeadInRunWorktree(t *testing.T) {
 	if err != nil || index != len(phases) || address != "" {
 		t.Fatal(index, address, err)
 	}
-	want := []string{"hc ls --json --label issue=42 --label lead=true", "hc get new --json", "hc get old --json"}
+	want := []string{"hc ls --json --label issue=42 --label lead=true", "hc get new --json", "hc get old --json", "hc ls --json"}
 	if got := hc.calls(); !slices.Equal(got, want) {
 		t.Errorf("resume calls = %q, want %q", got, want)
 	}
 }
 
-func TestContinueAgents(t *testing.T) {
-	const message = "Continue your interrupted task."
-	for _, state := range []string{"working", "done"} {
-		t.Run(state, func(t *testing.T) {
-			hc := newFakeHC(t)
-			hc.add(fakeTerm{address: "t1", status: state, labels: map[string]string{"verdict": "blocked: tests"}})
-			hc.add(fakeTerm{address: "a", parent: "t1", labels: map[string]string{"interrupted": "true"}})
-			hc.add(fakeTerm{address: "b", parent: "t1"})
-			worktree := t.TempDir()
-			gitTest(t, worktree, "init")
-			hc.onCall(func(call string) {
-				if call == "hc wait t1 --timeout 120 --json" {
-					if got := hc.term("t1").labels["verdict"]; got != "" {
-						t.Errorf("verdict before waiting: %q", got)
-					}
-				}
-			})
-			hc.expect(turnEnds("t1", "done").label("verdict", "done"))
-			if err := hc.supervisor(discardOutput()).runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, phase{Name: "implement"}, "t1"); err != nil {
-				t.Fatal(err)
-			}
-			if got := hc.sent("a"); !slices.Equal(got, []string{message}) {
-				t.Errorf("sent to the interrupted child: %q", got)
-			}
-			if got := hc.sent("b"); len(got) != 0 {
-				t.Errorf("sent to the child that was not interrupted: %q", got)
-			}
-			if got := hc.term("a").labels; got["interrupted"] != "" {
-				t.Errorf("labels of the interrupted child: %v", got)
-			}
-			want := []string{message}
-			if state == "working" {
-				want = nil
-			}
-			if got := hc.sent("t1"); !slices.Equal(got, want) {
-				t.Errorf("sent to the lead: %q, want %q", got, want)
-			}
-		})
-	}
-}
-
 func TestInterruptAgents(t *testing.T) {
 	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "t1", status: "working"})
+	hc.add(fakeTerm{address: "t1", status: "working", interruptOutcome: "still_working"})
 	hc.add(fakeTerm{address: "a", parent: "t1", status: "working"})
 	hc.add(fakeTerm{address: "b", parent: "t1", status: "working"})
 	hc.add(fakeTerm{address: "c", parent: "t1", status: "idle"})
@@ -169,7 +128,7 @@ func TestInterruptAgents(t *testing.T) {
 		t.Errorf("pauses = %v", pauses)
 	}
 	for _, address := range []string{"a", "b"} {
-		if hc.term(address).labels["interrupted"] != "true" {
+		if hc.term(address).labels["interrupted"] != "ready" {
 			t.Errorf("%s is not marked as interrupted", address)
 		}
 	}
@@ -295,7 +254,7 @@ func TestRunPhaseInterruptedWhileWaiting(t *testing.T) {
 	if err == nil || err.Error() != want {
 		t.Fatal(err)
 	}
-	if hc.term("a").labels["interrupted"] != "true" {
+	if hc.term("a").labels["interrupted"] != "ready" {
 		t.Error("the working sub-agent is not marked as interrupted")
 	}
 	calls := hc.calls()

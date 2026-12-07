@@ -321,6 +321,11 @@ func TestRecordHC(t *testing.T) {
 	rc.do("interrupt", plain)
 	time.Sleep(time.Second)
 	rc.do("interrupt", plain)
+	for _, behaviour := range []string{"stops-on-interrupt", "ignores-interrupt"} {
+		target := rc.spawn(append([]string{"--parent", lead, "--cwd", rc.work}, programFor(behaviour)...)...)
+		rc.do("wait", target, "--timeout", "1", "--json")
+		rc.do("interrupt", "--timeout", "2", target)
+	}
 	rc.do("keep", plain, "--off")
 	rc.do("ls", "--json")
 	rc.do("ls", "--all", "--json")
@@ -554,6 +559,7 @@ func (b *builder) elements(key string) []map[string]any {
 
 type fakeTerm struct {
 	address, name, parent, cwd, state, status string
+	interruptOutcome                          string
 	labels                                    map[string]string
 	createdMS                                 int64
 }
@@ -725,6 +731,10 @@ func (f *fakeHC) breaks(call string, err error) {
 	f.broken[call] = err
 }
 
+func (f *fakeHC) cannotStartSend(call string, err error) {
+	f.breaks(call, fmt.Errorf("hc send: %w", &os.PathError{Op: "fork/exec", Path: "/bin/hc", Err: err}))
+}
+
 func (f *fakeHC) exitErr(code int) *exec.ExitError {
 	f.t.Helper()
 	exit, ok := f.exitErrors[code]
@@ -753,8 +763,11 @@ func (f *fakeHC) behave(address, behaviour string) {
 	switch behaviour {
 	case "reports":
 		e.status, e.turn = "done", 1
-	case "working", "brief", "cycles":
+	case "working", "brief", "cycles", "stops-on-interrupt":
 		e.status = "working"
+	case "ignores-interrupt":
+		e.status = "working"
+		e.interruptOutcome = "still_working"
 	case "blocked":
 		e.status = "blocked"
 	}
@@ -842,7 +855,7 @@ func (f *fakeHC) answer(args []string) (string, error) {
 		e.sent = append(e.sent, strings.Join(args[2:], " "))
 		return f.render(f.sendDocument(e))
 	case "interrupt":
-		return f.verbatim(command)
+		return f.interrupt(e)
 	case "wait":
 		return f.wait(args, e)
 	}
@@ -857,14 +870,17 @@ func (f *fakeHC) render(doc map[string]any, err error) (string, error) {
 	return string(out), err
 }
 
-func (f *fakeHC) verbatim(command string) (string, error) {
-	b := &builder{t: f.t, r: f.recordings[command]}
-	docs := b.documents()
-	if len(docs) == 0 {
-		b.fail("%s has no sample; record it", b.r.file)
-		return "", b.err
+func (f *fakeHC) interrupt(e *fakeEntry) (string, error) {
+	outcome := e.interruptOutcome
+	if outcome == "" {
+		outcome = "stopped"
 	}
-	return f.render(docs[0], nil)
+	b := &builder{t: f.t, r: f.recordings["interrupt"]}
+	doc := b.pick(b.documents(), outcome+" interrupt", func(c map[string]any) bool { return c["outcome"] == outcome })
+	if outcome == "stopped" && e.status == "working" {
+		e.status = "done"
+	}
+	return f.render(doc, b.err)
 }
 
 func (f *fakeHC) sendDocument(e *fakeEntry) (map[string]any, error) {

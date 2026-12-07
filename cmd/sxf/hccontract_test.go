@@ -29,8 +29,10 @@ type world struct {
 
 func programFor(behaviour string) []string {
 	switch behaviour {
-	case "working":
+	case "working", "ignores-interrupt":
 		return program(report("working"))
+	case "stops-on-interrupt":
+		return program("stty -icanon -echo min 1 time 0", report("working"), "dd bs=1 count=1 >/dev/null 2>&1", report("done"))
 	case "reports":
 		return program(report("working"), "sleep 1", report("done"))
 	case "cycles":
@@ -261,9 +263,20 @@ func contract(t *testing.T, w world) {
 		t.Errorf("children = %+v, %v", children, err)
 	}
 
-	for _, args := range [][]string{{"send", lead, "hello"}, {"keep", sub, "--off"}, {"interrupt", plain}} {
+	for _, args := range [][]string{{"send", lead, "hello"}, {"keep", sub, "--off"}} {
 		if _, err := h.call(ctx, args...); err != nil {
 			t.Errorf("hc %v: %v", args, err)
+		}
+	}
+	for _, tc := range []struct{ behaviour, outcome string }{
+		{"stops-on-interrupt", "stopped"},
+		{"ignores-interrupt", "still_working"},
+	} {
+		target := w.spawn(spec{name: tc.behaviour, parent: lead, behaviour: tc.behaviour})
+		wait(target, time.Second, false)
+		outcome, err := h.interrupt(ctx, target)
+		if err != nil || outcome != tc.outcome {
+			t.Errorf("hc interrupt (%s) = %q, %v. Want %q", tc.behaviour, outcome, err, tc.outcome)
 		}
 	}
 	for _, args := range [][]string{{"get", "t99", "--json"}, {"label", "t99", "a=b"}} {
