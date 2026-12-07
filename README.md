@@ -56,6 +56,22 @@ During a run, saxby-flow and its agents:
 
 Each phase names a skill and the models to use. Edit the two files to change models, or to add a phase of your own with a skill from your repo.
 
+### Codex Git approvals
+
+sxf starts Codex with `--approve-for-me` and adds the common Git directory as a writable root. In Codex CLI 0.174.0, the `workspace-write` sandbox still protects the linked worktree's `.git` pointer and the directory it points to. Git keeps the worktree's index in that directory, so staging can fail at `.git/worktrees/<name>/index.lock`. [Codex protected paths](https://learn.chatgpt.com/docs/agent-approvals-security#protected-paths-in-writable-roots)
+
+If a Git write fails on protected worktree metadata, the agent can request escalation for that command. The `--approve-for-me` preset selects `on-request` approvals and the Auto-review reviewer. Auto-review evaluates each eligible request. In two sxf 0.1.1 runs with Codex CLI 0.171.0 and 0.174.0, 30 of 32 Codex sessions hit a read-only Git metadata error. The reviewer allowed all 119 Git write requests from those runs. [Codex Auto-review](https://learn.chatgpt.com/docs/sandboxing/auto-review#how-auto-review-works) · [sxf run observations](https://github.com/dothackerman/saxby-flow/issues/32)
+
+A disposable linked worktree outside `/tmp` reproduced the staging failure on TUXEDO OS 24.04.5 LTS (Linux 7.0.0-114044-tuxedo, x86_64) with Codex CLI 0.174.0 and Git 2.43.0. The standalone Codex sandbox used the linked worktree as its workspace, the common Git directory as an added writable root, the default temporary-directory settings, and network access enabled.
+
+| Command inside the sandbox | Exit | Result |
+| --- | ---: | --- |
+| `true` | 0 | The sandbox started. |
+| `git add f.txt` | 128 | Git reported `Read-only file system` while creating `index.lock`. |
+| `git diff --cached --name-only -- f.txt` | 0 | No output. The file stayed unstaged. |
+
+The investigation found no documented staging procedure that preserves this sandbox protection and avoids escalation. Codex upstream owns any change to the protected Git directory behavior. [Investigation results](https://github.com/dothackerman/saxby-flow/issues/32#issuecomment-7482567858) · [Codex issue #14338](https://github.com/openai/codex/issues/14338)
+
 ## Environment variables
 
 Lead agents and sub-agents start with the same allow list. They receive the values herdr has for these names and prefixes.
