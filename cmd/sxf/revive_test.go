@@ -11,6 +11,7 @@ const (
 	leadTranscript = "claude:11111111-1111-4111-8111-111111111111"
 	subTranscript  = "claude:22222222-2222-4222-8222-222222222222"
 	idleTranscript = "claude:33333333-3333-4333-8333-333333333333"
+	oddTranscript  = "claude:44444444-4444-4444-8444-444444444444"
 )
 
 func claudeArgv(transcript string, prompt ...string) []string {
@@ -207,8 +208,8 @@ func TestResumeReportsAgentsItCannotRevive(t *testing.T) {
 		argv                    []string
 	}{
 		{"no transcript label", "", "it has no transcript label", claudeArgv(subTranscript)},
-		{"started without the launcher", subTranscript, "sxf cannot resume its recorded start command", []string{"claude"}},
-		{"unknown option", subTranscript, "sxf cannot resume its recorded start command", []string{"/repo/sxf", "agent-env", "--", "claude", "--add-dir", "/x"}},
+		{"started without the launcher", oddTranscript, "sxf cannot resume its recorded start command", []string{"claude"}},
+		{"unknown option", oddTranscript, "sxf cannot resume its recorded start command", []string{"/repo/sxf", "agent-env", "--", "claude", "--add-dir", "/x"}},
 		{"label of another harness", "codex:abc", "sxf cannot resume its recorded start command", claudeArgv(subTranscript)},
 	} {
 		t.Run("sub-agent "+tc.name, func(t *testing.T) {
@@ -408,5 +409,87 @@ func TestRevivalPreservesAChildsLifetime(t *testing.T) {
 	revival.parent = "t4"
 	if args := revival.args(); slices.Contains(args, "--outlive-parent") || !slices.Contains(args, "--parent") {
 		t.Fatalf("expected the revived child to end with its parent: %q", args)
+	}
+}
+
+func TestResumeRevivesOnceWhenAReplacementWasLostBeforeItWasReady(t *testing.T) {
+	l := newLostRun(t)
+	l.hc.stopHerdr("stopped_by_restart")
+	l.hc.expect(startsIdle("t4"), silent("t5"))
+	checkResumeReport(t, l.resume(t), "Sub-agent t5: Skipped the send")
+
+	l.hc.stopHerdr("stopped_by_restart")
+	l.hc.expect(startsIdle("t6"), startsIdle("t7"), turnEnds("t6", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.hc.runCommands(); len(got) != 4 {
+		t.Errorf("started %d terminals, want 4: %q", len(got), got)
+	}
+	want := []string{"Continue your interrupted task. Sub-agents moved to new terminals: t2 is now t7, t5 is now t7."}
+	if got := l.hc.sent("t6"); !slices.Equal(got, want) {
+		t.Errorf("messages to the revived lead = %q, want %q", got, want)
+	}
+	for _, old := range []string{"t2", "t5"} {
+		if got := l.hc.term(old).labels["interrupted"]; got != "" {
+			t.Errorf("interruption label of %s = %q", old, got)
+		}
+	}
+}
+
+func TestAgentsGroupsTerminalsByTranscript(t *testing.T) {
+	term := func(address, state, transcript, mark string, created int64) terminal {
+		reason := ""
+		if state == "finished" {
+			reason = "stopped_by_restart"
+		}
+		return terminal{
+			Address: address, State: state, Reason: reason, CreatedMS: created,
+			Labels: map[string]string{"transcript": transcript, "interrupted": mark},
+		}
+	}
+	got := agents([]terminal{
+		term("b", "finished", "x", "ready", 20),
+		term("a", "finished", "x", "ready", 10),
+		term("c", "finished", "x", "", 5),
+		term("old", "finished", "y", "ready", 30),
+		term("live", "live", "y", "", 1),
+		term("twin", "live", "y", "", 2),
+		term("bare1", "finished", "", "ready", 1),
+		term("bare2", "finished", "", "ready", 2),
+	})
+	var summary []string
+	for _, a := range got {
+		line := a.now.Address + " before"
+		for _, old := range a.before {
+			line += " " + old.Address
+		}
+		line += " unreleased " + strings.Join(a.unreleased(), " ") + " clash"
+		for _, other := range a.clash {
+			line += " " + other.Address
+		}
+		summary = append(summary, line)
+	}
+	want := []string{
+		"b before c a unreleased a clash",
+		"live before old unreleased old clash twin",
+		"bare1 before unreleased  clash",
+		"bare2 before unreleased  clash",
+	}
+	if !slices.Equal(summary, want) {
+		t.Errorf("agents:\n%s\nwant:\n%s", strings.Join(summary, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestResumeSendsNothingToTwoLiveTerminalsOfOneTranscript(t *testing.T) {
+	l := newLostRun(t)
+	l.hc.add(fakeTerm{
+		address: "twin", parent: "t1", cwd: l.run.Worktree, status: "idle",
+		labels: map[string]string{"interrupted": "ready", "transcript": subTranscript},
+	})
+	checkResumeReport(t, l.resume(t), "Sub-agent t2: Runs the same transcript as live terminal twin. Skipped the send",
+		"Lead agent t1: Continue message skipped")
+	if got := append(l.hc.sent("t2"), l.hc.sent("twin")...); len(got) != 0 {
+		t.Errorf("sent %q", got)
 	}
 }
