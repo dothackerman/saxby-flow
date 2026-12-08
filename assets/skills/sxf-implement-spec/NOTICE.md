@@ -6,7 +6,7 @@ Changes made by saxby-flow:
 
 - The `name` in the header of `SKILL.md` is `sxf-implement-spec`.
 - Replaced the sentence that points to `/setup-matt-pocock-skills` with the fact that issues are GitHub issues and work closes through pull requests.
-- The `tdd` skill is called by its shipped name, `sxf-tdd`.
+- Each implementer is told only to call the TDD skill by its shipped name, `sxf-tdd`.
 - Removed step 7, which called the `code-review` skill; review is its own phase of a run. The step that marked the pull request ready now leaves it as a draft; marking it ready belongs to the pull request phase. The last step is renumbered.
 
 The original is licensed under the MIT License:

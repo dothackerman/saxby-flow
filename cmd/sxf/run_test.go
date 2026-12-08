@@ -27,7 +27,7 @@ func leadLaunches(calls []string) []string {
 
 func TestRunThroughCLI(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "")
-	tmp := t.TempDir()
+	tmp := realTempDir(t)
 	root := filepath.Join(tmp, "repo")
 	gitTest(t, tmp, "init", "--bare", "-b", "main", "origin")
 	gitTest(t, tmp, "clone", "origin", "repo")
@@ -123,6 +123,62 @@ esac
 		})
 	}
 
+	t.Run("resume lead discovery", func(t *testing.T) {
+		run := runInfo{Issue: "7", Worktree: worktree}
+		t.Run("newest remaining lead", func(t *testing.T) {
+			hc := newFakeHC(t)
+			hc.addReviewLead(run, "older", 10)
+			hc.addReviewLead(run, "removed", 30)
+			hc.addReviewLead(run, "newer", 20)
+			hc.onCall(func(call string) {
+				if call == "hc get removed --json" {
+					hc.remove("removed")
+				}
+			})
+			hc.expect(finishes("newer"))
+			if err := runTicket(hc, "--resume"); err != nil {
+				t.Fatal(err)
+			}
+			if newer, older := hc.sent("newer"), hc.sent("older"); len(newer) != 1 || len(older) != 0 {
+				t.Errorf("messages to newer lead = %q, to older lead = %q", newer, older)
+			}
+		})
+		t.Run("all leads removed", func(t *testing.T) {
+			hc := newFakeHC(t)
+			hc.addReviewLead(run, "older", 10)
+			hc.addReviewLead(run, "newer", 20)
+			hc.onCall(func(call string) {
+				if call == "hc get older --json" {
+					hc.remove("older")
+				}
+				if call == "hc get newer --json" {
+					hc.remove("newer")
+				}
+			})
+			const want = "no live lead agent for this run. Start a fresh lead with --resume <phase>"
+			if err := runTicket(hc, "--resume"); err == nil || err.Error() != want {
+				t.Errorf("resume error = %v, want %q", err, want)
+			}
+		})
+		for _, tc := range []struct {
+			name, call string
+			exit       int
+		}{
+			{"listing failure", "hc ls --json --label issue=7 --label lead=true", 3},
+			{"read failure", "hc get lead --json", 11},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				hc := newFakeHC(t)
+				hc.addReviewLead(run, "lead", 10)
+				want := hc.exitErr(tc.exit)
+				hc.breaks(tc.call, want)
+				if err := runTicket(hc, "--resume"); !errors.Is(err, want) {
+					t.Errorf("resume error = %v, want %v", err, want)
+				}
+			})
+		}
+	})
+
 	for _, tc := range []struct {
 		args     []string
 		previous string
@@ -160,6 +216,48 @@ esac
 			t.Fatalf("%v: %q", tc, launches)
 		}
 	}
+	t.Run("resolve interrupted sub-agents before advancing a done phase", func(t *testing.T) {
+		hc := newFakeHC(t)
+		hc.add(fakeTerm{address: "t1", cwd: worktree, status: "done", labels: map[string]string{
+			"issue": "7", "lead": "true", "phase": "implement", "verdict": "done",
+		}})
+		hc.add(fakeTerm{address: "a", parent: "t1", labels: map[string]string{"interrupted": "resuming"}})
+		hc.add(fakeTerm{address: "b", parent: "t1", labels: map[string]string{"interrupted": "submitted"}})
+		hc.add(fakeTerm{address: "c", parent: "t1", labels: map[string]string{"interrupted": "ready"}})
+		err := runTicket(hc, "--resume")
+		checkResumeReport(t, err,
+			"Sub-agent a: Continue message delivery is uncertain",
+			"Sub-agent b: Herdr submitted the continue message earlier. Cleared the interruption label.",
+			"Sub-agent c: Recovery is pending in a completed phase. Skipped the send",
+			"Lead agent t1: Phase verdict is done. Skipped the continue message",
+		)
+		if launches := leadLaunches(hc.calls()); len(launches) != 0 {
+			t.Errorf("next phase started with unresolved sub-agent recovery: %q", launches)
+		}
+		if got := hc.term("b").labels["interrupted"]; got != "" {
+			t.Errorf("sub-agent b still has an interruption label %q", got)
+		}
+		for _, address := range []string{"a", "c"} {
+			if err := hc.client().label(t.Context(), address, map[string]string{"interrupted": ""}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hc.expect(finishes("t2"))
+		if err := runTicket(hc, "--resume"); err != nil {
+			t.Fatal(err)
+		}
+		if launches := leadLaunches(hc.calls()); len(launches) != 1 || !strings.Contains(launches[0], "run7-review") {
+			t.Errorf("expected to start only the review phase, got %q", launches)
+		}
+		if verdict := hc.term("t1").labels["verdict"]; verdict != "done" {
+			t.Errorf("completed lead's verdict = %q, want done", verdict)
+		}
+		for _, address := range []string{"t1", "a", "b", "c"} {
+			if got := hc.sent(address); len(got) != 0 {
+				t.Errorf("unexpected continue to %s: %q", address, got)
+			}
+		}
+	})
 	put(t, worktree+"/uncommitted", "dirty", 0o644)
 	hc := newFakeHC(t)
 	hc.add(fakeTerm{address: "t1", cwd: worktree, status: "done", labels: map[string]string{"issue": "7", "lead": "true", "phase": "review", "verdict": "done"}})
@@ -194,7 +292,7 @@ func checkEnvSummary(t *testing.T, output string, names []string) {
 }
 
 func TestRunPreparationProgress(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := realTempDir(t)
 	seed := filepath.Join(tmp, "seed")
 	gitTest(t, tmp, "init", "--bare", "-b", "trunk", "origin")
 	gitTest(t, tmp, "clone", "origin", "seed")
@@ -258,7 +356,7 @@ esac
 		{name: "env directory", kind: "ticket", wantErr: "env.md: is a directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := realTempDir(t)
 			root := filepath.Join(dir, "repo")
 			gitTest(t, dir, "clone", filepath.Join(tmp, "origin"), "repo")
 			worktree := root + "-worktrees/issue-7"

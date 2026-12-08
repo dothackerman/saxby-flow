@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,12 +104,16 @@ func (h hcClient) children(ctx context.Context, parent string) ([]terminal, erro
 		if t.State != "live" || t.Parent != parent {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			problems = append(problems, fmt.Errorf("sub-agent %s: interruption state check skipped: %w", t.Address, err))
+			continue
+		}
 		child, err := h.get(ctx, t.Address)
 		if exitCode(err, 3) || exitCode(err, 11) {
 			continue
 		}
 		if err != nil {
-			problems = append(problems, err)
+			problems = append(problems, fmt.Errorf("sub-agent %s: could not check interruption state: %w", t.Address, err))
 			continue
 		}
 		children = append(children, child)
@@ -158,9 +165,44 @@ func (h hcClient) send(ctx context.Context, address, message string) error {
 	return err
 }
 
-func (h hcClient) interrupt(ctx context.Context, address string) error {
-	_, err := h.call(ctx, "interrupt", address)
-	return err
+type sendOutcome int
+
+const (
+	sendSubmitted sendOutcome = iota
+	sendDidNotStart
+	sendBlocked
+	sendUnavailable
+	sendUncertain
+)
+
+func classifySend(err error) sendOutcome {
+	if err == nil {
+		return sendSubmitted
+	}
+	_, lookupFailed := errors.AsType[*exec.Error](err)
+	pathErr, pathFailed := errors.AsType[*os.PathError](err)
+	switch {
+	case lookupFailed, errors.Is(err, exec.ErrNotFound), errors.Is(err, exec.ErrDot), pathFailed && pathErr.Op == "fork/exec":
+		return sendDidNotStart
+	case exitCode(err, 9):
+		return sendBlocked
+	case exitCode(err, 3), exitCode(err, 11):
+		return sendUnavailable
+	default:
+		return sendUncertain
+	}
+}
+
+func (h hcClient) interrupt(ctx context.Context, address string) (string, error) {
+	out, err := h.call(ctx, "interrupt", address)
+	if err != nil {
+		return "", err
+	}
+	var result struct{ Outcome string }
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		return "", err
+	}
+	return result.Outcome, nil
 }
 
 func (h hcClient) releaseKeep(ctx context.Context, address string) error {

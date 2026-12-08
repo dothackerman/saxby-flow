@@ -71,6 +71,9 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if inv.Resume && inv.Phase == "" {
 		start, lead, err = supervisor.resumePoint(ctx, run, phases)
 		if err != nil {
+			if _, incomplete := errors.AsType[*resumeReport](err); incomplete {
+				return err
+			}
 			return stoppedBeforeAgents(ctx, inv.Issue, unnamedPhase(err, config))
 		}
 	}

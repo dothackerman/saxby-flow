@@ -29,7 +29,7 @@ Commit and push what it wrote. A run works on a fresh copy of the repo from GitH
 - Both Claude Code and Codex. Open the repo once in each before the first run, so the tool's "trust this folder" question is answered.
 - A repo on GitHub, with the work described in GitHub issues.
 
-Version 0.1.0 supports Linux on amd64.
+saxby-flow runs on Linux on amd64 and on macOS, on Apple silicon or Intel.
 
 ## First run
 
@@ -108,6 +108,16 @@ Use `--resume` to continue with a lead agent that is still open in herdr. Use `-
 ```
 
 The same resume options work with `./sxf spec`.
+
+On `--resume`, sxf tries each interrupted sub-agent it can safely continue. If any outcome needs recovery, sxf reports it by terminal address and pauses before sending the lead agent a continue message, supervising the phase, or advancing to the next phase. The lead agent still has to set a `done` phase verdict for the phase to finish.
+
+A successful `hc send` acknowledges the paste and submit operation. The submit key defaults to Enter. The recorded replies can show `started: false` or `started: null` on success. Terminal status and turn numbers describe the agent's activity and cannot identify what caused it. Herdr errors for a blocked, missing, or finished terminal reject the send. A command that cannot start also submits nothing. A lost response, cancellation during a send, or a process exit before sxf records the result can leave submission uncertain.
+
+Sxf records the interruption attempt before sending `hc interrupt` to a sub-agent. If both label writes fail, sxf skips the interrupt and reports the terminal address. After herdr observes the sub-agent stop, sxf marks it `interrupted=ready`. An exit leaves no live agent to continue. If the interruption reply is missing or herdr cannot confirm a stop, sxf asks you to inspect the terminal. The older `interrupted=true` label also requires inspection because it may remain after a previous send.
+
+Before sending, sxf marks the attempt `interrupted=resuming`. After herdr confirms submission, sxf records `interrupted=submitted` before clearing the label. If only the clear fails, the next `--resume` repairs the label without another send. If the send response or submission record is lost, inspect the terminal before retrying.
+
+Open the terminal with `hc attach <address>`. If the sub-agent is already working or needs no continuation, clear the label with `hc label <address> interrupted=`. If you confirm it still needs a continue message in an unfinished phase, set `hc label <address> interrupted=ready` and run `--resume` again. If the phase verdict is already `done`, continue any remaining work in the sub-agent terminal and clear the label once it is underway. Recovery depends on herdr retaining the labels and on one supervisor resuming the phase at a time.
 
 ## Credits
 

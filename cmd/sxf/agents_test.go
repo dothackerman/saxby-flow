@@ -12,7 +12,10 @@ import (
 func TestDefaultPrompts(t *testing.T) {
 	const common = "You are the lead agent of the '%s' phase of an unattended delivery run for issue #42. Nobody will answer questions.\nThe current branch 'feature' is the run branch, the integration branch for this work. The base ref is abc123.\nStart every sub-agent the skill calls for as a herdr terminal. Do not use the built-in sub-agent tool of Claude Code or Codex. The command `hc --skill` prints the manual.\nA sub-agent is finished when it reports done or goes idle. Never use `hc kill` and `hc rm` on an agent.\nCommit all your work. Your last command is `hc label \"$HC_TERMINAL_ID\" verdict=done` when the phase is complete, or `hc label \"$HC_TERMINAL_ID\" \"verdict=blocked: <reason>\"` if you cannot complete it. Then say the same in your final message."
 	const rolesOpen = "Start every sub-agent the skill calls for with exactly this command for its role:\n"
-	const rolesEnd = "\nStart each one without a task, wait until it is ready, then send it its task, so hc tracks the task."
+	const rolesEnd = "\nStart each one without a task, wait until it is ready, then send it its task, so hc tracks the task.\n" +
+		"Before sending a task, run `printenv HC_TERMINAL_ID` in your own terminal to get your terminal ID.\n" +
+		"Include both report commands below in every task, with your actual terminal ID in place of `LEAD_ID`.\n" +
+		"Tell the sub-agent to run `hc send LEAD_ID 'done'` when the task is complete or `hc send LEAD_ID 'blocked: <reason>'` when it is blocked. Ask it to replace `<reason>` with the reason it is blocked."
 	const review = "Fix what the review finds, run the tests, commit, and push. Post the judgement calls that you declined as one PR comment.\n\n" +
 		"Tell each reviewer to end its report, outside the word limit, with a list of every file changed since the base ref marked as reviewed or skipped with a reason; reviewed files may be grouped by folder, and each skipped file is named on its own. " +
 		"Compare each list with the files changed since the base ref, personally review on both axes any file a reviewer omits or skips for a reason other than being generated, vendored, binary, or a lock file, handle any findings as usual, and keep the lists to your final message."

@@ -47,7 +47,7 @@ func spinnerAllowed(stdoutIsTerminal bool, term string) bool {
 
 func isTerminal(f *os.File) bool {
 	var settings syscall.Termios
-	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&settings)))
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), readTermiosRequest, uintptr(unsafe.Pointer(&settings)))
 	return errno == 0
 }
 

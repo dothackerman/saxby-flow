@@ -74,8 +74,8 @@ func TestPhaseStopGuidance(t *testing.T) {
 				hc.breaks("hc label t1 verdict=", errors.New("label failed"))
 				return "t1"
 			},
-			messages: []string{"could not tell the agents to continue: label failed", "Sub-agents that sxf told to continue can be working again", "Answer in the lead agent"},
-			notice:   liveNotice, commands: []string{attach, resume},
+			messages: []string{"Sub-agent continuation skipped. Could not clear the lead agent's phase verdict: label failed", "Phase supervision paused. Agents can still be working."},
+			commands: []string{attach, resume},
 		},
 		{
 			name: "continue failed after lead exited",
@@ -84,7 +84,7 @@ func TestPhaseStopGuidance(t *testing.T) {
 				hc.breaks("hc label t1 verdict=", errors.New("label failed"))
 				return "t1"
 			},
-			messages: []string{"lead agent exited", "Start the phase again with a fresh lead agent"},
+			messages: []string{"The lead agent exited or is unavailable", "Start phase review again with a fresh lead agent"},
 			commands: []string{read, restart},
 		},
 		{
@@ -95,18 +95,17 @@ func TestPhaseStopGuidance(t *testing.T) {
 				hc.breaks("hc get t1 --json", errors.New("get failed"))
 				return "t1"
 			},
-			messages: []string{"cannot tell the state of the lead agent: label failed", "Look in herdr"},
-			notice:   unsureNotice, commands: []string{resume, restart},
+			messages: []string{"Could not clear the lead agent's phase verdict: label failed", "Could not check its state. Skipped the continue message: get failed", "Look in herdr"},
+			commands: []string{resume},
 		},
 		{
 			name: "continue failed while lead is waiting",
 			setup: func(_ *testing.T, hc *fakeHC, _ string) string {
 				hc.add(fakeTerm{address: "t1", status: "blocked"})
-				hc.breaks("hc send t1 Continue your interrupted task.", hc.exitErr(9))
 				return "t1"
 			},
-			messages: []string{"could not tell the agents to continue: exit status 9", "lead agent is waiting for an answer:\n  ", "\nAnswer in the lead agent"},
-			notice:   liveNotice, commands: []string{attach, resume},
+			messages: []string{"Lead agent t1: Waiting for a human", "Answer in the lead agent"},
+			commands: []string{attach, resume},
 		},
 		{
 			name: "lead exited", steps: []step{exits("t1")},

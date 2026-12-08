@@ -22,7 +22,7 @@ func gitTest(t *testing.T, dir string, args ...string) string {
 var ticket42 = invocation{Kind: "ticket", Issue: "42"}
 
 func TestPrepareRun(t *testing.T) {
-	temp := t.TempDir()
+	temp := realTempDir(t)
 	root := filepath.Join(temp, "repo")
 	gitTest(t, temp, "init", "--bare", "-b", "main", "remote")
 	gitTest(t, temp, "clone", "remote", "repo")
@@ -76,7 +76,7 @@ func TestPrepareRunSingleBranchClone(t *testing.T) {
 		{"other merge base", "other", "stack"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			temp := t.TempDir()
+			temp := realTempDir(t)
 			root := filepath.Join(temp, "repo")
 			gitTest(t, temp, "init", "--bare", "-b", "main", "remote")
 			gitTest(t, temp, "clone", "remote", "seed")
@@ -114,7 +114,7 @@ esac
 }
 
 func TestPrepareRunUsesOtherWorkOnlyWithAdopt(t *testing.T) {
-	temp := t.TempDir()
+	temp := realTempDir(t)
 	root := filepath.Join(temp, "repo")
 	commit := func(dir, message string) string {
 		t.Helper()
@@ -200,7 +200,7 @@ esac
 
 func TestPrepareRunWithoutDefaultBranch(t *testing.T) {
 	for _, reply := range []string{`{"defaultBranchRef":null,"url":"https://github.com/owner/repo"}`, `{"defaultBranchRef":{"name":""},"url":"https://github.com/owner/repo"}`} {
-		temp := t.TempDir()
+		temp := realTempDir(t)
 		root := filepath.Join(temp, "repo")
 		gitTest(t, temp, "init", "--bare", "-b", "main", "remote")
 		gitTest(t, temp, "clone", "-q", "remote", "repo")
@@ -240,4 +240,13 @@ esac
 			}
 		}
 	}
+}
+
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
