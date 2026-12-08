@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -130,7 +129,6 @@ func (s phaseSupervisor) reviveLead(ctx context.Context, run runInfo, p phase, a
 type agent struct {
 	now    terminal
 	before []terminal
-	clash  []terminal
 }
 
 func agents(terms []terminal) []agent {
@@ -149,7 +147,7 @@ func agents(terms []terminal) []agent {
 		a := &found[i]
 		switch {
 		case !t.lost() && !a.now.lost():
-			a.clash = append(a.clash, t)
+			found = append(found, agent{now: t})
 		case t.lost() && (!a.now.lost() || t.CreatedMS < a.now.CreatedMS):
 			a.before = append(a.before, t)
 		default:
@@ -216,7 +214,7 @@ func (s phaseSupervisor) subAgents(ctx context.Context, address string) (found [
 	}
 	for _, a := range found {
 		stale := a.unreleased()
-		if a.now.lost() || len(a.clash) > 0 || len(stale) == 0 {
+		if a.now.lost() || len(stale) == 0 {
 			continue
 		}
 		if state := a.now.Status.State; state != "idle" && state != "done" && state != "working" {
@@ -239,16 +237,6 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 	var moved []move
 	for _, sub := range s.reviveSubAgents(ctx, report, lead, subs, verdictDone) {
 		address := sub.now.Address
-		interrupted := func(t terminal) bool { return decideResume(t, verdictDone) != resumeNotInterrupted }
-		if len(sub.clash) > 0 && (interrupted(sub.now) || slices.ContainsFunc(sub.clash, interrupted)) {
-			others := make([]string, len(sub.clash))
-			for i, other := range sub.clash {
-				others[i] = other.Address
-			}
-			report.fail("Sub-agent "+address+": Runs the same transcript as live terminal "+strings.Join(others, ", ")+". Skipped the send", nil)
-			report.add("Close the terminals that must not continue. Then retry --resume.")
-			continue
-		}
 		for _, old := range sub.before {
 			moved = append(moved, move{old.Address, address})
 		}

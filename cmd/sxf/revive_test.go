@@ -464,32 +464,32 @@ func TestAgentsGroupsTerminalsByTranscript(t *testing.T) {
 		for _, old := range a.before {
 			line += " " + old.Address
 		}
-		line += " unreleased " + strings.Join(a.unreleased(), " ") + " clash"
-		for _, other := range a.clash {
-			line += " " + other.Address
-		}
+		line += " unreleased " + strings.Join(a.unreleased(), " ")
 		summary = append(summary, line)
 	}
 	want := []string{
-		"b before c a unreleased a clash",
-		"live before old unreleased old clash twin",
-		"bare1 before unreleased  clash",
-		"bare2 before unreleased  clash",
+		"b before c a unreleased a",
+		"live before old unreleased old",
+		"twin before unreleased ",
+		"bare1 before unreleased ",
+		"bare2 before unreleased ",
 	}
 	if !slices.Equal(summary, want) {
 		t.Errorf("agents:\n%s\nwant:\n%s", strings.Join(summary, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-func TestResumeSendsNothingToTwoLiveTerminalsOfOneTranscript(t *testing.T) {
+func TestResumeContinuesBothLiveTerminalsOfOneTranscript(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.add(fakeTerm{
 		address: "twin", parent: "t1", cwd: l.run.Worktree, status: "idle",
 		labels: map[string]string{"interrupted": "ready", "transcript": subTranscript},
 	})
-	checkResumeReport(t, l.resume(t), "Sub-agent t2: Runs the same transcript as live terminal twin. Skipped the send",
-		"Lead agent t1: Continue message skipped")
-	if got := append(l.hc.sent("t2"), l.hc.sent("twin")...); len(got) != 0 {
-		t.Errorf("sent %q", got)
+	l.hc.expect(turnEnds("t1", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	if len(l.hc.sent("t2")) != 1 || len(l.hc.sent("twin")) != 1 {
+		t.Errorf("sent %q to t2, %q to twin", l.hc.sent("t2"), l.hc.sent("twin"))
 	}
 }
