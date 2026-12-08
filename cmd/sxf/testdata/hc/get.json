@@ -29,7 +29,7 @@
         "name": "sh",
         "pid": 4242
       },
-      "identity": "ghostty",
+      "identity": "ghostty 1.3.2-dev",
       "keep": false,
       "labels": {
         "issue": "42",
@@ -87,7 +87,7 @@
         "name": "sh",
         "pid": 4242
       },
-      "identity": "ghostty",
+      "identity": "ghostty 1.3.2-dev",
       "keep": false,
       "labels": {},
       "name": "sxfprobe-sub",
@@ -139,7 +139,7 @@
         "name": "sleep",
         "pid": 4242
       },
-      "identity": "ghostty",
+      "identity": "ghostty 1.3.2-dev",
       "keep": false,
       "labels": {},
       "name": "sxfprobe-plain",
@@ -191,7 +191,7 @@
         "name": "sh",
         "pid": 4242
       },
-      "identity": "ghostty",
+      "identity": "ghostty 1.3.2-dev",
       "keep": false,
       "labels": {},
       "name": "sxfprobe-blocked",
@@ -243,7 +243,7 @@
         "name": "sleep",
         "pid": 4242
       },
-      "identity": "ghostty",
+      "identity": "ghostty 1.3.2-dev",
       "keep": false,
       "labels": {},
       "name": null,
@@ -295,7 +295,7 @@
         "name": "sh",
         "pid": 4242
       },
-      "identity": "ghostty",
+      "identity": "ghostty 1.3.2-dev",
       "keep": false,
       "labels": {
         "issue": "42",
@@ -344,7 +344,7 @@
       "die_with_parent": false,
       "exit_code": 7,
       "finished_ms": 1000,
-      "identity": "ghostty",
+      "identity": "ghostty 1.3.2-dev",
       "keep": false,
       "labels": {},
       "name": "sxfprobe-exit",
@@ -363,6 +363,184 @@
       "template": null,
       "title": "",
       "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "get",
+      "t1",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t1",
+      "argv": [
+        "sh",
+        "-c",
+        "printf '\\033]7501;state=working\\007'; sleep 1; printf '\\033]7501;state=done\\007'; sleep 120"
+      ],
+      "cols": 200,
+      "created_ms": 1000,
+      "cwd": "/work",
+      "die_with_parent": false,
+      "exit_code": null,
+      "finished_ms": 1000,
+      "identity": "ghostty 1.3.2-dev",
+      "keep": false,
+      "labels": {
+        "issue": "42",
+        "lead": "true",
+        "phase": "implement"
+      },
+      "name": "sxfprobe-lead",
+      "notify": true,
+      "parent": null,
+      "pid": 4242,
+      "reason": "server_stop",
+      "reported": true,
+      "rm": false,
+      "rows": 120,
+      "screen": "exact",
+      "signal": 1,
+      "state": "finished",
+      "status": null,
+      "status_ms": 1000,
+      "template": null,
+      "title": "",
+      "turn": 1
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "get",
+      "t2",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t2",
+      "argv": [
+        "sh",
+        "-c",
+        "printf '\\033]7501;state=working\\007'; sleep 120"
+      ],
+      "cols": 200,
+      "created_ms": 1000,
+      "cwd": "/work",
+      "die_with_parent": false,
+      "exit_code": null,
+      "finished_ms": 1000,
+      "identity": "ghostty 1.3.2-dev",
+      "keep": false,
+      "labels": {},
+      "name": "sxfprobe-sub",
+      "notify": true,
+      "parent": "t1",
+      "pid": 4242,
+      "reason": "server_stop",
+      "reported": true,
+      "rm": false,
+      "rows": 120,
+      "screen": "exact",
+      "signal": 1,
+      "state": "finished",
+      "status": null,
+      "status_ms": 1000,
+      "template": null,
+      "title": "",
+      "turn": 1
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "get",
+      "t11",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t11",
+      "argv": [
+        "sh",
+        "-c",
+        "printf '\\033]7501;state=working\\007'; printf '\\033]7501;state=done\\007'; sleep 120"
+      ],
+      "cols": 200,
+      "created_ms": 1000,
+      "cwd": "/work",
+      "die_with_parent": false,
+      "exit_code": null,
+      "finished_ms": 1000,
+      "identity": "ghostty 1.3.2-dev",
+      "keep": false,
+      "labels": {
+        "issue": "42",
+        "lead": "true",
+        "transcript": "claude:11111111-1111-4111-8111-111111111111"
+      },
+      "name": "sxfprobe-lead",
+      "notify": true,
+      "parent": null,
+      "pid": 4242,
+      "reason": "stopped_by_restart",
+      "reported": true,
+      "rm": false,
+      "rows": 120,
+      "screen": "exact",
+      "signal": null,
+      "state": "finished",
+      "status": null,
+      "status_ms": 1000,
+      "template": null,
+      "title": "",
+      "turn": 1
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "get",
+      "t12",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t12",
+      "argv": [
+        "sh",
+        "-c",
+        "printf '\\033]7501;state=working\\007'; sleep 120"
+      ],
+      "cols": 200,
+      "created_ms": 1000,
+      "cwd": "/work",
+      "die_with_parent": false,
+      "exit_code": null,
+      "finished_ms": 1000,
+      "identity": "ghostty 1.3.2-dev",
+      "keep": false,
+      "labels": {
+        "interrupted": "ready"
+      },
+      "name": "sxfprobe-sub",
+      "notify": true,
+      "parent": "t11",
+      "pid": 4242,
+      "reason": "stopped_by_restart",
+      "reported": true,
+      "rm": false,
+      "rows": 120,
+      "screen": "exact",
+      "signal": null,
+      "state": "finished",
+      "status": null,
+      "status_ms": 1000,
+      "template": null,
+      "title": "",
+      "turn": 1
     },
     "stderr": ""
   }

@@ -56,7 +56,7 @@ func TestHCLaunchArguments(t *testing.T) {
 	hc := newFakeHC(t)
 	labels := map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelWhere: "#7 review"}
 	command := []string{"/path with spaces/sxf", "agent-env", "--", "claude", "review this"}
-	address, err := hc.client().run(t.Context(), "run7-review", "/run worktree", labels, command)
+	address, err := hc.client().run(t.Context(), launch{name: "run7-review", cwd: "/run worktree", labels: labels, command: command})
 	if err != nil || address != "t1" {
 		t.Fatal(address, err)
 	}

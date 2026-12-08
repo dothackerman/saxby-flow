@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -55,6 +56,46 @@ func hasOption(command []string, options ...string) bool {
 		}
 	}
 	return false
+}
+
+func resumeCommand(recorded []string, transcript string) ([]string, error) {
+	if transcript == "" {
+		return nil, errors.New("it has no transcript label")
+	}
+	unknown := errors.New("sxf cannot resume its recorded start command")
+	id, claude := strings.CutPrefix(transcript, claudeTranscriptPrefix)
+	separator := slices.Index(recorded, "--")
+	if !claude || separator < 2 || recorded[1] != "agent-env" || separator == len(recorded)-1 || !isClaude(recorded[separator+1:]) {
+		return nil, unknown
+	}
+	command := recorded[separator+1:]
+	resumed := append(slices.Clone(recorded[:separator+1]), command[0], "--resume", id)
+	for i := 1; i < len(command); i++ {
+		option, _, joined := strings.Cut(command[i], "=")
+		var keep bool
+		switch option {
+		case "--permission-mode", "--model", "--effort":
+			keep = true
+		case "--session-id", "--name", "-n", "--resume", "-r":
+		default:
+			if strings.HasPrefix(command[i], "-") || i != len(command)-1 {
+				return nil, unknown
+			}
+			continue
+		}
+		words := 1
+		if !joined {
+			words = 2
+		}
+		if i+words > len(command) {
+			return nil, unknown
+		}
+		if keep {
+			resumed = append(resumed, command[i:i+words]...)
+		}
+		i += words - 1
+	}
+	return resumed, nil
 }
 
 func claudeCommand(command []string, transcriptID, name string) []string {
