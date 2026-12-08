@@ -48,6 +48,32 @@ _Avoid_: Worker, helper agent, child agent
 A lead agent's statement of how its phase ended: done, or blocked with a reason. A phase with no phase verdict is not done.
 _Avoid_: Closing message, status, sentinel
 
+**Harness**:
+The coding agent program an **Agent** runs in, such as Claude Code or Codex.
+_Avoid_: CLI, provider, agent program
+
+**Transcript**:
+The record a **Harness** keeps of one **Agent**, from which the harness can bring that agent back.
+_Avoid_: Session, conversation, rollout, history
+
+### Stopping and coming back
+
+**Resume**:
+Taking up a stopped **Run** where it stopped, whether or not the machine restarted in between.
+_Avoid_: Restart, retry, recover
+
+**Continue message**:
+The message that tells an interrupted **Agent** to take up its work again.
+_Avoid_: Resume message, nudge
+
+**Lost**:
+An **Agent** whose terminal ended because herdr or the machine stopped, not because the agent exited.
+_Avoid_: Dead, crashed, gone
+
+**Revive**:
+To start a **Lost** **Agent** again from its **Transcript**, so that it can get its **Continue message**.
+_Avoid_: Respawn, restore, resume (for one agent)
+
 ### Where it happens
 
 **Run branch**:
