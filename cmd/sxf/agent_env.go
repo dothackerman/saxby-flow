@@ -133,7 +133,13 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
-	command = launchCommand(ctx, hc, out, os.Getenv("HC_TERMINAL_ID"), command)
+	address := os.Getenv("HC_TERMINAL_ID")
+	command = launchCommand(ctx, hc, out, address, command)
+	if address != "" && codexChoosesTranscript(command) {
+		if err := startCodexWatcher(out, address); err != nil {
+			out.plainError(fmt.Errorf("warning: this terminal gets no transcript label: %w", err))
+		}
+	}
 	if err := syscall.Exec(path, command, agentEnvironment(os.Environ(), names)); err != nil {
 		return fmt.Errorf("exec %s: %w", path, err)
 	}
