@@ -13,8 +13,9 @@ var version = "dev"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "agent-env" {
-		if err := execAgent(os.Args[2:]); err != nil {
-			newTerminalOutput(time.Now).plainError(err)
+		out := newTerminalOutput(time.Now)
+		if err := execAgent(os.Args[2:], newHCClient(), out); err != nil {
+			out.plainError(err)
 			os.Exit(1)
 		}
 		return

@@ -22,6 +22,7 @@ const (
 	labelLead        = "lead"
 	labelVerdict     = "verdict"
 	labelInterrupted = "interrupted"
+	labelTranscript  = "transcript"
 )
 
 type hcClient struct {
@@ -33,7 +34,7 @@ func newHCClient() hcClient {
 }
 
 func labelArgs(flag string, labels map[string]string) []string {
-	order := []string{labelIssue, labelPhase, labelWhere, labelLead, labelVerdict, labelInterrupted}
+	order := []string{labelIssue, labelPhase, labelWhere, labelLead, labelVerdict, labelInterrupted, labelTranscript}
 	keys := slices.Sorted(maps.Keys(labels))
 	slices.SortStableFunc(keys, func(a, b string) int {
 		return cmp.Compare(slices.Index(order, a), slices.Index(order, b))
@@ -54,6 +55,7 @@ type listing struct {
 
 type terminal struct {
 	Address   string
+	Name      string
 	State     string
 	Status    struct{ State, Msg, Kind string }
 	Labels    map[string]string

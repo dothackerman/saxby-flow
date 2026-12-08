@@ -111,6 +111,9 @@ func (s phaseSupervisor) start(ctx context.Context, p phase, run runInfo) (strin
 	name := nextName("run"+run.Issue+"-"+p.Name, terms)
 	labels := phaseLabels(run, p)
 	labels[labelLead] = "true"
+	if transcript := p.Lead.newTranscript(); transcript != "" {
+		labels[labelTranscript] = transcript
+	}
 	command := append(run.agentCommand(p.Lead), prompt)
 	if err := ctx.Err(); err != nil {
 		return "", &phaseStop{reason: leadPreparationFailed, cause: err}

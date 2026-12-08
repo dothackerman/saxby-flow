@@ -7,6 +7,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 ### Added
 
 - macOS support on Apple silicon and Intel. The installer picks the binary for the system and checks it with `shasum` when `sha256sum` is missing.
+- Each Claude Code agent carries a `transcript=claude:<id>` label on its herdr terminal and the terminal's name in `claude --resume`.
 
 ## [0.1.1] - 2026-12-06
 
