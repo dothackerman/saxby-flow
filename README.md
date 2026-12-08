@@ -98,6 +98,10 @@ Press Ctrl-C to stop a run. The agents stop working but stay open in herdr, so y
 
 The stop takes a moment while sxf interrupts the agents. Press Ctrl-C a second time to stop sxf at once; agents that were not yet interrupted keep working, with no sxf watching them.
 
+SIGTERM, and SIGHUP from a closed terminal, stop a run the same way. Repeating either one does not cut the stop short. A run started with `nohup` keeps ignoring SIGHUP.
+
+While herdr keeps running, these signals leave the same interruption marks as Ctrl-C. A reboot stops herdr too, so do not count on the marks: press Ctrl-C and let sxf finish before you restart. In a test with `hc server stop`, marks were missing or left as `interrupted=interrupting` when herdr stopped as the signal arrived. sxf wrote none when herdr stopped first, or when sxf itself ran in a herdr terminal.
+
 A phase can also stop by itself. sxf reports what it saw, whether the agents may still be running, and what to do next.
 
 Use `--resume` to continue with a lead agent that is still open in herdr, or that herdr lost in a restart. Use `--resume <phase>` to restart the phase with a fresh lead agent if its lead exited or never started. If sxf cannot tell, check herdr before choosing a command.

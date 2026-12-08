@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/signal"
 	"strconv"
 	"time"
 )
@@ -21,8 +20,7 @@ func main() {
 		return
 	}
 	out := newTerminalOutput(time.Now)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	context.AfterFunc(ctx, stop)
+	ctx, stop := untilStopped(context.Background())
 	err := dispatch(ctx, os.Args[1:], out)
 	stop()
 	if err != nil {

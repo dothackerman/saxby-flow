@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -40,7 +42,7 @@ func output(ctx context.Context, cmd *exec.Cmd) (string, error) {
 		return strings.TrimSpace(string(out)), nil
 	}
 	exit, failed := errors.AsType[*exec.ExitError](err)
-	if failed && killedByInterrupt(exit) {
+	if failed && killedByStopSignal(exit) {
 		select {
 		case <-ctx.Done():
 		case <-time.After(interruptGrace):
@@ -55,7 +57,7 @@ func output(ctx context.Context, cmd *exec.Cmd) (string, error) {
 	return strings.TrimSpace(string(out)), fmt.Errorf("%s %s: %w", cmd.Args[0], cmd.Args[1], err)
 }
 
-func killedByInterrupt(exit *exec.ExitError) bool {
+func killedByStopSignal(exit *exec.ExitError) bool {
 	status, ok := exit.Sys().(syscall.WaitStatus)
-	return ok && status.Signaled() && status.Signal() == syscall.SIGINT
+	return ok && status.Signaled() && slices.Contains(stopSignals(), os.Signal(status.Signal()))
 }
