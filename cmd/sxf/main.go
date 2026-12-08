@@ -20,6 +20,13 @@ func main() {
 		return
 	}
 	out := newTerminalOutput(time.Now)
+	if len(os.Args) > 1 && os.Args[1] == codexWatcherCommand {
+		if err := watchCodex(context.Background(), os.Args[2:], newHCClient(), out); err != nil {
+			out.plainError(err)
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, stop := untilStopped(context.Background())
 	err := dispatch(ctx, os.Args[1:], out)
 	stop()

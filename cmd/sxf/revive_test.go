@@ -208,7 +208,7 @@ func TestResumeReportsAgentsItCannotRevive(t *testing.T) {
 		{"no transcript label", "", "it has no transcript label", claudeArgv(subTranscript)},
 		{"started without the launcher", subTranscript, "sxf cannot resume its recorded start command", []string{"claude"}},
 		{"unknown option", subTranscript, "sxf cannot resume its recorded start command", []string{"/repo/sxf", "agent-env", "--", "claude", "--add-dir", "/x"}},
-		{"codex", "codex:abc", "sxf cannot resume its recorded start command", []string{"/repo/sxf", "agent-env", "--", "codex"}},
+		{"label of another harness", "codex:abc", "sxf cannot resume its recorded start command", claudeArgv(subTranscript)},
 	} {
 		t.Run("sub-agent "+tc.name, func(t *testing.T) {
 			l := newLostRun(t)

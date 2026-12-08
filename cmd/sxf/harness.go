@@ -13,7 +13,10 @@ import (
 
 var codexModel = regexp.MustCompile(`^(gpt-|o[0-9])`)
 
-const claudeTranscriptPrefix = "claude:"
+const (
+	claudeTranscriptPrefix = "claude:"
+	codexTranscriptPrefix  = "codex:"
+)
 
 func (m model) command(gitDir string) []string {
 	if codexModel.MatchString(m.Name) {
@@ -58,44 +61,119 @@ func hasOption(command []string, options ...string) bool {
 	return false
 }
 
+type option struct {
+	words int
+	keep  bool
+}
+
+type harness struct {
+	program, transcriptPrefix string
+	options                   map[string]option
+	resume                    func(command []string, id string) (head, rest []string, ok bool)
+}
+
+var harnesses = []harness{
+	{
+		program:          "claude",
+		transcriptPrefix: claudeTranscriptPrefix,
+		options: map[string]option{
+			"--permission-mode": {words: 2, keep: true},
+			"--model":           {words: 2, keep: true},
+			"--effort":          {words: 2, keep: true},
+			"--session-id":      {words: 2},
+			"--name":            {words: 2},
+			"-n":                {words: 2},
+			"--resume":          {words: 2},
+			"-r":                {words: 2},
+		},
+		resume: func(command []string, id string) ([]string, []string, bool) {
+			return []string{command[0], "--resume", id}, command[1:], true
+		},
+	},
+	{
+		program:          "codex",
+		transcriptPrefix: codexTranscriptPrefix,
+		options: map[string]option{
+			"--no-daemon":      {words: 1, keep: true},
+			"--approve-for-me": {words: 1, keep: true},
+			"-m":               {words: 2, keep: true},
+			"--model":          {words: 2, keep: true},
+			"-c":               {words: 2, keep: true},
+			"--config":         {words: 2, keep: true},
+		},
+		resume: func(command []string, id string) ([]string, []string, bool) {
+			rest := command[1:]
+			if isResumedCodex(command) {
+				if len(command) < 3 {
+					return nil, nil, false
+				}
+				rest = command[3:]
+			}
+			return []string{command[0], "resume", id}, rest, true
+		},
+	},
+}
+
+func codexChoosesTranscript(command []string) bool {
+	return filepath.Base(command[0]) == "codex" && !isResumedCodex(command)
+}
+
+func isResumedCodex(command []string) bool {
+	return len(command) > 1 && command[1] == "resume"
+}
+
 func resumeCommand(recorded []string, transcript string) ([]string, error) {
 	if transcript == "" {
 		return nil, errors.New("it has no transcript label")
 	}
 	unknown := errors.New("sxf cannot resume its recorded start command")
-	id, claude := strings.CutPrefix(transcript, claudeTranscriptPrefix)
 	separator := slices.Index(recorded, "--")
-	if !claude || separator < 2 || recorded[1] != "agent-env" || separator == len(recorded)-1 || !isClaude(recorded[separator+1:]) {
+	if separator < 2 || recorded[1] != "agent-env" || separator == len(recorded)-1 {
 		return nil, unknown
 	}
 	command := recorded[separator+1:]
-	resumed := append(slices.Clone(recorded[:separator+1]), command[0], "--resume", id)
-	for i := 1; i < len(command); i++ {
-		option, _, joined := strings.Cut(command[i], "=")
-		var keep bool
-		switch option {
-		case "--permission-mode", "--model", "--effort":
-			keep = true
-		case "--session-id", "--name", "-n", "--resume", "-r":
-		default:
-			if strings.HasPrefix(command[i], "-") || i != len(command)-1 {
-				return nil, unknown
+	for _, h := range harnesses {
+		id, ours := strings.CutPrefix(transcript, h.transcriptPrefix)
+		if !ours || filepath.Base(command[0]) != h.program {
+			continue
+		}
+		head, rest, ok := h.resume(command, id)
+		if !ok {
+			return nil, unknown
+		}
+		kept, ok := keptOptions(rest, h.options)
+		if !ok {
+			return nil, unknown
+		}
+		return slices.Concat(recorded[:separator+1], head, kept), nil
+	}
+	return nil, unknown
+}
+
+func keptOptions(args []string, options map[string]option) ([]string, bool) {
+	var kept []string
+	for i := 0; i < len(args); i++ {
+		name, _, joined := strings.Cut(args[i], "=")
+		o, known := options[name]
+		if !known {
+			if strings.HasPrefix(args[i], "-") || i != len(args)-1 {
+				return nil, false
 			}
 			continue
 		}
-		words := 1
-		if !joined {
-			words = 2
+		words := o.words
+		if joined {
+			words = 1
 		}
-		if i+words > len(command) {
-			return nil, unknown
+		if i+words > len(args) {
+			return nil, false
 		}
-		if keep {
-			resumed = append(resumed, command[i:i+words]...)
+		if o.keep {
+			kept = append(kept, args[i:i+words]...)
 		}
 		i += words - 1
 	}
-	return resumed, nil
+	return kept, true
 }
 
 func claudeCommand(command []string, transcriptID, name string) []string {
