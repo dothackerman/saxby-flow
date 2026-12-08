@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -131,6 +132,38 @@ func (r *realHC) call(ctx context.Context, args ...string) (stdout, stderr strin
 		code, err = exit.ExitCode(), nil
 	}
 	return strings.TrimSpace(out.String()), strings.TrimSpace(errs.String()), code, err
+}
+
+func (r *realHC) stopServer() {
+	r.t.Helper()
+	if _, stderr, code, err := r.call(r.t.Context(), "server", "stop"); err != nil || code != 0 {
+		r.t.Fatalf("hc server stop: exit %d, %v: %s", code, err, stderr)
+	}
+}
+
+func (r *realHC) killCore() {
+	r.t.Helper()
+	status, _, code, err := r.call(r.t.Context(), "server", "status")
+	var core struct {
+		PID     int
+		Holders []struct{ PID int }
+	}
+	if err != nil || code != 0 || json.Unmarshal([]byte(status), &core) != nil || core.PID <= 1 || len(core.Holders) == 0 {
+		r.t.Fatalf("hc server status: exit %d, %v: %s", code, err, status)
+	}
+	pids := []int{core.PID}
+	for _, holder := range core.Holders {
+		pids = append(pids, holder.PID)
+	}
+	for _, pid := range pids {
+		if pid <= 1 {
+			r.t.Fatalf("hc server status names process %d: %s", pid, status)
+		}
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+			r.t.Fatalf("kill %d: %v", pid, err)
+		}
+	}
+	time.Sleep(2 * time.Second)
 }
 
 func (r *realHC) client() hcClient {
@@ -332,7 +365,29 @@ func TestRecordHC(t *testing.T) {
 	for _, c := range [][]string{{"get", "t99", "--json"}, {"label", "t99", "a=b"}, {"send", "t99", "hi"}, {"interrupt", "t99"}, {"keep", "t99", "--off"}, {"wait", "t99", "--timeout", "1", "--json"}} {
 		rc.do(c...)
 	}
+	recordLostTerminals(rc, lead, sub)
 	rc.write()
+}
+
+func recordLostTerminals(rc *recorder, lead, sub string) {
+	rc.t.Helper()
+	rc.hc.stopServer()
+	rc.do("ls", "--all", "--json")
+	rc.do("ls", "--all", "--json", "--label", "issue=42", "--label", "lead=true")
+	rc.do("get", lead, "--json")
+	rc.do("get", sub, "--json")
+	rc.do("label", sub, "interrupted=ready")
+	rc.do("label", sub, "interrupted=")
+
+	parent := rc.spawn(append([]string{"--no-parent", "--name", "sxfprobe-lead", "--cwd", rc.work, "--label", "issue=42", "--label", "lead=true", "--label", "transcript=claude:11111111-1111-4111-8111-111111111111"},
+		program(report("working"), report("done"))...)...)
+	child := rc.spawn(append([]string{"--parent", parent, "--name", "sxfprobe-sub", "--cwd", rc.work, "--label", "interrupted=ready"},
+		program(report("working"))...)...)
+	rc.do("wait", parent, "--timeout", "20", "--json")
+	rc.hc.killCore()
+	rc.do("ls", "--all", "--json")
+	rc.do("get", parent, "--json")
+	rc.do("get", child, "--json")
 }
 
 const maxFakeCalls = 500
@@ -559,7 +614,8 @@ func (b *builder) elements(key string) []map[string]any {
 
 type fakeTerm struct {
 	address, name, parent, cwd, state, status string
-	interruptOutcome                          string
+	interruptOutcome, reason                  string
+	argv                                      []string
 	labels                                    map[string]string
 	createdMS                                 int64
 }
@@ -700,6 +756,16 @@ func (f *fakeHC) addReviewLead(run runInfo, address string, createdMS int64) {
 		address: address, cwd: run.Worktree, status: "done", createdMS: createdMS,
 		labels: map[string]string{"issue": run.Issue, "lead": "true", "phase": "review"},
 	})
+}
+
+func (f *fakeHC) stopHerdr(reason string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, e := range f.terms {
+		if e.state == "live" {
+			e.state, e.status, e.reason = "finished", "", reason
+		}
+	}
 }
 
 func (f *fakeHC) finish(address string) {
@@ -919,9 +985,26 @@ func (f *fakeHC) notFound(args []string) error {
 	return fmt.Errorf("hc %s: %w: %s", args[0], f.exitErr(found.Exit), stderr)
 }
 
+func (e *fakeEntry) endReason() string {
+	if e.state == "finished" && e.reason == "" {
+		return "exited"
+	}
+	return e.reason
+}
+
+func (e *fakeEntry) matchesEnd(c map[string]any) bool {
+	recorded, _ := c["reason"].(string)
+	return c["state"] == e.state && recorded == e.endReason()
+}
+
 func (f *fakeHC) listEntry(b *builder, e *fakeEntry) map[string]any {
-	m := b.pick(b.elements("terminals"), "a "+e.state+" terminal", func(c map[string]any) bool { return c["state"] == e.state })
+	reason := e.endReason()
+	m := b.pick(b.elements("terminals"), "a "+e.state+" terminal "+reason,
+		e.matchesEnd)
 	const path = "terminals.*"
+	if reason != "" {
+		b.set(m, path, "reason", reason)
+	}
 	b.set(m, path, "address", e.address)
 	if e.name == "" {
 		b.unset(m, path, "name")
@@ -987,7 +1070,10 @@ func labelsInclude(labels, filters map[string]string) bool {
 func (f *fakeHC) terminalDocument(command string, e *fakeEntry) (map[string]any, error) {
 	b := &builder{t: f.t, r: f.recordings[command]}
 	reported := e.status != ""
+	reason := e.endReason()
 	m := b.pick(b.documents(), "a "+e.state+" terminal",
+		func(c map[string]any) bool { return e.matchesEnd(c) && c["reported"] == reported },
+		e.matchesEnd,
 		func(c map[string]any) bool { return c["state"] == e.state && c["reported"] == reported },
 		func(c map[string]any) bool { return c["state"] == e.state })
 	b.set(m, "", "address", e.address)
@@ -1009,6 +1095,16 @@ func (f *fakeHC) terminalDocument(command string, e *fakeEntry) (map[string]any,
 		labels[k] = v
 	}
 	b.set(m, "", "labels", labels)
+	if e.argv != nil {
+		argv := []any{}
+		for _, arg := range e.argv {
+			argv = append(argv, arg)
+		}
+		b.set(m, "", "argv", argv)
+	}
+	if reason != "" {
+		b.set(m, "", "reason", reason)
+	}
 	if e.createdMS != 0 {
 		b.set(m, "", "created_ms", e.createdMS)
 	}
@@ -1026,10 +1122,11 @@ func (f *fakeHC) terminalDocument(command string, e *fakeEntry) (map[string]any,
 }
 
 func (f *fakeHC) runTerminal(args []string) (string, error) {
-	if i := slices.Index(args, "--"); i >= 0 {
-		f.commands = append(f.commands, slices.Clone(args[i+1:]))
-	}
 	term := fakeTerm{state: "live", labels: map[string]string{}}
+	if i := slices.Index(args, "--"); i >= 0 {
+		term.argv = slices.Clone(args[i+1:])
+		f.commands = append(f.commands, term.argv)
+	}
 	rm := false
 	for i := 1; i < len(args) && args[i] != "--"; i++ {
 		value := ""
@@ -1119,7 +1216,7 @@ func (f *fakeHC) apply(s step, e *fakeEntry) outcome {
 		maps.Copy(e.labels, s.labels)
 		return outcome{reason: "status"}
 	case "exits":
-		e.state, e.status = "finished", ""
+		e.state, e.status, e.reason = "finished", "", "exited"
 		if e.rm {
 			delete(f.terms, e.address)
 			f.order = slices.DeleteFunc(f.order, func(a string) bool { return a == e.address })

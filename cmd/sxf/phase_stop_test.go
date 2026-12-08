@@ -92,7 +92,11 @@ func TestPhaseStopGuidance(t *testing.T) {
 			setup: func(_ *testing.T, hc *fakeHC, _ string) string {
 				hc.add(fakeTerm{address: "t1", status: "done"})
 				hc.breaks("hc label t1 verdict=", errors.New("label failed"))
-				hc.breaks("hc get t1 --json", errors.New("get failed"))
+				hc.onCall(func(call string) {
+					if call == "hc label t1 verdict=" {
+						hc.breaks("hc get t1 --json", errors.New("get failed"))
+					}
+				})
 				return "t1"
 			},
 			messages: []string{"Could not clear the lead agent's phase verdict: label failed", "Could not check its state. Skipped the continue message: get failed", "Look in herdr"},

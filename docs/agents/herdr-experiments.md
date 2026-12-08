@@ -24,6 +24,10 @@
 
 3. **Experiment** through the wrapper only. The wrapper runs from the scratch folder, so programs started without `--cwd` work there.
 
+   Do not run `claude` in the sandbox without first setting `XDG_DATA_HOME` back for it. The sandbox moves `XDG_DATA_HOME`, and `claude` then re-points the global `claude` launcher into the scratch folder, which breaks when you delete the folder.
+
+   To end terminals as a restart of the machine does (reason `stopped_by_restart`), kill the processes that `hc-sandbox server status --json` names as `pid` and `holders` with `kill -9`. `server stop` ends them with reason `server_stop`.
+
 4. **End the sandbox.** Run `hc-sandbox server stop`, then delete the folder by its literal path. Done when `server stop` exits 0 and the folder is gone. Stop only a core that passed step 2.
 
 ## In Go tests

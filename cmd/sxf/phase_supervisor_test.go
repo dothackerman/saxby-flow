@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -79,7 +80,7 @@ func TestResumePointUsesNewestLeadInRunWorktree(t *testing.T) {
 	if err != nil || index != len(phases) || address != "" {
 		t.Fatal(index, address, err)
 	}
-	want := []string{"hc ls --json --label issue=42 --label lead=true", "hc get new --json", "hc get old --json", "hc ls --json"}
+	want := []string{"hc ls --all --json --label issue=42 --label lead=true", "hc get new --json", "hc get old --json", "hc get new --json", "hc ls --all --json"}
 	if got := hc.calls(); !slices.Equal(got, want) {
 		t.Errorf("resume calls = %q, want %q", got, want)
 	}
@@ -461,7 +462,32 @@ func TestLeadCommandPreservesExecutableArgument(t *testing.T) {
 	}
 	want := []string{run.Executable, "agent-env", "JAVA_HOME", "--", "claude", "--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "medium"}
 	commands := hc.runCommands()
-	if len(commands) != 1 || len(commands[0]) != len(want)+1 || !slices.Equal(commands[0][:len(want)], want) {
+	if len(commands) != 1 || len(commands[0]) != len(want)+3 || commands[0][len(want)] != "--session-id" || "claude:"+commands[0][len(want)+1] != hc.term("t1").labels["transcript"] || !slices.Equal(commands[0][:len(want)], want) {
 		t.Fatalf("lead arguments = %q, want %q and a prompt", commands, want)
+	}
+}
+
+func TestLeadAgentStartsWithItsTranscriptLabel(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lead  model
+		label *regexp.Regexp
+	}{
+		{"claude", model{"opus-5.5", "medium"}, claudeTranscript},
+		{"codex", model{"gpt-6.2-sol", "high"}, regexp.MustCompile(`^$`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hc := newFakeHC(t)
+			hc.expect(turnEnds("t1", "done").label("verdict", "done"))
+			run := runInfo{Issue: "7", Worktree: realTempDir(t), Executable: "/repo/sxf"}
+			gitTest(t, run.Worktree, "init")
+			p := phase{Name: "implement", Skill: "sxf-implement", Lead: tc.lead}
+			if err := hc.supervisor(discardOutput()).runPhase(t.Context(), run, p, ""); err != nil {
+				t.Fatal(err)
+			}
+			if got := hc.term("t1").labels["transcript"]; !tc.label.MatchString(got) {
+				t.Errorf("transcript label = %q, want %s", got, tc.label)
+			}
+		})
 	}
 }

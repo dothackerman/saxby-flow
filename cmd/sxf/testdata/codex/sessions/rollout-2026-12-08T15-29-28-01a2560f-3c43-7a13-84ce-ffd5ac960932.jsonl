@@ -1,0 +1,4 @@
+{"type":"session_meta","payload":{"id":"01a2560f-3c43-7a13-84ce-ffd5ac960932","source":{"subagent":{"other":"guardian"}},"thread_source":"guardian_review"}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"You are judging one planned coding-agent action."}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n</environment_context>"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"The following is the Codex agent history whose request action you are assessing."},{"type":"input_text","text":">>> TRANSCRIPT START\n"}]}}

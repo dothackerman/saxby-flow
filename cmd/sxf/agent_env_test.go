@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,4 +129,128 @@ func TestAgentEnvProbe(t *testing.T) {
 	}
 	newTerminalOutput(time.Now).plain(string(encoded))
 	os.Exit(0)
+}
+
+func TestLauncherStartsClaudeSubAgentWithTranscriptAndName(t *testing.T) {
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "t2", name: "run7-reviewer"})
+	var warnings strings.Builder
+	got := launchCommand(t.Context(), hc.client(), newOutput(io.Discard, &warnings, time.Now), "t2",
+		[]string{"claude", "--model", "claude-opus-5-5"})
+	label := hc.term("t2").labels["transcript"]
+	id, claude := strings.CutPrefix(label, "claude:")
+	if !claude || !claudeTranscript.MatchString(label) {
+		t.Fatalf("transcript label = %q", label)
+	}
+	want := []string{"claude", "--session-id", id, "-n", "run7-reviewer", "--model", "claude-opus-5-5"}
+	if !slices.Equal(got, want) || warnings.String() != "" {
+		t.Errorf("command = %q, warnings %q, want %q", got, warnings.String(), want)
+	}
+}
+
+func TestLauncherKeepsTheTranscriptTheTerminalAlreadyNames(t *testing.T) {
+	hc := newFakeHC(t)
+	const label = "claude:0b9e2c1a-3f4d-4e5a-9b6c-7d8e9f0a1b2c"
+	hc.add(fakeTerm{address: "t1", name: "run7-implement", labels: map[string]string{"transcript": label}})
+	got := launchCommand(t.Context(), hc.client(), discardOutput(), "t1", []string{"claude", "/sxf-implement #7"})
+	want := []string{"claude", "--session-id", "0b9e2c1a-3f4d-4e5a-9b6c-7d8e9f0a1b2c", "-n", "run7-implement", "/sxf-implement #7"}
+	if !slices.Equal(got, want) {
+		t.Errorf("command = %q, want %q", got, want)
+	}
+	if calls := hc.calls(); !slices.Equal(calls, []string{"hc get t1 --json"}) {
+		t.Errorf("calls = %q, want no label write", calls)
+	}
+}
+
+func TestLauncherLeavesAResumedTranscriptAlone(t *testing.T) {
+	for _, resume := range [][]string{{"--resume", "abc"}, {"--resume=abc"}, {"-r", "abc"}, {"--continue"}, {"-c"}} {
+		hc := newFakeHC(t)
+		hc.add(fakeTerm{address: "t2", name: "run7-reviewer"})
+		command := append([]string{"claude"}, resume...)
+		got := launchCommand(t.Context(), hc.client(), discardOutput(), "t2", command)
+		want := append([]string{"claude", "-n", "run7-reviewer"}, resume...)
+		if !slices.Equal(got, want) {
+			t.Errorf("command = %q, want %q", got, want)
+		}
+		if label := hc.term("t2").labels["transcript"]; label != "" {
+			t.Errorf("%q: wrote transcript label %q", resume, label)
+		}
+	}
+}
+
+func TestLauncherRetriesTheTranscriptLabelOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		secondFails  bool
+		wantWarnings int
+	}{
+		{name: "second write succeeds"},
+		{name: "both writes fail", secondFails: true, wantWarnings: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hc := newFakeHC(t)
+			hc.add(fakeTerm{address: "t2", name: "run7-reviewer"})
+			hc.breaks("hc label", hc.exitErr(3))
+			writes := 0
+			hc.onCall(func(call string) {
+				if strings.HasPrefix(call, "hc label ") {
+					writes++
+					if writes == 1 && !tc.secondFails {
+						hc.breaks("hc label", nil)
+					}
+				}
+			})
+			var warnings strings.Builder
+			got := launchCommand(t.Context(), hc.client(), newOutput(io.Discard, &warnings, time.Now), "t2", []string{"claude"})
+			if len(got) != 5 || got[1] != "--session-id" || writes != 2 {
+				t.Fatalf("command = %q after %d label writes", got, writes)
+			}
+			if lines := strings.Count(warnings.String(), "\n"); lines != tc.wantWarnings {
+				t.Fatalf("warnings = %q", warnings.String())
+			}
+			if tc.secondFails {
+				if want := "warning: could not write the label transcript=claude:" + got[2]; !strings.HasPrefix(warnings.String(), want) {
+					t.Errorf("warnings = %q, want %q", warnings.String(), want)
+				}
+			} else if label := hc.term("t2").labels["transcript"]; label != "claude:"+got[2] {
+				t.Errorf("transcript label = %q for command %q", label, got)
+			}
+		})
+	}
+}
+
+func TestLauncherOutsideHerdrCallsNoHC(t *testing.T) {
+	hc := newFakeHC(t)
+	got := launchCommand(t.Context(), hc.client(), discardOutput(), "", []string{"claude"})
+	if len(got) != 3 || got[1] != "--session-id" {
+		t.Errorf("command outside herdr = %q", got)
+	}
+	if calls := hc.calls(); len(calls) != 0 {
+		t.Errorf("calls = %q", calls)
+	}
+}
+
+func TestAgentEnvStartsClaudeWhenHCIsUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "sxf")
+	if out, err := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build sxf: %v\n%s", err, out)
+	}
+	put(t, filepath.Join(dir, "claude"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n", 0o755)
+	command := exec.CommandContext(t.Context(), binary, "agent-env", "--", "claude", "--effort", "high")
+	command.Env = []string{"PATH=" + dir, "HC_TERMINAL_ID=t2"}
+	var stdout, stderr strings.Builder
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("agent-env: %v\n%s", err, &stderr)
+	}
+	args := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
+	if len(args) != 4 || args[0] != "--session-id" || !claudeTranscript.MatchString("claude:"+args[1]) || !slices.Equal(args[2:], []string{"--effort", "high"}) {
+		t.Errorf("claude arguments = %q", args)
+	}
+	for _, want := range []string{"warning: could not read terminal t2", "warning: could not write the label transcript=claude:"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("warnings = %q, want %q", &stderr, want)
+		}
+	}
 }

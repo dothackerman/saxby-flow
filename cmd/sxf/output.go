@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
@@ -61,6 +62,10 @@ func (o *terminalOutput) reportError(err error) {
 
 func (o *terminalOutput) plainError(err error) {
 	o.writeLines(o.stderr, err.Error(), false)
+}
+
+func (o *terminalOutput) shareErrors(cmd *exec.Cmd) {
+	cmd.Stderr = o.stderr
 }
 
 func (o *terminalOutput) plain(message string) {

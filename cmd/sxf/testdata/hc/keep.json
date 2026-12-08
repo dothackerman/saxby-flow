@@ -27,7 +27,7 @@
         "name": "sleep",
         "pid": 4242
       },
-      "identity": "ghostty",
+      "identity": "ghostty 1.3.2-dev",
       "keep": false,
       "labels": {},
       "name": "sxfprobe-plain",
@@ -79,7 +79,7 @@
         "name": "sh",
         "pid": 4242
       },
-      "identity": "ghostty",
+      "identity": "ghostty 1.3.2-dev",
       "keep": false,
       "labels": {
         "issue": "42",
@@ -137,7 +137,7 @@
         "name": "sh",
         "pid": 4242
       },
-      "identity": "ghostty",
+      "identity": "ghostty 1.3.2-dev",
       "keep": false,
       "labels": {},
       "name": "sxfprobe-sub",

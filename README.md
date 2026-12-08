@@ -98,9 +98,13 @@ Press Ctrl-C to stop a run. The agents stop working but stay open in herdr, so y
 
 The stop takes a moment while sxf interrupts the agents. Press Ctrl-C a second time to stop sxf at once; agents that were not yet interrupted keep working, with no sxf watching them.
 
+SIGTERM, and SIGHUP from a closed terminal, stop a run the same way. Repeating either one does not cut the stop short. A run started with `nohup` keeps ignoring SIGHUP.
+
+While herdr keeps running, these signals leave the same interruption marks as Ctrl-C. A reboot stops herdr too, so do not count on the marks: press Ctrl-C and let sxf finish before you restart. In a test with `hc server stop`, marks were missing or left as `interrupted=interrupting` when herdr stopped as the signal arrived. sxf wrote none when herdr stopped first, or when sxf itself ran in a herdr terminal.
+
 A phase can also stop by itself. sxf reports what it saw, whether the agents may still be running, and what to do next.
 
-Use `--resume` to continue with a lead agent that is still open in herdr. Use `--resume <phase>` to restart the phase with a fresh lead agent if its lead exited or never started. If sxf cannot tell, check herdr before choosing a command.
+Use `--resume` to continue with a lead agent that is still open in herdr, or that herdr lost in a restart. Use `--resume <phase>` to restart the phase with a fresh lead agent if its lead exited or never started. If sxf cannot tell, check herdr before choosing a command.
 
 ```sh
 ./sxf ticket 42 --resume
@@ -118,6 +122,22 @@ Sxf records the interruption attempt before sending `hc interrupt` to a sub-agen
 Before sending, sxf marks the attempt `interrupted=resuming`. After herdr confirms submission, sxf records `interrupted=submitted` before clearing the label. If only the clear fails, the next `--resume` repairs the label without another send. If the send response or submission record is lost, inspect the terminal before retrying.
 
 Open the terminal with `hc attach <address>`. If the sub-agent is already working or needs no continuation, clear the label with `hc label <address> interrupted=`. If you confirm it still needs a continue message in an unfinished phase, set `hc label <address> interrupted=ready` and run `--resume` again. If the phase verdict is already `done`, continue any remaining work in the sub-agent terminal and clear the label once it is underway. Recovery depends on herdr retaining the labels and on one supervisor resuming the phase at a time.
+
+### After a restart
+
+A restart of the machine or of herdr ends every agent terminal. Press Ctrl-C before you restart, then run `--resume` as usual. sxf calls an agent *lost* when herdr gives `stopped_by_restart` or `server_stop` as the reason its terminal ended.
+
+`--resume` revives lost Claude Code and Codex agents from their transcripts, each in a new herdr terminal in the same folder. It revives the lead agent of an unfinished phase and each sub-agent marked `interrupted=ready`. Then it sends the continue messages, which name the new terminal addresses: sub-agents first, lead agent last. The old terminals stay readable in herdr.
+
+sxf does not revive these agents:
+
+- A lost sub-agent whose label is `interrupting`, `resuming`, `submitted`, or `true`. sxf prints a command that revives it. Run the command, inspect the new terminal, and clear or set its label as described above.
+- An agent without a `transcript` label, such as an agent of a run started with an earlier version. The same applies if sxf cannot read its start command. For a lead agent, start the phase again with `--resume <phase>`. For a sub-agent, clear the label with `hc label <address> interrupted=`, then run `--resume` again.
+- The lead agent of a phase whose verdict is `done`. The run moves on. If a lost sub-agent is still marked, sxf prints a command that revives it, and pauses until you clear the label.
+
+sxf holds back the lead agent's continue message until every marked sub-agent is dealt with.
+
+A Codex agent gets its `transcript` label after its first prompt, because Codex creates the transcript only then. If no transcript appears within 10 minutes, the agent's terminal shows a warning and the agent gets no label. On macOS, sxf uses `lsof` to find the transcript.
 
 ## Credits
 

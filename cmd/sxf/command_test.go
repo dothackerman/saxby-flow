@@ -160,18 +160,20 @@ func TestRunnersContract(t *testing.T) {
 	}
 }
 
-func TestRunnersMapInterruptDeathToCancellation(t *testing.T) {
+func TestRunnersMapStopSignalDeathToCancellation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range runners {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			time.AfterFunc(100*time.Millisecond, cancel)
-			if _, err := tc.run(ctx, "", "sh", "-c", "kill -INT $$; sleep 5"); !errors.Is(err, context.Canceled) {
-				t.Fatal(err)
-			}
-		})
+		for _, signal := range []string{"INT", "TERM", "HUP"} {
+			t.Run(tc.name+" "+signal, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				time.AfterFunc(100*time.Millisecond, cancel)
+				if _, err := tc.run(ctx, "", "sh", "-c", "kill -"+signal+" $$; sleep 5"); !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+			})
+		}
 	}
 }
 

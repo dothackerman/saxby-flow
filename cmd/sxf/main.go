@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/signal"
 	"strconv"
 	"time"
 )
@@ -12,16 +11,15 @@ import (
 var version = "dev"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "agent-env" {
-		if err := execAgent(os.Args[2:]); err != nil {
-			newTerminalOutput(time.Now).plainError(err)
+	out := newTerminalOutput(time.Now)
+	if handled, err := runAgentCommand(os.Args[1:], newHCClient(), out); handled {
+		if err != nil {
+			out.plainError(err)
 			os.Exit(1)
 		}
 		return
 	}
-	out := newTerminalOutput(time.Now)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	context.AfterFunc(ctx, stop)
+	ctx, stop := untilStopped(context.Background())
 	err := dispatch(ctx, os.Args[1:], out)
 	stop()
 	if err != nil {

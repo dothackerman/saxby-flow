@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,7 +11,10 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
+
+const launchTimeout = 10 * time.Second
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -78,7 +82,17 @@ func builtinEnv(name string) bool {
 	return strings.HasPrefix(name, "LC_") || strings.HasPrefix(name, "XDG_") || strings.HasPrefix(name, "HC_")
 }
 
-func execAgent(args []string) error {
+func writeTranscriptLabel(ctx context.Context, hc hcClient, out *terminalOutput, address, transcript string) {
+	write := func() error { return hc.label(ctx, address, map[string]string{labelTranscript: transcript}) }
+	if write() == nil {
+		return
+	}
+	if err := write(); err != nil {
+		out.plainError(fmt.Errorf("warning: could not write the label %s=%s: %w", labelTranscript, transcript, err))
+	}
+}
+
+func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	separator := slices.Index(args, "--")
 	if separator < 0 || separator == len(args)-1 {
 		return errors.New("usage: sxf agent-env [NAME…] -- program [args…]")
@@ -93,6 +107,10 @@ func execAgent(args []string) error {
 	if err != nil && !errors.Is(err, exec.ErrDot) {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
+	defer cancel()
+	address := os.Getenv("HC_TERMINAL_ID")
+	command = launchCommand(ctx, hc, out, address, command)
 	if err := syscall.Exec(path, command, agentEnvironment(os.Environ(), names)); err != nil {
 		return fmt.Errorf("exec %s: %w", path, err)
 	}

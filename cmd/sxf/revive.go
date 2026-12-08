@@ -1,0 +1,341 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+)
+
+const reviveTimeout = 120 * time.Second
+
+func runLabels(t terminal) map[string]string {
+	labels := map[string]string{}
+	for _, key := range []string{labelIssue, labelPhase, labelWhere, labelLead, labelInterrupted, labelTranscript} {
+		if value := t.Labels[key]; value != "" {
+			labels[key] = value
+		}
+	}
+	return labels
+}
+
+func (s phaseSupervisor) revival(ctx context.Context, old terminal) (launch, error) {
+	command, err := resumeCommand(old.Argv, old.Labels[labelTranscript])
+	if err != nil {
+		return launch{}, err
+	}
+	name := old.Name
+	if name != "" {
+		terms, err := s.hc.list(ctx, nil)
+		if err != nil {
+			return launch{}, err
+		}
+		name = nextName(name, terms)
+	}
+	return launch{dieWithParent: old.DieWithParent, name: name, cwd: old.Cwd, labels: runLabels(old), command: command}, nil
+}
+
+var errRevivedExited = errors.New("the revived agent exited")
+
+func (s phaseSupervisor) awaitReady(ctx context.Context, address string) error {
+	result, err := s.hc.wait(ctx, address, reviveTimeout, false)
+	switch {
+	case err != nil:
+		return err
+	case result.Reason == "exit":
+		if result.Signal != nil {
+			return fmt.Errorf("%w on signal %d", errRevivedExited, *result.Signal)
+		}
+		if result.ExitCode != nil {
+			return fmt.Errorf("%w with code %d", errRevivedExited, *result.ExitCode)
+		}
+		return errRevivedExited
+	case result.Reason == "status" && (result.Status == "idle" || result.Status == "done"):
+		return nil
+	case result.Status == "blocked":
+		return errors.New("the revived agent is waiting for a human")
+	default:
+		return errors.New("the revived agent did not report that it is ready")
+	}
+}
+
+func (s phaseSupervisor) releaseRunLabels(ctx context.Context, old string) {
+	cleared := map[string]string{labelIssue: "", labelPhase: "", labelWhere: "", labelLead: "", labelInterrupted: ""}
+	clearing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.hc.label(clearing, old, cleared); err != nil {
+		s.output.say("warning: could not clear the run labels of lost terminal %s: %v", old, err)
+	}
+}
+
+func (s phaseSupervisor) reviveLead(ctx context.Context, run runInfo, p phase, address string) (string, error) {
+	old, err := s.hc.get(ctx, address)
+	if err != nil {
+		return address, fmt.Errorf("phase %s: could not check lead agent %s before revival: %w\nContinue the run: ./sxf %s %s --resume", p.Name, address, err, run.Kind, run.Issue)
+	}
+	revived := address
+	var previous []string
+	report := &resumeReport{lines: []string{"phase " + p.Name + ": the lead agent was lost and could not be revived"}}
+	next := "./sxf " + run.Kind + " " + run.Issue + " --resume"
+	restart := "Start phase " + p.Name + " again with a fresh lead agent: " + next + " " + p.Name
+	subject := "Lead agent " + address
+	if old.lost() {
+		revival, err := s.revival(ctx, old)
+		if err == nil {
+			revived, err = s.startTerminal(ctx, revival)
+		}
+		if err != nil {
+			report.fail(subject+": Could not revive it", err)
+			report.add(restart)
+			return address, report
+		}
+		previous = []string{address}
+	} else {
+		if !old.resumedTranscript() {
+			return address, nil
+		}
+		previous, err = s.lostAddresses(ctx, map[string]string{
+			labelLead: "true", labelIssue: run.Issue, labelTranscript: old.Labels[labelTranscript],
+		})
+		if err != nil || len(previous) == 0 {
+			return address, err
+		}
+	}
+	notReady := s.awaitReady(ctx, revived)
+	if errors.Is(notReady, errRevivedExited) {
+		report.fail(subject+": Could not revive it in terminal "+revived, notReady)
+		report.add("Read the screen of the revived agent: hc read " + revived)
+		report.add(restart)
+		return address, report
+	}
+	if notReady != nil {
+		report.lines[0] = "phase " + p.Name + ": the revived lead agent is not ready"
+		report.fail("Lead agent "+revived+": Skipped the continue messages", notReady)
+		report.add("Open the lead agent: hc attach " + revived)
+		report.add("Continue the run: " + next)
+		report.add(restart)
+		return revived, report
+	}
+	for _, before := range previous {
+		s.releaseRunLabels(ctx, before)
+		s.output.say("phase %s: lead agent %s was lost. Revived it as %s", p.Name, before, revived)
+	}
+	s.announce(ctx, run, p, revived)
+	return revived, nil
+}
+
+type agent struct {
+	now    terminal
+	before []terminal
+}
+
+func agents(terms []terminal) []agent {
+	var found []agent
+	known := map[string]int{}
+	for _, t := range terms {
+		transcript := t.Labels[labelTranscript]
+		i, grouped := known[transcript]
+		if transcript == "" || !grouped {
+			if transcript != "" {
+				known[transcript] = len(found)
+			}
+			found = append(found, agent{now: t})
+			continue
+		}
+		a := &found[i]
+		switch {
+		case !t.lost() && !a.now.lost():
+			found = append(found, agent{now: t})
+		case t.lost() && (!a.now.lost() || t.CreatedMS < a.now.CreatedMS):
+			a.before = append(a.before, t)
+		default:
+			a.before = append(a.before, a.now)
+			a.now = t
+		}
+	}
+	for _, a := range found {
+		slices.SortStableFunc(a.before, func(x, y terminal) int { return cmp.Compare(x.CreatedMS, y.CreatedMS) })
+	}
+	return found
+}
+
+func (a agent) unreleased() []string {
+	var addresses []string
+	for _, old := range a.before {
+		if old.Labels[labelInterrupted] != "" {
+			addresses = append(addresses, old.Address)
+		}
+	}
+	return addresses
+}
+
+func (s phaseSupervisor) lostAddresses(ctx context.Context, labels map[string]string) ([]string, error) {
+	terms, err := s.hc.listAll(ctx, labels)
+	var addresses []string
+	for _, t := range terms {
+		if t.lost() {
+			addresses = append(addresses, t.Address)
+		}
+	}
+	return addresses, err
+}
+
+func (s phaseSupervisor) subAgents(ctx context.Context, address string) (found []agent, leadMoved bool, err error) {
+	parents := []string{address}
+	lead, err := s.hc.get(ctx, address)
+	if err != nil {
+		return nil, false, err
+	}
+	if lead.resumedTranscript() {
+		earlier, err := s.lostAddresses(ctx, map[string]string{labelTranscript: lead.Labels[labelTranscript]})
+		if err != nil {
+			return nil, false, err
+		}
+		earlier = slices.DeleteFunc(earlier, func(a string) bool { return a == address })
+		leadMoved = len(earlier) > 0
+		parents = append(parents, earlier...)
+	}
+	terms, err := s.hc.listAll(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	subs, problem := s.hc.getEach(ctx, slices.DeleteFunc(terms, func(t listing) bool {
+		return !t.liveOrLost() || !slices.Contains(parents, t.Parent)
+	}))
+	subs = slices.DeleteFunc(subs, func(t terminal) bool { return t.State != "live" && !t.lost() })
+	if problem != nil && (leadMoved || slices.ContainsFunc(subs, terminal.lost)) {
+		return nil, false, problem
+	}
+	found = agents(subs)
+	if problem != nil {
+		return found, false, problem
+	}
+	for _, a := range found {
+		stale := a.unreleased()
+		if a.now.lost() || len(stale) == 0 {
+			continue
+		}
+		if state := a.now.Status.State; state != "idle" && state != "done" && state != "working" {
+			if err := s.awaitReady(ctx, a.now.Address); err != nil {
+				return nil, false, fmt.Errorf("check revived sub-agent %s: %w", a.now.Address, err)
+			}
+		}
+		for _, old := range stale {
+			s.releaseRunLabels(ctx, old)
+		}
+	}
+	return found, leadMoved, nil
+}
+
+func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeReport, lead string, verdictDone bool) []move {
+	subs, leadMoved, err := s.subAgents(ctx, lead)
+	if err != nil {
+		report.fail("Some or all sub-agent continuation attempts skipped because sxf could not check their state", err)
+	}
+	var moved []move
+	for _, sub := range s.reviveSubAgents(ctx, report, lead, subs, verdictDone) {
+		address := sub.now.Address
+		for _, old := range sub.before {
+			moved = append(moved, move{old.Address, address})
+		}
+		leadNow := ""
+		if leadMoved || len(sub.before) > 0 {
+			leadNow = lead
+		}
+		message, err := continueMessage(leadNow, nil)
+		if err != nil {
+			report.fail("Sub-agent "+address+": Could not write the continue message", err)
+			continue
+		}
+		s.continueSubAgent(ctx, report, sub.now, message, verdictDone)
+	}
+	return moved
+}
+
+func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeReport, lead string, subs []agent, verdictDone bool) []agent {
+	type started struct {
+		old     agent
+		address string
+	}
+	var ready []agent
+	var starting []started
+	for _, sub := range subs {
+		old := sub.now
+		if !old.lost() {
+			ready = append(ready, sub)
+			continue
+		}
+		mark := old.Labels[labelInterrupted]
+		if mark == "" || mark == "false" {
+			for _, stale := range sub.unreleased() {
+				s.releaseRunLabels(ctx, stale)
+			}
+			continue
+		}
+		subject := "Sub-agent " + old.Address
+		if err := ctx.Err(); err != nil {
+			report.fail(subject+": revival skipped after cancellation", err)
+			continue
+		}
+		clear := "hc label " + old.Address + " interrupted="
+		revival, err := s.revival(ctx, old)
+		if err != nil {
+			report.fail(subject+": Lost and not revivable", err)
+			report.add("If its work needs no continuation, clear the label with " + clear + " and retry --resume.")
+			continue
+		}
+		if verdictDone {
+			revival.noParent = true
+			delete(revival.labels, labelInterrupted)
+			report.fail(subject+": Lost. Recovery is pending in a completed phase", nil)
+			report.add("Revive it with: " + reviveByHand(revival))
+			report.add("Continue its work in the new terminal, then clear the label with " + clear + ".")
+			continue
+		}
+		revival.parent = lead
+		if mark != continuationReady {
+			report.fail(subject+": Lost with an unclear interruption label ("+mark+"). Did not revive it", nil)
+			report.add("Revive it with: " + reviveByHand(revival))
+			report.add("Then inspect the new terminal. If it needs no continuation, clear its label with hc label <new address> interrupted=. If it still needs a continue message, use " + markSubAgentReady("<new address>") + " and retry --resume.")
+			continue
+		}
+		address, err := s.startTerminal(ctx, revival)
+		if err != nil {
+			report.fail(subject+": Could not revive it", err)
+			continue
+		}
+		starting = append(starting, started{sub, address})
+	}
+	for _, sub := range starting {
+		old := sub.old.now
+		subject := "Sub-agent " + old.Address
+		notReady := s.awaitReady(ctx, sub.address)
+		if errors.Is(notReady, errRevivedExited) {
+			report.fail(subject+": Could not revive it in terminal "+sub.address, notReady)
+			report.add("Read the screen of the revived agent: hc read " + sub.address)
+			continue
+		}
+		if notReady != nil {
+			report.fail("Sub-agent "+sub.address+": Skipped the send", notReady)
+			report.add("Open the sub-agent with hc attach " + sub.address + ".")
+			continue
+		}
+		for _, stale := range append(sub.old.unreleased(), old.Address) {
+			s.releaseRunLabels(ctx, stale)
+		}
+		s.output.say("%s was lost. Revived it as %s", subject, sub.address)
+		term, err := s.hc.get(ctx, sub.address)
+		if err != nil {
+			report.fail("Sub-agent "+sub.address+": Skipped the send. Could not check its state", err)
+			continue
+		}
+		ready = append(ready, agent{now: term, before: append(sub.old.before, old)})
+	}
+	return ready
+}
+
+func reviveByHand(l launch) string {
+	return shellCommand(append([]string{"hc", "run", "--bg"}, l.args()...))
+}
