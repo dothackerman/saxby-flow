@@ -2,7 +2,6 @@ package main
 
 import (
 	"embed"
-	"encoding/json"
 	"regexp"
 	"strings"
 	"text/template"
@@ -14,23 +13,12 @@ type runInfo struct {
 	EnvNames                                                              []string
 }
 
-var (
-	codexModel = regexp.MustCompile(`^(gpt-|o[0-9])`)
-	shellWord  = regexp.MustCompile(`^[a-zA-Z0-9_./:=+-]+$`)
-)
+var shellWord = regexp.MustCompile(`^[a-zA-Z0-9_./:=+-]+$`)
 
 //go:embed instructions/*.md
 var instructionFiles embed.FS
 
 var instructions = template.Must(template.ParseFS(instructionFiles, "instructions/*.md"))
-
-func (m model) command(gitDir string) []string {
-	if codexModel.MatchString(m.Name) {
-		roots, _ := json.Marshal([]string{gitDir})
-		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "sandbox_workspace_write.writable_roots=" + string(roots)}
-	}
-	return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort}
-}
 
 func (run runInfo) agentCommand(m model) []string {
 	args := []string{run.Executable, "agent-env"}
@@ -55,11 +43,7 @@ func shellCommand(args []string) string {
 }
 
 func buildPrompt(p phase, run runInfo) (string, error) {
-	sigil := "/"
-	if codexModel.MatchString(p.Lead.Name) {
-		sigil = "$"
-	}
-	call := sigil + p.Skill
+	call := p.Lead.skillSigil() + p.Skill
 	switch p.Skill {
 	case "sxf-pr":
 	case "sxf-code-review":
