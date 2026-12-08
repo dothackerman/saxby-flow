@@ -8,8 +8,12 @@ import (
 )
 
 func untilStopped(parent context.Context) (context.Context, context.CancelFunc) {
-	ctx, stop := signal.NotifyContext(parent, stopSignals()...)
-	context.AfterFunc(ctx, func() { signal.Reset(os.Interrupt) })
+	signalled, stop := signal.NotifyContext(parent, stopSignals()...)
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	context.AfterFunc(signalled, func() {
+		signal.Reset(os.Interrupt)
+		cancel()
+	})
 	return ctx, stop
 }
 
