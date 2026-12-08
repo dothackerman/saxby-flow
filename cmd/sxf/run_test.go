@@ -164,7 +164,7 @@ esac
 			name, call string
 			exit       int
 		}{
-			{"listing failure", "hc ls --json --label issue=7 --label lead=true", 3},
+			{"listing failure", "hc ls --all --json --label issue=7 --label lead=true", 3},
 			{"read failure", "hc get lead --json", 11},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

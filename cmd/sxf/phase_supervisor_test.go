@@ -79,7 +79,7 @@ func TestResumePointUsesNewestLeadInRunWorktree(t *testing.T) {
 	if err != nil || index != len(phases) || address != "" {
 		t.Fatal(index, address, err)
 	}
-	want := []string{"hc ls --json --label issue=42 --label lead=true", "hc get new --json", "hc get old --json", "hc ls --json"}
+	want := []string{"hc ls --all --json --label issue=42 --label lead=true", "hc get new --json", "hc get old --json", "hc get new --json", "hc ls --all --json"}
 	if got := hc.calls(); !slices.Equal(got, want) {
 		t.Errorf("resume calls = %q, want %q", got, want)
 	}

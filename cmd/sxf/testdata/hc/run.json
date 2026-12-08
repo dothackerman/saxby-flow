@@ -223,5 +223,121 @@
       "turn": 0
     },
     "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--parent",
+      "t1",
+      "--cwd",
+      "/work",
+      "--",
+      "sh",
+      "-c",
+      "stty -icanon -echo min 1 time 0; printf '\\033]7501;state=working\\007'; dd bs=1 count=1 >/dev/null 2>&1; printf '\\033]7501;state=done\\007'; sleep 120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t9",
+      "agent": "sh",
+      "cwd": "/work",
+      "parent": "t1",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--parent",
+      "t1",
+      "--cwd",
+      "/work",
+      "--",
+      "sh",
+      "-c",
+      "printf '\\033]7501;state=working\\007'; sleep 120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t10",
+      "agent": "sh",
+      "cwd": "/work",
+      "parent": "t1",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--no-parent",
+      "--name",
+      "sxfprobe-lead",
+      "--cwd",
+      "/work",
+      "--label",
+      "issue=42",
+      "--label",
+      "lead=true",
+      "--label",
+      "transcript=claude:11111111-1111-4111-8111-111111111111",
+      "--",
+      "sh",
+      "-c",
+      "printf '\\033]7501;state=working\\007'; printf '\\033]7501;state=done\\007'; sleep 120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t11",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-lead",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--parent",
+      "t11",
+      "--name",
+      "sxfprobe-sub",
+      "--cwd",
+      "/work",
+      "--label",
+      "interrupted=ready",
+      "--",
+      "sh",
+      "-c",
+      "printf '\\033]7501;state=working\\007'; sleep 120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t12",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-sub",
+      "parent": "t11",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
   }
 ]
