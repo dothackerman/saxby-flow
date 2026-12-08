@@ -66,6 +66,8 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 			}
 			return stop.report(run, p.Name, address)
 		}
+	} else if address, err = s.reviveLead(ctx, run, p, address); err != nil {
+		return err
 	}
 	defer func() {
 		if ctx.Err() != nil {
@@ -81,10 +83,7 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 	}()
 	s.output.say("phase %s: lead agent %s. Open it with hc attach %s", p.Name, address, address)
 	if fresh {
-		s.show(ctx, address)
-		if s.parentTerminal != "" {
-			_ = s.hc.label(ctx, s.parentTerminal, phaseLabels(run, p))
-		}
+		s.announce(ctx, run, p, address)
 	} else if err := s.continueAgents(ctx, run, p.Name, address, false); err != nil {
 		return err
 	}
@@ -111,13 +110,16 @@ func (s phaseSupervisor) start(ctx context.Context, p phase, run runInfo) (strin
 	name := nextName("run"+run.Issue+"-"+p.Name, terms)
 	labels := phaseLabels(run, p)
 	labels[labelLead] = "true"
+	if transcript := p.Lead.newTranscript(); transcript != "" {
+		labels[labelTranscript] = transcript
+	}
 	command := append(run.agentCommand(p.Lead), prompt)
 	if err := ctx.Err(); err != nil {
 		return "", &phaseStop{reason: leadPreparationFailed, cause: err}
 	}
-	launch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	starting, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	address, err := s.hc.run(launch, name, run.Worktree, labels, command)
+	address, err := s.hc.run(starting, launch{name: name, cwd: run.Worktree, labels: labels, command: command})
 	if err != nil {
 		return "", &phaseStop{reason: leadLaunchFailed, cause: err}
 	}
@@ -132,6 +134,13 @@ func phaseLabels(run runInfo, p phase) map[string]string {
 		labelIssue: run.Issue,
 		labelPhase: p.Name,
 		labelWhere: "#" + run.Issue + " " + p.Name,
+	}
+}
+
+func (s phaseSupervisor) announce(ctx context.Context, run runInfo, p phase, address string) {
+	s.show(ctx, address)
+	if s.parentTerminal != "" {
+		_ = s.hc.label(ctx, s.parentTerminal, phaseLabels(run, p))
 	}
 }
 
@@ -230,13 +239,13 @@ func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phase
 }
 
 func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal, error) {
-	terms, err := s.hc.list(ctx, map[string]string{labelIssue: run.Issue, labelLead: "true"})
+	terms, err := s.hc.listAll(ctx, map[string]string{labelIssue: run.Issue, labelLead: "true"})
 	var latest terminal
 	if err != nil {
 		return latest, err
 	}
 	for _, t := range terms {
-		if t.State != "live" || t.Cwd != run.Worktree {
+		if !t.liveOrLost() || t.Cwd != run.Worktree {
 			continue
 		}
 		lead, err := s.hc.get(ctx, t.Address)
@@ -246,7 +255,7 @@ func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal,
 		if err != nil {
 			return latest, err
 		}
-		if lead.State != "live" {
+		if lead.State != "live" && !lead.lost() {
 			continue
 		}
 		if latest.Address == "" || lead.CreatedMS > latest.CreatedMS {

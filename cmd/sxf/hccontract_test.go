@@ -24,6 +24,7 @@ type world struct {
 	work       string
 	spawn      func(spec) string
 	script     func(...step)
+	stopHerdr  func()
 	answers    func() []rawAnswer
 }
 
@@ -63,7 +64,7 @@ func spawnArgs(work string, s spec) []string {
 
 func fakeWorld(t *testing.T) world {
 	f := newFakeHC(t)
-	w := world{h: f.client(), supervisor: f.supervisor(discardOutput()), pause: f.pause, work: "/work", script: f.expect, answers: f.rawAnswers}
+	w := world{h: f.client(), supervisor: f.supervisor(discardOutput()), pause: f.pause, work: "/work", script: f.expect, stopHerdr: func() { f.stopHerdr("server_stop") }, answers: f.rawAnswers}
 	w.spawn = func(s spec) string {
 		address := started(t, w.h, spawnArgs(w.work, s))
 		f.behave(address, s.behaviour)
@@ -78,7 +79,7 @@ func realWorld(t *testing.T) world {
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	w := world{h: r.client(), supervisor: r.supervisor(discardOutput()), pause: sleep, work: work, script: func(...step) {}, answers: func() []rawAnswer {
+	w := world{h: r.client(), supervisor: r.supervisor(discardOutput()), pause: sleep, work: work, script: func(...step) {}, stopHerdr: r.stopServer, answers: func() []rawAnswer {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return slices.Clone(r.answers)
@@ -291,6 +292,24 @@ func contract(t *testing.T, w world) {
 	index, newest, err := w.supervisor.resumePoint(ctx, runInfo{Issue: "42", Worktree: w.work}, phases)
 	if err != nil || newest != second || index != 1 {
 		t.Errorf("resumePoint = %d, %s, %v", index, newest, err)
+	}
+
+	w.stopHerdr()
+	if live, err := h.list(ctx, nil); err != nil || len(live) != 0 {
+		t.Errorf("list() after herdr stopped = %+v, %v", live, err)
+	}
+	finished, err := h.listAll(ctx, map[string]string{"issue": "42", "lead": "true"})
+	if err != nil || len(finished) != 2 || !finished[0].lost() || !finished[1].lost() {
+		t.Errorf("listAll() of the leads after herdr stopped = %+v, %v", finished, err)
+	}
+	all, err := h.listAll(ctx, nil)
+	if err != nil || !slices.ContainsFunc(all, func(row listing) bool { return row.Address == sub && row.Parent == lead && row.lost() }) {
+		t.Errorf("listAll() lost the parent of %s: %+v, %v", sub, all, err)
+	}
+	mustHC(t, h, "label", lead, "lead=")
+	stopped, err := h.get(ctx, lead)
+	if err != nil || !stopped.lost() || stopped.Cwd != w.work || len(stopped.Argv) == 0 || stopped.Labels["issue"] != "42" || stopped.Labels["lead"] != "" {
+		t.Errorf("get of a lost terminal = %+v, %v", stopped, err)
 	}
 
 	recorded := loadRecordings(t)

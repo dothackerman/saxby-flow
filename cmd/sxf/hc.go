@@ -22,6 +22,7 @@ const (
 	labelLead        = "lead"
 	labelVerdict     = "verdict"
 	labelInterrupted = "interrupted"
+	labelTranscript  = "transcript"
 )
 
 type hcClient struct {
@@ -33,7 +34,7 @@ func newHCClient() hcClient {
 }
 
 func labelArgs(flag string, labels map[string]string) []string {
-	order := []string{labelIssue, labelPhase, labelWhere, labelLead, labelVerdict, labelInterrupted}
+	order := []string{labelIssue, labelPhase, labelWhere, labelLead, labelVerdict, labelInterrupted, labelTranscript}
 	keys := slices.Sorted(maps.Keys(labels))
 	slices.SortStableFunc(keys, func(a, b string) int {
 		return cmp.Compare(slices.Index(order, a), slices.Index(order, b))
@@ -49,17 +50,32 @@ func labelArgs(flag string, labels map[string]string) []string {
 }
 
 type listing struct {
-	Address, Name, Parent, Cwd, State string
+	Address, Name, Parent, Cwd, State, Reason string
 }
 
 type terminal struct {
 	Address   string
+	Name      string
+	Parent    string
+	Cwd       string
 	State     string
+	Reason    string
+	Argv      []string
 	Status    struct{ State, Msg, Kind string }
 	Labels    map[string]string
 	CreatedMS int64 `json:"created_ms"`
 	Reported  bool
 }
+
+func lost(state, reason string) bool {
+	return state == "finished" && (reason == "stopped_by_restart" || reason == "server_stop")
+}
+
+func (l listing) lost() bool { return lost(l.State, l.Reason) }
+
+func (t terminal) lost() bool { return lost(t.State, t.Reason) }
+
+func (l listing) liveOrLost() bool { return l.State == "live" || l.lost() }
 
 func (t terminal) humanWaitDetail() string {
 	detail := strings.TrimSpace(t.Status.Kind + " " + t.Status.Msg)
@@ -74,7 +90,15 @@ func (h hcClient) call(ctx context.Context, args ...string) (string, error) {
 }
 
 func (h hcClient) list(ctx context.Context, labels map[string]string) ([]listing, error) {
-	out, err := h.call(ctx, append([]string{"ls", "--json"}, labelArgs("--label", labels)...)...)
+	return h.listWith(ctx, []string{"ls", "--json"}, labels)
+}
+
+func (h hcClient) listAll(ctx context.Context, labels map[string]string) ([]listing, error) {
+	return h.listWith(ctx, []string{"ls", "--all", "--json"}, labels)
+}
+
+func (h hcClient) listWith(ctx context.Context, args []string, labels map[string]string) ([]listing, error) {
+	out, err := h.call(ctx, append(args, labelArgs("--label", labels)...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -98,17 +122,18 @@ func (h hcClient) children(ctx context.Context, parent string) ([]terminal, erro
 	if err != nil {
 		return nil, err
 	}
-	var children []terminal
+	return h.getEach(ctx, slices.DeleteFunc(terms, func(t listing) bool { return t.State != "live" || t.Parent != parent }))
+}
+
+func (h hcClient) getEach(ctx context.Context, terms []listing) ([]terminal, error) {
+	var found []terminal
 	var problems []error
 	for _, t := range terms {
-		if t.State != "live" || t.Parent != parent {
-			continue
-		}
 		if err := ctx.Err(); err != nil {
 			problems = append(problems, fmt.Errorf("sub-agent %s: interruption state check skipped: %w", t.Address, err))
 			continue
 		}
-		child, err := h.get(ctx, t.Address)
+		sub, err := h.get(ctx, t.Address)
 		if exitCode(err, 3) || exitCode(err, 11) {
 			continue
 		}
@@ -116,9 +141,10 @@ func (h hcClient) children(ctx context.Context, parent string) ([]terminal, erro
 			problems = append(problems, fmt.Errorf("sub-agent %s: could not check interruption state: %w", t.Address, err))
 			continue
 		}
-		children = append(children, child)
+		sub.Parent = t.Parent
+		found = append(found, sub)
 	}
-	return children, errors.Join(problems...)
+	return found, errors.Join(problems...)
 }
 
 const maxTerminalName = 32
@@ -140,11 +166,32 @@ func nextName(base string, terms []listing) string {
 	}
 }
 
-func (h hcClient) run(ctx context.Context, name, cwd string, labels map[string]string, command []string) (string, error) {
-	args := []string{"run", "--json", "--bg", "--outlive-parent", "--name", name, "--cwd", cwd}
-	args = append(args, labelArgs("--label", labels)...)
+type launch struct {
+	name, cwd, parent string
+	noParent          bool
+	labels            map[string]string
+	command           []string
+}
+
+func (l launch) args() []string {
+	var args []string
+	if l.parent != "" {
+		args = append(args, "--parent", l.parent)
+	}
+	if l.noParent {
+		args = append(args, "--no-parent")
+	}
+	if l.name != "" {
+		args = append(args, "--name", l.name)
+	}
+	args = append(args, "--cwd", l.cwd)
+	args = append(args, labelArgs("--label", l.labels)...)
 	args = append(args, "--")
-	out, err := h.call(ctx, append(args, command...)...)
+	return append(args, l.command...)
+}
+
+func (h hcClient) run(ctx context.Context, l launch) (string, error) {
+	out, err := h.call(ctx, append([]string{"run", "--json", "--bg", "--outlive-parent"}, l.args()...)...)
 	if err != nil {
 		return "", err
 	}

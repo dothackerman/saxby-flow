@@ -191,6 +191,24 @@
           "state": "live",
           "status": "done",
           "turn": 1
+        },
+        {
+          "address": "t9",
+          "agent": "sh",
+          "cwd": "/work",
+          "parent": "t1",
+          "state": "live",
+          "status": "done",
+          "turn": 1
+        },
+        {
+          "address": "t10",
+          "agent": "sh",
+          "cwd": "/work",
+          "parent": "t1",
+          "state": "live",
+          "status": "working",
+          "turn": 0
         }
       ]
     },
@@ -271,6 +289,283 @@
           "reason": "exited",
           "state": "finished",
           "turn": 0
+        },
+        {
+          "address": "t9",
+          "agent": "sh",
+          "cwd": "/work",
+          "parent": "t1",
+          "state": "live",
+          "status": "done",
+          "turn": 1
+        },
+        {
+          "address": "t10",
+          "agent": "sh",
+          "cwd": "/work",
+          "parent": "t1",
+          "state": "live",
+          "status": "working",
+          "turn": 0
+        }
+      ]
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "ls",
+      "--all",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "hidden_finished": 0,
+      "terminals": [
+        {
+          "address": "t1",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-lead",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 1
+        },
+        {
+          "address": "t2",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-sub",
+          "parent": "t1",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 1
+        },
+        {
+          "address": "t3",
+          "agent": "sleep",
+          "cwd": "/work",
+          "name": "sxfprobe-plain",
+          "reason": "exited",
+          "signal": 2,
+          "state": "finished",
+          "turn": 0
+        },
+        {
+          "address": "t4",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-blocked",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 0
+        },
+        {
+          "address": "t5",
+          "agent": "sleep",
+          "cwd": "/work",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 0
+        },
+        {
+          "address": "t6",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-brief",
+          "parent": "t1",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 1
+        },
+        {
+          "address": "t8",
+          "agent": "sh",
+          "cwd": "/work",
+          "exit_code": 7,
+          "name": "sxfprobe-exit",
+          "parent": "t1",
+          "reason": "exited",
+          "state": "finished",
+          "turn": 0
+        },
+        {
+          "address": "t9",
+          "agent": "sh",
+          "cwd": "/work",
+          "parent": "t1",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 1
+        },
+        {
+          "address": "t10",
+          "agent": "sh",
+          "cwd": "/work",
+          "parent": "t1",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 1
+        }
+      ]
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "ls",
+      "--all",
+      "--json",
+      "--label",
+      "issue=42",
+      "--label",
+      "lead=true"
+    ],
+    "exit": 0,
+    "stdout": {
+      "hidden_finished": 0,
+      "terminals": [
+        {
+          "address": "t1",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-lead",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 1
+        }
+      ]
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "ls",
+      "--all",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "hidden_finished": 0,
+      "terminals": [
+        {
+          "address": "t1",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-lead",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 1
+        },
+        {
+          "address": "t2",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-sub",
+          "parent": "t1",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 1
+        },
+        {
+          "address": "t3",
+          "agent": "sleep",
+          "cwd": "/work",
+          "name": "sxfprobe-plain",
+          "reason": "exited",
+          "signal": 2,
+          "state": "finished",
+          "turn": 0
+        },
+        {
+          "address": "t4",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-blocked",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 0
+        },
+        {
+          "address": "t5",
+          "agent": "sleep",
+          "cwd": "/work",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 0
+        },
+        {
+          "address": "t6",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-brief",
+          "parent": "t1",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 1
+        },
+        {
+          "address": "t8",
+          "agent": "sh",
+          "cwd": "/work",
+          "exit_code": 7,
+          "name": "sxfprobe-exit",
+          "parent": "t1",
+          "reason": "exited",
+          "state": "finished",
+          "turn": 0
+        },
+        {
+          "address": "t9",
+          "agent": "sh",
+          "cwd": "/work",
+          "parent": "t1",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 1
+        },
+        {
+          "address": "t10",
+          "agent": "sh",
+          "cwd": "/work",
+          "parent": "t1",
+          "reason": "server_stop",
+          "signal": 1,
+          "state": "finished",
+          "turn": 1
+        },
+        {
+          "address": "t11",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-lead",
+          "reason": "stopped_by_restart",
+          "state": "finished",
+          "turn": 1
+        },
+        {
+          "address": "t12",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-sub",
+          "parent": "t11",
+          "reason": "stopped_by_restart",
+          "state": "finished",
+          "turn": 1
         }
       ]
     },

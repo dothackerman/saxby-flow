@@ -4,6 +4,8 @@ A herdr terminal inherits the environment of the herdr core. A core started from
 
 Every lead agent and sub-agent starts through `sxf agent-env` in its own terminal. The command keeps the built-in names and the names supplied by the repo. It preserves their values, including the terminal's own `HC_*` variables, and replaces itself with the agent program. Both agent programs use the same rules.
 
+Because every agent starts through it, the launcher also writes the agent's `transcript` label (ADR 0006). It does so before it replaces itself, with the terminal's unfiltered environment. A label that cannot be written does not stop the agent.
+
 The process that starts the run reads `.sxf/config/env.md` once from its starting checkout, alongside the phase file. Each start command carries those names as arguments. The file holds names so each clone can share the same allow list in Git while values stay in the user's environment.
 
 ## Considered options

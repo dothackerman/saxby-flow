@@ -32,13 +32,11 @@ func (r *resumeReport) Unwrap() []error { return r.causes }
 
 func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase, address string, verdictDone bool) error {
 	report := &resumeReport{lines: []string{"phase " + phase + ": agent continuation incomplete"}}
-	instruction, err := instructionFiles.ReadFile("instructions/continue.md")
-	message := strings.TrimSpace(string(instruction))
+	var moved []move
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		report.fail("Sub-agent continuation skipped after cancellation", ctxErr)
-	} else if err != nil {
-		report.fail("Sub-agent continuation skipped. Could not read the continue message", err)
 	} else {
+		var err error
 		if !verdictDone {
 			err = s.hc.label(ctx, address, map[string]string{labelVerdict: ""})
 			if err != nil {
@@ -46,19 +44,17 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 			}
 		}
 		if err == nil {
-			children, err := s.hc.children(ctx, address)
-			if err != nil {
-				report.fail("Some or all sub-agent continuation attempts skipped because sxf could not check their state", err)
-			}
-			for _, child := range children {
-				s.continueSubAgent(ctx, report, child, message, verdictDone)
-			}
+			moved = s.continueSubAgents(ctx, report, address, verdictDone)
 		}
 	}
 	if verdictDone {
 		report.add("Lead agent " + address + ": Phase verdict is done. Skipped the continue message.")
 	} else {
-		s.continueLead(ctx, report, address, message)
+		if message, err := continueMessage("", moved); err != nil {
+			report.fail("Lead agent "+address+": Could not write the continue message", err)
+		} else {
+			s.continueLead(ctx, report, address, message)
+		}
 	}
 	if !report.incomplete {
 		return nil
@@ -173,6 +169,17 @@ func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeRep
 		report.fail(subject+": Could not restore the interruption label for retry", err)
 		report.add("If the sub-agent still needs a continue message, restore the label with " + markSubAgentReady(address) + " before retrying --resume.")
 	}
+}
+
+type move struct{ Old, New string }
+
+func continueMessage(leadNow string, moved []move) (string, error) {
+	var b strings.Builder
+	err := instructions.ExecuteTemplate(&b, "continue.md", struct {
+		LeadNow string
+		Moved   []move
+	}{leadNow, moved})
+	return strings.TrimSpace(b.String()), err
 }
 
 func inspectSubAgent(address string, verdictDone bool) string {
