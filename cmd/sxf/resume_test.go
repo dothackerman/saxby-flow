@@ -379,7 +379,11 @@ func TestResumeReportsCancellationAndPreservesPendingAttempt(t *testing.T) {
 
 func TestResumeReportsSubmissionsWhenLeadStateCheckFails(t *testing.T) {
 	hc, resume := resumeTestPhase(t, "done")
-	hc.breaks("hc get lead --json", errors.New("get failed"))
+	hc.onCall(func(call string) {
+		if call == "hc label b interrupted=" {
+			hc.breaks("hc get lead --json", errors.New("get failed"))
+		}
+	})
 	err := resume(t.Context())
 	checkResumeReport(t, err,
 		"Sub-agent a: Herdr submitted the continue message",

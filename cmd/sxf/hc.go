@@ -54,17 +54,18 @@ type listing struct {
 }
 
 type terminal struct {
-	Address   string
-	Name      string
-	Parent    string
-	Cwd       string
-	State     string
-	Reason    string
-	Argv      []string
-	Status    struct{ State, Msg, Kind string }
-	Labels    map[string]string
-	CreatedMS int64 `json:"created_ms"`
-	Reported  bool
+	Address       string
+	Name          string
+	Parent        string
+	Cwd           string
+	State         string
+	Reason        string
+	Argv          []string
+	Status        struct{ State, Msg, Kind string }
+	Labels        map[string]string
+	CreatedMS     int64 `json:"created_ms"`
+	DieWithParent bool  `json:"die_with_parent"`
+	Reported      bool
 }
 
 func lost(state, reason string) bool {
@@ -167,14 +168,17 @@ func nextName(base string, terms []listing) string {
 }
 
 type launch struct {
-	name, cwd, parent string
-	noParent          bool
-	labels            map[string]string
-	command           []string
+	name, cwd, parent       string
+	noParent, dieWithParent bool
+	labels                  map[string]string
+	command                 []string
 }
 
 func (l launch) args() []string {
 	var args []string
+	if !l.dieWithParent || l.noParent {
+		args = append(args, "--outlive-parent")
+	}
 	if l.parent != "" {
 		args = append(args, "--parent", l.parent)
 	}
@@ -191,7 +195,7 @@ func (l launch) args() []string {
 }
 
 func (h hcClient) run(ctx context.Context, l launch) (string, error) {
-	out, err := h.call(ctx, append([]string{"run", "--json", "--bg", "--outlive-parent"}, l.args()...)...)
+	out, err := h.call(ctx, append([]string{"run", "--json", "--bg"}, l.args()...)...)
 	if err != nil {
 		return "", err
 	}
@@ -263,6 +267,8 @@ func (h hcClient) placeTab(ctx context.Context, address string) (bool, error) {
 }
 
 type waitResult struct {
+	ExitCode       *int `json:"exit_code"`
+	Signal         *int
 	Reason, Status string
 	Turn           int
 }

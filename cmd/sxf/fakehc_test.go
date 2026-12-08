@@ -992,13 +992,15 @@ func (e *fakeEntry) endReason() string {
 	return e.reason
 }
 
+func (e *fakeEntry) matchesEnd(c map[string]any) bool {
+	recorded, _ := c["reason"].(string)
+	return c["state"] == e.state && recorded == e.endReason()
+}
+
 func (f *fakeHC) listEntry(b *builder, e *fakeEntry) map[string]any {
 	reason := e.endReason()
 	m := b.pick(b.elements("terminals"), "a "+e.state+" terminal "+reason,
-		func(c map[string]any) bool {
-			recorded, _ := c["reason"].(string)
-			return c["state"] == e.state && recorded == reason
-		})
+		e.matchesEnd)
 	const path = "terminals.*"
 	if reason != "" {
 		b.set(m, path, "reason", reason)
@@ -1069,13 +1071,9 @@ func (f *fakeHC) terminalDocument(command string, e *fakeEntry) (map[string]any,
 	b := &builder{t: f.t, r: f.recordings[command]}
 	reported := e.status != ""
 	reason := e.endReason()
-	sameEnd := func(c map[string]any) bool {
-		recorded, _ := c["reason"].(string)
-		return c["state"] == e.state && recorded == reason
-	}
 	m := b.pick(b.documents(), "a "+e.state+" terminal",
-		func(c map[string]any) bool { return sameEnd(c) && c["reported"] == reported },
-		sameEnd,
+		func(c map[string]any) bool { return e.matchesEnd(c) && c["reported"] == reported },
+		e.matchesEnd,
 		func(c map[string]any) bool { return c["state"] == e.state && c["reported"] == reported },
 		func(c map[string]any) bool { return c["state"] == e.state })
 	b.set(m, "", "address", e.address)

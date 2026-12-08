@@ -33,12 +33,15 @@ func rolloutFixture(t *testing.T, name string) string {
 func TestCodexTranscriptIsTheOneThatIsNotTheApprovalReviewers(t *testing.T) {
 	main, reviewer := rolloutFixture(t, mainRollout), rolloutFixture(t, reviewerRollout)
 	missing := filepath.Join(t.TempDir(), oldRollout)
+	partial := filepath.Join(t.TempDir(), reviewerRollout)
+	put(t, partial, `{"type":"session_meta","payload":`, 0o600)
 	for _, tc := range []struct {
 		name  string
 		files []string
 		want  string
 	}{
 		{name: "nothing open"},
+		{name: "partial reviewer metadata", files: []string{partial}},
 		{name: "other files", files: []string{"/home/dev/.codex/state_5.sqlite", main + ".zst", "pipe:[12]"}},
 		{name: "agent and reviewer", files: []string{reviewer, main}, want: "codex:01a2560f-0d80-7201-aac4-56188530b6b6"},
 		{name: "reviewer alone", files: []string{reviewer}},
@@ -174,6 +177,7 @@ func TestLauncherWatchesANewCodexTranscript(t *testing.T) {
 	}
 	put(t, filepath.Join(dir, "codex"), "#!/bin/sh\nexec 9>>\"$TRANSCRIPT\"\n/bin/sleep 3\n", 0o755)
 	transcript := filepath.Join(dir, mainRollout)
+	put(t, transcript, `{"type":"session_meta","payload":{"source":"cli","thread_source":"user"}}`+"\n", 0o600)
 	for _, tc := range []struct {
 		args []string
 		want string

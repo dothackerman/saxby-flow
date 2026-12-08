@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -291,5 +292,121 @@ func TestResumeDoesNotReviveAgentsThatExited(t *testing.T) {
 	const want = "no live lead agent for this run. Start a fresh lead with --resume <phase>"
 	if err == nil || err.Error() != want || len(l.hc.runCommands()) != 0 {
 		t.Errorf("resume error = %v, started %q", err, l.hc.runCommands())
+	}
+}
+
+func TestResumeHoldsBackRevivalWhenALiveChildCannotBeChecked(t *testing.T) {
+	l := newLostRun(t)
+	l.hc.stopHerdr("server_stop")
+	l.hc.add(fakeTerm{
+		address: "hand", parent: "t1", cwd: l.run.Worktree, status: "idle",
+		labels: map[string]string{"interrupted": "ready", "transcript": subTranscript},
+	})
+	l.hc.breaks("hc get hand --json", errors.New("read failed"))
+	l.hc.expect(startsIdle("t4"))
+	checkResumeReport(t, l.resume(t), "could not check interruption state: read failed",
+		"Lead agent t4: Continue message skipped")
+	if got := len(l.hc.runCommands()); got != 1 || l.hc.term("t2").labels["interrupted"] != "ready" {
+		t.Fatalf("started %d agents while a possible replacement was unreadable", got)
+	}
+}
+
+const (
+	codexLeadTranscript = "codex:01a2560f-0d80-7201-aac4-56188530b6b6"
+	codexSubTranscript  = "codex:01a2560f-3c43-7a13-84ce-ffd5ac960932"
+)
+
+func codexArgv(words ...string) []string {
+	return append([]string{"/repo/sxf", "agent-env", "GOFLAGS", "--", "codex"}, words...)
+}
+
+func codexFlags() []string {
+	return []string{
+		"--no-daemon", "--approve-for-me", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high",
+		"-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true",
+		"-c", `sandbox_workspace_write.writable_roots=["/repo/.git"]`,
+	}
+}
+
+func revivedCodexArgv(transcript string) []string {
+	return codexArgv(append([]string{"resume", strings.TrimPrefix(transcript, "codex:")}, codexFlags()...)...)
+}
+
+func TestResumeRevivesALostCodexLeadAgentAndItsSubAgent(t *testing.T) {
+	l := newLostRun(t)
+	l.hc.add(fakeTerm{
+		address: "lead", name: "run7-review", cwd: l.run.Worktree, createdMS: 20,
+		argv:   codexArgv(append(codexFlags(), "$sxf-code-review abc123")...),
+		labels: map[string]string{"issue": "7", "phase": "review", "lead": "true", "transcript": codexLeadTranscript},
+	})
+	l.hc.add(fakeTerm{
+		address: "sub", parent: "lead", name: "run7-reviewer", cwd: l.run.Worktree, argv: codexArgv(codexFlags()...),
+		labels: map[string]string{"interrupted": "ready", "transcript": codexSubTranscript},
+	})
+	l.hc.stopHerdr("stopped_by_restart")
+	l.hc.expect(startsIdle("t4"), startsIdle("t5"), turnEnds("t4", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{revivedCodexArgv(codexLeadTranscript), revivedCodexArgv(codexSubTranscript)}
+	if got := l.hc.runCommands(); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("started %q, want %q", got, want)
+	}
+	if got := l.hc.sent("t4"); !slices.Equal(got, []string{"Continue your interrupted task. Sub-agents moved to new terminals: sub is now t5."}) {
+		t.Errorf("messages to the revived lead = %q", got)
+	}
+	if got := l.hc.sent("t5"); len(got) != 1 || !strings.Contains(got[0], "lead agent is now terminal t4") {
+		t.Errorf("messages to the revived sub-agent = %q", got)
+	}
+}
+
+func TestResumeRetainsTheLostLeadUntilTheReplacementIsReady(t *testing.T) {
+	l := newLostRun(t)
+	l.hc.stopHerdr("server_stop")
+	l.hc.expect(silent("t4"))
+	checkResumeReport(t, l.resume(t), "the revived lead agent is not ready", "./sxf ticket 7 --resume review")
+	if l.hc.term("t1").labels["lead"] != "true" {
+		t.Fatal("cleared the lost lead before the replacement was ready")
+	}
+	l.hc.expect(startsIdle("t4"), startsIdle("t5"), turnEnds("t4", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(l.hc.runCommands()); got != 2 || l.hc.term("t1").labels["lead"] != "" {
+		t.Fatalf("started %d agents, old lead labels = %v", got, l.hc.term("t1").labels)
+	}
+}
+
+func TestWorkingLeadGetsTheMovedAddresses(t *testing.T) {
+	l := newLostRun(t)
+	l.hc.stopHerdr("server_stop")
+	l.hc.onCall(func(call string) {
+		if call == "hc label t5 interrupted=" {
+			l.hc.behave("t4", "working")
+		}
+	})
+	l.hc.expect(startsIdle("t4"), startsIdle("t5"), turnEnds("t4", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.hc.sent("t4"); len(got) != 1 || !strings.Contains(got[0], "t2 is now t5") {
+		t.Fatalf("lead messages = %q", got)
+	}
+}
+
+func TestRevivalPreservesAChildsLifetime(t *testing.T) {
+	l := newLostRun(t)
+	old, err := l.hc.client().get(t.Context(), "t2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.DieWithParent = true
+	revival, err := l.hc.supervisor(discardOutput()).revival(t.Context(), old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revival.parent = "t4"
+	if args := revival.args(); slices.Contains(args, "--outlive-parent") || !slices.Contains(args, "--parent") {
+		t.Fatalf("expected the revived child to end with its parent: %q", args)
 	}
 }

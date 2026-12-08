@@ -62,6 +62,8 @@ func watchCodex(ctx context.Context, args []string, hc hcClient, out *terminalOu
 }
 
 func labelCodexTranscript(ctx context.Context, hc hcClient, out *terminalOutput, address string, codex codexProcess, pause func(context.Context, time.Duration) error) {
+	ctx, cancel := context.WithTimeout(ctx, codexWatchLimit)
+	defer cancel()
 	var problem error
 	for range int(codexWatchLimit / codexWatchInterval) {
 		if !codex.running() {
@@ -76,6 +78,9 @@ func labelCodexTranscript(ctx context.Context, hc hcClient, out *terminalOutput,
 			return
 		}
 		if pause(ctx, codexWatchInterval) != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				break
+			}
 			return
 		}
 	}
@@ -112,40 +117,48 @@ func codexTranscript(openForWriting []string) string {
 		if match == nil {
 			continue
 		}
-		if reviewer, err := isApprovalReviewer(path); err == nil && !reviewer {
+		if isAgentTranscript(path) {
 			return codexTranscriptPrefix + match[1]
 		}
 	}
 	return ""
 }
 
-func isApprovalReviewer(path string) (bool, error) {
+func isAgentTranscript(path string) bool {
 	file, err := os.Open(path)
 	if err != nil {
-		return false, err
+		return false
 	}
 	defer func() { _ = file.Close() }()
 	reader := bufio.NewReader(file)
 	for range linesBeforeFirstPrompt {
 		line, err := reader.ReadBytes('\n')
 		if err != nil {
-			break
+			return false
 		}
 		var entry struct {
+			Type    string
 			Payload struct {
-				Role    string
-				Content []struct{ Text string }
+				ThreadSource string `json:"thread_source"`
+				Role         string
+				Content      []struct{ Text string }
 			}
 		}
 		if json.Unmarshal(line, &entry) != nil {
 			continue
 		}
+		if entry.Type == "session_meta" && entry.Payload.ThreadSource != "" {
+			return entry.Payload.ThreadSource == "user"
+		}
 		message := entry.Payload
-		if message.Role == "user" && len(message.Content) > 0 && strings.HasPrefix(message.Content[0].Text, approvalReviewerPrompt) {
-			return true, nil
+		if message.Role == "user" && len(message.Content) > 0 {
+			prompt := strings.TrimSpace(message.Content[0].Text)
+			if prompt != "" && !strings.HasPrefix(prompt, "<") && !strings.HasPrefix(prompt, "# AGENTS.md instructions") {
+				return !strings.HasPrefix(prompt, approvalReviewerPrompt)
+			}
 		}
 	}
-	return false, nil
+	return false
 }
 
 func procWritableFiles(proc string, pid int) ([]string, error) {
@@ -157,14 +170,14 @@ func procWritableFiles(proc string, pid int) ([]string, error) {
 	var files []string
 	for _, fd := range fds {
 		path, err := os.Readlink(filepath.Join(dir, "fd", fd.Name()))
-		if err == nil && writable(filepath.Join(dir, "fdinfo", fd.Name())) {
+		if err == nil && descriptorOpenForWriting(filepath.Join(dir, "fdinfo", fd.Name())) {
 			files = append(files, path)
 		}
 	}
 	return files, nil
 }
 
-func writable(fdinfo string) bool {
+func descriptorOpenForWriting(fdinfo string) bool {
 	info, err := os.ReadFile(fdinfo)
 	if err != nil {
 		return false

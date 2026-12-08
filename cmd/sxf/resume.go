@@ -53,7 +53,7 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 		if message, err := continueMessage("", moved); err != nil {
 			report.fail("Lead agent "+address+": Could not write the continue message", err)
 		} else {
-			s.continueLead(ctx, report, address, message)
+			s.continueLead(ctx, report, address, message, len(moved) > 0)
 		}
 	}
 	if !report.incomplete {
@@ -190,7 +190,7 @@ func inspectSubAgent(address string, verdictDone bool) string {
 	return inspect + " If you confirm it still needs a continue message, use " + markSubAgentReady(address) + " and retry --resume."
 }
 
-func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport, address, message string) {
+func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport, address, message string, hasMoves bool) {
 	subject := "Lead agent " + address
 	if err := ctx.Err(); err != nil {
 		report.fail(subject+": continue message skipped after cancellation", err)
@@ -221,7 +221,7 @@ func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport,
 		report.leadCommand = "Open the lead agent: hc attach " + address
 		return
 	}
-	if lead.Status.State == "working" {
+	if lead.Status.State == "working" && !hasMoves {
 		return
 	}
 	sendErr := s.hc.send(ctx, address, message)

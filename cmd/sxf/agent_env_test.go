@@ -219,12 +219,8 @@ func TestLauncherRetriesTheTranscriptLabelOnce(t *testing.T) {
 	}
 }
 
-func TestLauncherOutsideHerdrOrForCodexCallsNoHC(t *testing.T) {
+func TestLauncherOutsideHerdrCallsNoHC(t *testing.T) {
 	hc := newFakeHC(t)
-	codex := []string{"codex", "--no-daemon", "-m", "gpt-test"}
-	if got := launchCommand(t.Context(), hc.client(), discardOutput(), "t2", codex); !slices.Equal(got, codex) {
-		t.Errorf("codex command = %q, want %q", got, codex)
-	}
 	got := launchCommand(t.Context(), hc.client(), discardOutput(), "", []string{"claude"})
 	if len(got) != 3 || got[1] != "--session-id" {
 		t.Errorf("command outside herdr = %q", got)

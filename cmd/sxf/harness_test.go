@@ -2,32 +2,33 @@ package main
 
 import (
 	"regexp"
+	"slices"
 	"testing"
 )
 
 var claudeTranscript = regexp.MustCompile(`^claude:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-func TestLeadAgentStartsWithItsTranscriptLabel(t *testing.T) {
+func TestCodexResumeCommand(t *testing.T) {
+	const id = "01a2560f-0d80-7201-aac4-56188530b6b6"
 	for _, tc := range []struct {
-		name  string
-		lead  model
-		label *regexp.Regexp
+		name           string
+		recorded, want []string
 	}{
-		{"claude", model{"opus-5.5", "medium"}, claudeTranscript},
-		{"codex", model{"gpt-6.2-sol", "high"}, regexp.MustCompile(`^$`)},
+		{"already resumed", revivedCodexArgv(codexLeadTranscript), revivedCodexArgv(codexLeadTranscript)},
+		{
+			"long and joined options",
+			codexArgv("--model=gpt-test", "--config", "a=b", "--config=c=d", "prompt"),
+			codexArgv("resume", id, "--model=gpt-test", "--config", "a=b", "--config=c=d"),
+		},
+		{name: "unknown option", recorded: codexArgv("--search")},
+		{name: "unknown subcommand", recorded: codexArgv("exec", "task")},
+		{name: "value missing", recorded: codexArgv("-m")},
+		{name: "resume without an ID", recorded: codexArgv("resume")},
+		{name: "claude program", recorded: claudeArgv(leadTranscript)},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			hc := newFakeHC(t)
-			hc.expect(turnEnds("t1", "done").label("verdict", "done"))
-			run := runInfo{Issue: "7", Worktree: realTempDir(t), Executable: "/repo/sxf"}
-			gitTest(t, run.Worktree, "init")
-			p := phase{Name: "implement", Skill: "sxf-implement", Lead: tc.lead}
-			if err := hc.supervisor(discardOutput()).runPhase(t.Context(), run, p, ""); err != nil {
-				t.Fatal(err)
-			}
-			if got := hc.term("t1").labels["transcript"]; !tc.label.MatchString(got) {
-				t.Errorf("transcript label = %q, want %s", got, tc.label)
-			}
-		})
+		got, err := resumeCommand(tc.recorded, codexLeadTranscript)
+		if !slices.Equal(got, tc.want) || (err == nil) != (tc.want != nil) {
+			t.Errorf("%s: resumeCommand = %q, %v, want %q", tc.name, got, err, tc.want)
+		}
 	}
 }

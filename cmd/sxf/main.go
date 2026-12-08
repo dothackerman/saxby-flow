@@ -11,17 +11,9 @@ import (
 var version = "dev"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "agent-env" {
-		out := newTerminalOutput(time.Now)
-		if err := execAgent(os.Args[2:], newHCClient(), out); err != nil {
-			out.plainError(err)
-			os.Exit(1)
-		}
-		return
-	}
 	out := newTerminalOutput(time.Now)
-	if len(os.Args) > 1 && os.Args[1] == codexWatcherCommand {
-		if err := watchCodex(context.Background(), os.Args[2:], newHCClient(), out); err != nil {
+	if handled, err := runAgentCommand(os.Args[1:], newHCClient(), out); handled {
+		if err != nil {
 			out.plainError(err)
 			os.Exit(1)
 		}

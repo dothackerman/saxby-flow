@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -18,8 +19,10 @@ const (
 	codexTranscriptPrefix  = "codex:"
 )
 
+func (m model) usesCodex() bool { return codexModel.MatchString(m.Name) }
+
 func (m model) command(gitDir string) []string {
-	if codexModel.MatchString(m.Name) {
+	if m.usesCodex() {
 		roots, _ := json.Marshal([]string{gitDir})
 		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "sandbox_workspace_write.writable_roots=" + string(roots)}
 	}
@@ -27,14 +30,14 @@ func (m model) command(gitDir string) []string {
 }
 
 func (m model) skillSigil() string {
-	if codexModel.MatchString(m.Name) {
+	if m.usesCodex() {
 		return "$"
 	}
 	return "/"
 }
 
 func (m model) newTranscript() string {
-	if codexModel.MatchString(m.Name) {
+	if m.usesCodex() {
 		return ""
 	}
 	return claudeTranscriptPrefix + newUUID()
@@ -193,4 +196,60 @@ func newUUID() string {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func launchCommand(ctx context.Context, hc hcClient, out *terminalOutput, address string, command []string) []string {
+	if !isClaude(command) {
+		if address != "" && codexChoosesTranscript(command) {
+			if err := startCodexWatcher(out, address); err != nil {
+				out.plainError(fmt.Errorf("warning: this terminal gets no transcript label: %w", err))
+			}
+		}
+
+		return command
+	}
+	var term terminal
+	if address != "" {
+		var err error
+		if term, err = hc.get(ctx, address); err != nil {
+			out.plainError(fmt.Errorf("warning: could not read terminal %s, so the agent gets no name: %w", address, err))
+		}
+	}
+	if !claudeChoosesTranscript(command) {
+		return claudeCommand(command, "", term.Name)
+	}
+	if id, labelled := strings.CutPrefix(term.Labels[labelTranscript], claudeTranscriptPrefix); labelled {
+		return claudeCommand(command, id, term.Name)
+	}
+	id := newUUID()
+	if address != "" {
+		writeTranscriptLabel(ctx, hc, out, address, claudeTranscriptPrefix+id)
+	}
+	return claudeCommand(command, id, term.Name)
+}
+
+func (t terminal) resumedTranscript() bool {
+	command, err := resumeCommand(t.Argv, t.Labels[labelTranscript])
+	return err == nil && slices.Equal(command, t.Argv)
+}
+
+func (run runInfo) leadCommand(m model, prompt string, labels map[string]string) []string {
+	command := run.agentCommand(m)
+	if transcript := m.newTranscript(); transcript != "" {
+		labels[labelTranscript] = transcript
+		command = append(command, "--session-id", strings.TrimPrefix(transcript, claudeTranscriptPrefix))
+	}
+	return append(command, prompt)
+}
+
+func runAgentCommand(args []string, hc hcClient, out *terminalOutput) (bool, error) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "agent-env":
+			return true, execAgent(args[1:], hc, out)
+		case codexWatcherCommand:
+			return true, watchCodex(context.Background(), args[1:], hc, out)
+		}
+	}
+	return false, nil
 }

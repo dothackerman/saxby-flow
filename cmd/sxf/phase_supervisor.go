@@ -66,8 +66,6 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 			}
 			return stop.report(run, p.Name, address)
 		}
-	} else if address, err = s.reviveLead(ctx, run, p, address); err != nil {
-		return err
 	}
 	defer func() {
 		if ctx.Err() != nil {
@@ -81,6 +79,11 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 			}
 		}
 	}()
+	if !fresh {
+		if address, err = s.reviveLead(ctx, run, p, address); err != nil {
+			return err
+		}
+	}
 	s.output.say("phase %s: lead agent %s. Open it with hc attach %s", p.Name, address, address)
 	if fresh {
 		s.announce(ctx, run, p, address)
@@ -110,21 +113,13 @@ func (s phaseSupervisor) start(ctx context.Context, p phase, run runInfo) (strin
 	name := nextName("run"+run.Issue+"-"+p.Name, terms)
 	labels := phaseLabels(run, p)
 	labels[labelLead] = "true"
-	if transcript := p.Lead.newTranscript(); transcript != "" {
-		labels[labelTranscript] = transcript
-	}
-	command := append(run.agentCommand(p.Lead), prompt)
+	command := run.leadCommand(p.Lead, prompt, labels)
 	if err := ctx.Err(); err != nil {
 		return "", &phaseStop{reason: leadPreparationFailed, cause: err}
 	}
-	starting, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	address, err := s.hc.run(starting, launch{name: name, cwd: run.Worktree, labels: labels, command: command})
+	address, err := s.startTerminal(ctx, launch{name: name, cwd: run.Worktree, labels: labels, command: command})
 	if err != nil {
 		return "", &phaseStop{reason: leadLaunchFailed, cause: err}
-	}
-	if address == "" {
-		return "", &phaseStop{reason: leadLaunchFailed, cause: errors.New("hc run returned no lead agent address")}
 	}
 	return address, nil
 }
@@ -347,4 +342,17 @@ func checkClean(ctx context.Context, worktree string) *phaseStop {
 		return &phaseStop{reason: worktreeDirty}
 	}
 	return nil
+}
+
+func (s phaseSupervisor) startTerminal(ctx context.Context, l launch) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	starting, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	address, err := s.hc.run(starting, l)
+	if err == nil && address == "" {
+		err = errors.New("hc run returned no address")
+	}
+	return address, err
 }

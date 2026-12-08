@@ -82,30 +82,6 @@ func builtinEnv(name string) bool {
 	return strings.HasPrefix(name, "LC_") || strings.HasPrefix(name, "XDG_") || strings.HasPrefix(name, "HC_")
 }
 
-func launchCommand(ctx context.Context, hc hcClient, out *terminalOutput, address string, command []string) []string {
-	if !isClaude(command) {
-		return command
-	}
-	var term terminal
-	if address != "" {
-		var err error
-		if term, err = hc.get(ctx, address); err != nil {
-			out.plainError(fmt.Errorf("warning: could not read terminal %s, so the agent gets no name: %w", address, err))
-		}
-	}
-	if !claudeChoosesTranscript(command) {
-		return claudeCommand(command, "", term.Name)
-	}
-	if id, labelled := strings.CutPrefix(term.Labels[labelTranscript], claudeTranscriptPrefix); labelled {
-		return claudeCommand(command, id, term.Name)
-	}
-	id := newUUID()
-	if address != "" {
-		writeTranscriptLabel(ctx, hc, out, address, claudeTranscriptPrefix+id)
-	}
-	return claudeCommand(command, id, term.Name)
-}
-
 func writeTranscriptLabel(ctx context.Context, hc hcClient, out *terminalOutput, address, transcript string) {
 	write := func() error { return hc.label(ctx, address, map[string]string{labelTranscript: transcript}) }
 	if write() == nil {
@@ -135,11 +111,6 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	defer cancel()
 	address := os.Getenv("HC_TERMINAL_ID")
 	command = launchCommand(ctx, hc, out, address, command)
-	if address != "" && codexChoosesTranscript(command) {
-		if err := startCodexWatcher(out, address); err != nil {
-			out.plainError(fmt.Errorf("warning: this terminal gets no transcript label: %w", err))
-		}
-	}
 	if err := syscall.Exec(path, command, agentEnvironment(os.Environ(), names)); err != nil {
 		return fmt.Errorf("exec %s: %w", path, err)
 	}
