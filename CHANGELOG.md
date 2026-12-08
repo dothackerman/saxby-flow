@@ -4,6 +4,10 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- macOS support on Apple silicon and Intel. The installer picks the binary for the system and checks it with `shasum` when `sha256sum` is missing.
+
 ## [0.1.1] - 2026-12-06
 
 ### Added

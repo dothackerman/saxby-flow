@@ -29,7 +29,7 @@ Commit and push what it wrote. A run works on a fresh copy of the repo from GitH
 - Both Claude Code and Codex. Open the repo once in each before the first run, so the tool's "trust this folder" question is answered.
 - A repo on GitHub, with the work described in GitHub issues.
 
-Version 0.1.0 supports Linux on amd64.
+saxby-flow runs on Linux on amd64 and on macOS, on Apple silicon or Intel.
 
 ## First run
 

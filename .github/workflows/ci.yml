@@ -53,3 +53,14 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: ./lint.sh --check
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: sh -n install.sh
