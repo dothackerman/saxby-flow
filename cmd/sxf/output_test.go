@@ -183,7 +183,9 @@ func TestDevNullIsNotATerminal(t *testing.T) {
 		t.Skip(err)
 	}
 	defer func() { _ = pty.Close() }()
-	if !isTerminal(pty) {
+	follower := openPTYFollower(t, pty)
+	defer func() { _ = follower.Close() }()
+	if !isTerminal(follower) {
 		t.Error("a pseudo terminal is not a terminal")
 	}
 }

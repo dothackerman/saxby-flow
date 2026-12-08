@@ -27,7 +27,7 @@ func leadLaunches(calls []string) []string {
 
 func TestRunThroughCLI(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "")
-	tmp := t.TempDir()
+	tmp := realTempDir(t)
 	root := filepath.Join(tmp, "repo")
 	gitTest(t, tmp, "init", "--bare", "-b", "main", "origin")
 	gitTest(t, tmp, "clone", "origin", "repo")
@@ -292,7 +292,7 @@ func checkEnvSummary(t *testing.T, output string, names []string) {
 }
 
 func TestRunPreparationProgress(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := realTempDir(t)
 	seed := filepath.Join(tmp, "seed")
 	gitTest(t, tmp, "init", "--bare", "-b", "trunk", "origin")
 	gitTest(t, tmp, "clone", "origin", "seed")
@@ -356,7 +356,7 @@ esac
 		{name: "env directory", kind: "ticket", wantErr: "env.md: is a directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := realTempDir(t)
 			root := filepath.Join(dir, "repo")
 			gitTest(t, dir, "clone", filepath.Join(tmp, "origin"), "repo")
 			worktree := root + "-worktrees/issue-7"
