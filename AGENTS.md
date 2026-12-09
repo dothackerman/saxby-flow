@@ -2,6 +2,8 @@
 
 Before committing Go changes, run `./lint.sh`. It formats the code and lints it; commit what it changed.
 
+`README.md` says how sxf works now. `CHANGELOG.md` says what is different in a version, for someone who upgrades.
+
 ## Agent skills
 
 ### Issue tracker
