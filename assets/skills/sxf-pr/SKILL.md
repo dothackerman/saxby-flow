@@ -173,4 +173,6 @@ The blast radius is the potential impact or scope of the changes introduced by t
 
 ## Finish
 
+Follow the repository's verification instructions for the current phase.
+
 Push, then mark the PR ready for review.
