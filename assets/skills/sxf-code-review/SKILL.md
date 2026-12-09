@@ -1,14 +1,14 @@
 ---
 name: sxf-code-review
-description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
+description: "Review the changes of a run since its base ref along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the issue of the run asked for?). Runs both reviews in parallel sub-agents, fixes what they find, and pushes."
 ---
 
-Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
+Two-axis review of the diff between `HEAD` and the base ref of the run:
 
 - **Standards**: does the code conform to this repo's documented coding standards?
 - **Spec**: does the code faithfully implement the originating issue / spec?
 
-Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. Start every sub-agent with a fresh context window.
+Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings and fixes them. Start every sub-agent with a fresh context window.
 
 The issue tracker is GitHub issues, used through the `gh` CLI.
 
@@ -16,7 +16,7 @@ The issue tracker is GitHub issues, used through the `gh` CLI.
 
 ### 1. Pin the fixed point
 
-Whatever the user said is the fixed point (a commit SHA, branch name, tag, `main`, `HEAD~5`, etc.). If they didn't specify one, ask for it.
+The fixed point is the base ref of the run, which your prompt names.
 
 Capture the diff command once: `git diff <fixed-point>...HEAD` (three-dot, so the comparison is against the merge-base). Also note the list of commits via `git log <fixed-point>..HEAD --oneline`.
 
@@ -24,12 +24,7 @@ Before going further, confirm the fixed point resolves (`git rev-parse <fixed-po
 
 ### 2. Identify the spec source
 
-Look for the originating spec, in this order:
-
-1. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.), fetched via the workflow in the tracker doc.
-2. A path the user passed as an argument.
-3. A spec file under `docs/`, `specs/`, or `.scratch/` matching the branch name or feature.
-4. If nothing is found, ask the user where the spec is. If they say there isn't one, the **Spec** sub-agent will skip and report "no spec available".
+The spec is the issue of the run, with its sub-issues if it has any. Fetch them with `gh`. Issue references in the commit messages (`#123`, `Closes #45`) can point to more of the spec.
 
 ### 3. Identify the standards sources
 
@@ -57,7 +52,7 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 
 ### 4. Spawn both sub-agents in parallel
 
-Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
+Start both sub-agents together, and aggregate the reports they send.
 
 **Standards sub-agent prompt** should include:
 
@@ -71,13 +66,19 @@ Issue both sub-agent calls together, in the foreground, and aggregate the report
 - The path or fetched contents of the spec.
 - The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. Under 400 words."
 
-If the spec is missing, skip the Spec sub-agent and note this in the final report.
+Tell each reviewer to end its report, outside the word limit, with a list of every file changed since the base ref marked as reviewed or skipped with a reason; reviewed files may be grouped by folder, and each skipped file is named on its own.
 
 ### 5. Aggregate
+
+Compare each reviewer's file list with the files changed since the base ref, personally review on both axes any file a reviewer omits or skips for a reason other than being generated, vendored, binary, or a lock file, handle any findings as usual, and keep the lists to your final message.
 
 Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings, because the two axes are deliberately separate (see _Why two axes_).
 
 End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes: that's the reranking the separation exists to prevent.
+
+### 6. Fix
+
+Fix what the review finds, run the tests, commit, and push. Post the judgement calls that you declined as one PR comment.
 
 ## Why two axes
 

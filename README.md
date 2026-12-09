@@ -22,6 +22,12 @@ The install writes into your repo:
 
 Commit and push what it wrote. A run works on a fresh copy of the repo from GitHub and only sees what is there.
 
+## Upgrade
+
+An upgrade is a new run of the installer. The installer replaces the shipped `sxf-*` skills and leaves existing config files in `.sxf/config/` in place. To keep your own edits of a shipped skill, apply them again after the upgrade.
+
+Commit and push what the installer wrote before the next run. A run uses the skills that are on GitHub, so a run that starts before you push uses the old skills.
+
 ## Prerequisites
 
 - `git`, and the GitHub CLI `gh`, logged in.
@@ -55,6 +61,17 @@ During a run, saxby-flow and its agents:
 - never merge the pull request and never push to your default branch.
 
 Each phase names a skill and the models to use. Edit the two files to change models, or to add a phase of your own with a skill from your repo.
+
+## What a phase does
+
+The skill of a phase says what its lead agent does. sxf calls the skill with no argument and adds only the text that every lead agent gets: the issue, the run branch, the base ref, the worktrees folder, the rules for herdr terminals and sub-agents, the sub-agent commands of the phase's roles, and the request for a phase verdict. To change what a phase does, edit its skill or name another one.
+
+A run depends on these things, whatever skills your repo uses. sxf does not check them, and a skill that drops one makes a later phase or a resume fail:
+
+- The issue of the run stays open.
+- The pull request of the run branch closes that issue. sxf finds the run branch through it.
+- Ticket branches are linked to their tickets and deleted at clean-up.
+- Ticket worktrees are outside the run worktree.
 
 ## Environment variables
 
@@ -141,4 +158,4 @@ A Codex agent gets its `transcript` label after its first prompt, because Codex 
 
 ## Credits
 
-The `sxf-*` skills are copies of skills from [mattpocock/skills](https://github.com/mattpocock/skills) by Matt Pocock, with a few lines changed to fit the workflow. Each skill folder has a `NOTICE.md` that names its origin, lists the changes, and carries the original licence. The `sxf-pr` skill also credits the `show-me` skill from [humanlayer/skills](https://github.com/humanlayer/skills).
+The `sxf-*` skills started as copies of skills from [mattpocock/skills](https://github.com/mattpocock/skills) by Matt Pocock, and saxby-flow has modified them. Each skill folder has a `NOTICE.md` that names its origin and carries the original licence. The `sxf-pr` skill also credits the `show-me` skill from [humanlayer/skills](https://github.com/humanlayer/skills).

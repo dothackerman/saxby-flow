@@ -24,9 +24,9 @@ No comments in Go code. If code needs explaining, rename, extract or restructure
 
 ## Shipped skills
 
-- `assets/skills/sxf-*` are copies of skills from `mattpocock/skills`. Keep each one as close to its original as possible, so a new upstream version can be taken over by copying it and re-applying a few lines.
-- Edit a shipped skill only where its text contradicts the workflow. Anything the skill does not say is an instruction the program gives, not an edit.
-- Every change to a shipped skill is listed in that skill's `NOTICE.md`.
+- `assets/skills/sxf-*` are saxby-flow's own skills. Each started as a copy of a skill from `mattpocock/skills`; its `NOTICE.md` names the origin and carries the licence.
+- What a lead agent does in a phase is written in the phase's skill. `cmd/sxf/instructions/` holds only text that every lead agent gets, whatever its skill.
+- The program does not decide anything by the name of a skill.
 
 ## Why a change was made
 

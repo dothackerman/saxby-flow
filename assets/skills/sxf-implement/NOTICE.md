@@ -1,12 +1,6 @@
 # Origin and licence
 
-This skill is a copy of `implement` from [mattpocock/skills](https://github.com/mattpocock/skills), taken at commit `fe3b143d813e0d9f0b22531e4e4c5f239745d643` (path `skills/engineering/implement`), and shipped by saxby-flow under the name `sxf-implement`.
-
-Changes made by saxby-flow:
-
-- The `name` in the header of `SKILL.md` is `sxf-implement`.
-- The implementer calls the TDD skill directly by its shipped name, `sxf-tdd`.
-- Removed the closing step that calls the `code-review` skill and commits its fixes. Review is its own phase of a run.
+This skill started as a copy of `implement` from [mattpocock/skills](https://github.com/mattpocock/skills), taken at commit `fe3b143d813e0d9f0b22531e4e4c5f239745d643` (path `skills/engineering/implement`). saxby-flow modified it and ships it under the name `sxf-implement`.
 
 The original is licensed under the MIT License:
 

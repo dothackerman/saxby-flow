@@ -1,11 +1,6 @@
 # Origin and licence
 
-This skill is a copy of `tdd` from [mattpocock/skills](https://github.com/mattpocock/skills), taken at commit `fe3b143d813e0d9f0b22531e4e4c5f239745d643` (path `skills/engineering/tdd`), and shipped by saxby-flow under the name `sxf-tdd`.
-
-Changes made by saxby-flow:
-
-- The `name` in the header of `SKILL.md` is `sxf-tdd`.
-- In unattended runs, a recorded ticket or spec agreement confirms the seam. For a missing agreement, the lead asks a fresh, isolated Astra. The implementer records the seam, coverage, and rationale before testing and reports an unresolved choice to the maintainer.
+This skill started as a copy of `tdd` from [mattpocock/skills](https://github.com/mattpocock/skills), taken at commit `fe3b143d813e0d9f0b22531e4e4c5f239745d643` (path `skills/engineering/tdd`). saxby-flow modified it and ships it under the name `sxf-tdd`.
 
 The original is licensed under the MIT License:
 

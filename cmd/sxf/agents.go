@@ -43,20 +43,12 @@ func shellCommand(args []string) string {
 }
 
 func buildPrompt(p phase, run runInfo) (string, error) {
-	call := p.Lead.skillSigil() + p.Skill
-	switch p.Skill {
-	case "sxf-pr":
-	case "sxf-code-review":
-		call += " " + run.BaseRef
-	default:
-		call += " #" + run.Issue
-	}
 	type roleCommand struct{ Name, Command string }
 	data := struct {
 		runInfo
-		Phase, QuotedBranch string
-		Roles               []roleCommand
-	}{runInfo: run, Phase: p.Name, QuotedBranch: quoteArg(run.Branch)}
+		Phase string
+		Roles []roleCommand
+	}{runInfo: run, Phase: p.Name}
 	names := []string{"every-lead.md"}
 	if len(p.Roles) > 0 {
 		names = append(names, "roles.md")
@@ -64,10 +56,7 @@ func buildPrompt(p phase, run runInfo) (string, error) {
 			data.Roles = append(data.Roles, roleCommand{r.Name, shellCommand(run.agentCommand(r.Model))})
 		}
 	}
-	if name := p.Skill + ".md"; instructions.Lookup(name) != nil && name != "every-lead.md" && name != "roles.md" && name != "continue.md" {
-		names = append(names, name)
-	}
-	parts := []string{call}
+	parts := []string{p.Lead.skillSigil() + p.Skill}
 	for _, name := range names {
 		var b strings.Builder
 		if err := instructions.ExecuteTemplate(&b, name, data); err != nil {
