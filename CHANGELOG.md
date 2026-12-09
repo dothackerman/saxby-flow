@@ -4,19 +4,28 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-09
+
 ### Added
 
 - macOS support on Apple silicon and Intel. The installer picks the binary for the system and checks it with `shasum` when `sha256sum` is missing.
 - Each Claude Code agent carries a `transcript=claude:<id>` label on its herdr terminal and the terminal's name in `claude --resume`.
 - Each Codex agent carries a `transcript=codex:<id>` label on its herdr terminal after its first prompt.
 - `--resume` after a restart of the machine or of herdr revives lost Claude Code and Codex agents from their transcripts and continues them.
+- `--resume` recovers each interrupted sub-agent on its own. It sends the continue message once, clears the interruption label of a sub-agent that already received it, and asks you to inspect a sub-agent whose delivery is uncertain. A retry after a failed label write no longer sends a second message. Before you roll back to a version that predates this change, resolve any active interruption labels.
 
 ### Changed
 
 - SIGTERM and SIGHUP stop a run the same way as Ctrl-C.
 - The instructions for the implement, review and PR phases moved from the program into the shipped skills. Run the installer and push the replaced skills before the next run. A repository that edits or replaces a shipped skill now changes everything its lead agent does.
 - The shipped skills no longer run tests on their own schedule. They follow the repository's verification instructions for each phase. A repository without such instructions gets no test run. Write those instructions where the agents read them, such as `AGENTS.md`.
+- The implement skills call `sxf-tdd` and no longer qualify the call. `sxf-tdd` holds the rule for confirming the test seam: ask you in an interactive run, use the agreement in the ticket or spec in an unattended run. Run the installer to get the updated skills.
 - A skill is now called with no argument. A repository's own skill got `#<issue>` before; it now finds the issue, the base ref and the worktrees folder in the text that every lead agent gets.
+
+### Fixed
+
+- `--resume` continues from the newest surviving live lead agent. A lead that disappears between listing and reading no longer aborts the resume, and a finished lead no longer wins over a live one. When no lead survives, sxf gives its guidance for starting a fresh lead.
+- Lead agents tell their sub-agents the `hc send` command to report back, so a finished or blocked sub-agent reaches the lead.
 
 ## [0.1.1] - 2026-12-06
 
