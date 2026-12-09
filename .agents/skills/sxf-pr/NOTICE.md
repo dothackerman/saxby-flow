@@ -1,10 +1,6 @@
 # Origin and licence
 
-This skill is a copy of `pr` from [mattpocock/skills](https://github.com/mattpocock/skills), taken at commit `fe3b143d813e0d9f0b22531e4e4c5f239745d643` (path `skills/engineering/pr`), and shipped by saxby-flow under the name `sxf-pr`.
-
-Changes made by saxby-flow:
-
-- The `name` in the header of `SKILL.md` is `sxf-pr`.
+This skill started as a copy of `pr` from [mattpocock/skills](https://github.com/mattpocock/skills), taken at commit `fe3b143d813e0d9f0b22531e4e4c5f239745d643` (path `skills/engineering/pr`). saxby-flow modified it and ships it under the name `sxf-pr`.
 
 The original is licensed under the MIT License:
 

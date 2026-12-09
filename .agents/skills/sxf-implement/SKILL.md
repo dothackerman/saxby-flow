@@ -1,15 +1,15 @@
 ---
 name: sxf-implement
-description: "Implement a piece of work based on a spec or set of tickets."
+description: "Implement the issue of a run test-first."
 disable-model-invocation: true
 ---
 
-Implement the work described by the user in the spec or tickets.
+Implement the work described in the issue of the run. Fetch the issue from the issue tracker and state its title before starting.
 
-If the user passes a ticket reference, fetch it from the issue tracker and state its title before starting. If the reference is ambiguous, ask.
+Call the Skill tool with "sxf-tdd".
 
-Call the Skill tool with "sxf-tdd" where possible, at pre-agreed seams.
-
-Run typechecking regularly, single test files regularly, and the full test suite once at the end.
+Follow the repository's verification instructions for the current phase.
 
 Once done, commit your work to the current branch.
+
+Open a draft PR marked as closing the issue of the run. Leave the issue open. The PR closes it.

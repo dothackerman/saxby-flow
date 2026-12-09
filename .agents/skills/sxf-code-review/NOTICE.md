@@ -1,11 +1,6 @@
 # Origin and licence
 
-This skill is a copy of `code-review` from [mattpocock/skills](https://github.com/mattpocock/skills), taken at commit `fe3b143d813e0d9f0b22531e4e4c5f239745d643` (path `skills/engineering/code-review`), and shipped by saxby-flow under the name `sxf-code-review`.
-
-Changes made by saxby-flow:
-
-- The `name` in the header of `SKILL.md` is `sxf-code-review`.
-- Replaced the sentence that points to `/setup-matt-pocock-skills` with the fact that issues are GitHub issues.
+This skill started as a copy of `code-review` from [mattpocock/skills](https://github.com/mattpocock/skills), taken at commit `fe3b143d813e0d9f0b22531e4e4c5f239745d643` (path `skills/engineering/code-review`). saxby-flow modified it and ships it under the name `sxf-code-review`.
 
 The original is licensed under the MIT License:
 
