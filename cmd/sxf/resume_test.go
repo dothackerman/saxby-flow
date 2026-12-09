@@ -9,7 +9,52 @@ import (
 	"testing"
 )
 
-const resumeMessage = "Continue your interrupted task."
+var resumeMessage = mustContinueMessage("", nil)
+
+func mustContinueMessage(leadNow string, moved []move) string {
+	message, err := continueMessage(leadNow, moved)
+	if err != nil {
+		panic(err)
+	}
+	return message
+}
+
+func TestContinueMessage(t *testing.T) {
+	const addresses = "lead-new sub-old-a sub-new-a sub-old-b sub-new-b"
+	plain, err := continueMessage("", nil)
+	if err != nil || plain == "" {
+		t.Fatalf("message without moved addresses = %q, %v", plain, err)
+	}
+	for address := range strings.FieldsSeq(addresses) {
+		if strings.Contains(plain, address) {
+			t.Errorf("message without moved addresses names %s: %q", address, plain)
+		}
+	}
+	toSub, err := continueMessage("lead-new", nil)
+	if err != nil || !strings.Contains(toSub, "lead-new") {
+		t.Errorf("message to a sub-agent = %q, %v, want the new address of the lead agent", toSub, err)
+	}
+	toLead, err := continueMessage("", []move{{"sub-old-a", "sub-new-a"}, {"sub-old-b", "sub-new-b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := toLead
+	for address := range strings.FieldsSeq(addresses) {
+		if address == "lead-new" {
+			continue
+		}
+		_, after, found := strings.Cut(rest, address)
+		if !found {
+			t.Fatalf("message to the lead agent = %q, want the addresses in the order sub-old-a sub-new-a sub-old-b sub-new-b", toLead)
+		}
+		rest = after
+	}
+	for _, message := range []string{plain, toSub, toLead} {
+		if strings.Contains(message, "{{") || strings.Contains(message, "<no value>") {
+			t.Errorf("message has template text left: %q", message)
+		}
+	}
+}
 
 func resumeTestPhase(t *testing.T, leadStatus string) (*fakeHC, func(context.Context) error) {
 	t.Helper()
@@ -244,7 +289,7 @@ func TestResumeRepairsSubmittedSubAgentAfterLabelFailure(t *testing.T) {
 
 func TestResumeContinuesOtherSubAgentsAfterBlockedSend(t *testing.T) {
 	hc, resume := resumeTestPhase(t, "blocked")
-	const send = "hc send a " + resumeMessage
+	send := "hc send a " + resumeMessage
 	hc.breaks(send, hc.exitErr(9))
 	err := resume(t.Context())
 	checkResumeReport(t, err,
@@ -300,7 +345,7 @@ func TestResumeRetriesSendsThatCouldNotStartHC(t *testing.T) {
 
 func TestResumeRequiresInspectionAfterAmbiguousSend(t *testing.T) {
 	hc, resume := resumeTestPhase(t, "done")
-	const send = "hc send a " + resumeMessage
+	send := "hc send a " + resumeMessage
 	hc.breaks(send, errors.New("connection lost"))
 	err := resume(t.Context())
 	checkResumeReport(t, err, "Sub-agent a: Continue message delivery is uncertain", "hc attach a",

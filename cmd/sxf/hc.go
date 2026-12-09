@@ -25,6 +25,28 @@ const (
 	labelTranscript  = "transcript"
 )
 
+const (
+	doneVerdict    = "done"
+	blockedVerdict = "blocked"
+)
+
+type verdictCommands struct{ Done, Blocked string }
+
+func leadVerdictCommands() verdictCommands {
+	return verdictCommands{
+		Done:    labelSelfCommand(labelVerdict, doneVerdict),
+		Blocked: labelSelfCommand(labelVerdict, blockedVerdict+": <reason>"),
+	}
+}
+
+func labelSelfCommand(key, value string) string {
+	arg := key + "=" + value
+	if !shellWord.MatchString(arg) {
+		arg = `"` + arg + `"`
+	}
+	return `hc label "$HC_TERMINAL_ID" ` + arg
+}
+
 type hcClient struct {
 	exec func(context.Context, string, string, ...string) (string, error)
 }

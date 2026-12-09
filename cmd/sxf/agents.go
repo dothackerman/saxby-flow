@@ -46,9 +46,10 @@ func buildPrompt(p phase, run runInfo) (string, error) {
 	type roleCommand struct{ Name, Command string }
 	data := struct {
 		runInfo
-		Phase string
-		Roles []roleCommand
-	}{runInfo: run, Phase: p.Name}
+		Phase   string
+		Roles   []roleCommand
+		Verdict verdictCommands
+	}{runInfo: run, Phase: p.Name, Verdict: leadVerdictCommands()}
 	names := []string{"every-lead.md"}
 	if len(p.Roles) > 0 {
 		names = append(names, "roles.md")
