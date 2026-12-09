@@ -44,6 +44,10 @@ _Avoid_: Orchestrator, main agent, phase session
 An agent started by a lead agent for part of its phase.
 _Avoid_: Worker, helper agent, child agent
 
+**Shipped skill**:
+A skill that comes with sxf. Every install puts it into the repository again and replaces what was there.
+_Avoid_: Bundled skill, default skill, upstream skill
+
 **Phase verdict**:
 A lead agent's statement of how its phase ended: done, or blocked with a reason. A phase with no phase verdict is not done.
 _Avoid_: Closing message, status, sentinel
