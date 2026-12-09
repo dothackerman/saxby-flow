@@ -40,7 +40,7 @@ func (s phaseSupervisor) resumePoint(ctx context.Context, run runInfo, phases []
 	if err != nil {
 		return 0, "", err
 	}
-	if latest.Labels[labelVerdict] != "done" {
+	if latest.Labels[labelVerdict] != doneVerdict {
 		return start, latest.Address, nil
 	}
 	if err := s.continueAgents(ctx, run, phases[start].Name, latest.Address, true); err != nil {
@@ -197,7 +197,7 @@ func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phase
 				return &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
 			switch verdict := lead.Labels[labelVerdict]; verdict {
-			case "done":
+			case doneVerdict:
 				return nil
 			case "":
 			default:

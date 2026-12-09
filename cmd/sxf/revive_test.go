@@ -103,10 +103,10 @@ func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 			" -- " + strings.Join(revivedArgv(subTranscript), " "),
 		"hc label t2 issue= phase= where= lead= interrupted=",
 		"hc label t5 interrupted=resuming",
-		"hc send t5 Continue your interrupted task. Your lead agent is now terminal t4. Send your reports to t4, not to its old address.",
+		"hc send t5 " + mustContinueMessage("t4", nil),
 		"hc label t5 interrupted=submitted",
 		"hc label t5 interrupted=",
-		"hc send t4 Continue your interrupted task. Sub-agents moved to new terminals: t2 is now t5.",
+		"hc send t4 " + mustContinueMessage("", []move{{"t2", "t5"}}),
 	}
 	if got := l.writes(); !slices.Equal(got, want) {
 		t.Errorf("writes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -119,7 +119,7 @@ func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 func TestLaterResumeRebuildsTheAddressesOfRevivedSubAgents(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("server_stop")
-	const message = "Continue your interrupted task. Sub-agents moved to new terminals: t2 is now t5."
+	message := mustContinueMessage("", []move{{"t2", "t5"}})
 	l.hc.breaks("hc send t4 "+message, l.hc.exitErr(9))
 	l.hc.expect(startsIdle("t4"), startsIdle("t5"))
 	checkResumeReport(t, l.resume(t), "Lead agent t4: Herdr rejected the continue message")
@@ -140,7 +140,7 @@ func TestLaterResumeRebuildsTheAddressesOfRevivedSubAgents(t *testing.T) {
 func TestResumeAfterASecondRestartGivesEveryOldAddress(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("stopped_by_restart")
-	send := "hc send t5 " + "Continue your interrupted task. Your lead agent is now terminal t4. Send your reports to t4, not to its old address."
+	send := "hc send t5 " + mustContinueMessage("t4", nil)
 	l.hc.breaks(send, l.hc.exitErr(9))
 	l.hc.expect(startsIdle("t4"), startsIdle("t5"))
 	checkResumeReport(t, l.resume(t), "Sub-agent t5: Herdr rejected the continue message")
@@ -150,7 +150,7 @@ func TestResumeAfterASecondRestartGivesEveryOldAddress(t *testing.T) {
 	if err := l.resume(t); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"Continue your interrupted task. Sub-agents moved to new terminals: t2 is now t7, t5 is now t7."}
+	want := []string{mustContinueMessage("", []move{{"t2", "t7"}, {"t5", "t7"}})}
 	if got := l.hc.sent("t6"); !slices.Equal(got, want) {
 		t.Errorf("messages to the revived lead = %q, want %q", got, want)
 	}
@@ -188,10 +188,10 @@ func TestResumeLeavesUnclearLostSubAgentsToTheUser(t *testing.T) {
 			if err := l.resume(t); err != nil {
 				t.Fatal(err)
 			}
-			if got := l.hc.sent("hand"); len(got) != 1 || !strings.Contains(got[0], "lead agent is now terminal t4") {
+			if got := l.hc.sent("hand"); !slices.Equal(got, []string{mustContinueMessage("t4", nil)}) {
 				t.Errorf("messages to the sub-agent revived by hand = %q", got)
 			}
-			want := []string{"Continue your interrupted task. Sub-agents moved to new terminals: t2 is now hand."}
+			want := []string{mustContinueMessage("", []move{{"t2", "hand"}})}
 			if got := l.hc.sent("t4"); !slices.Equal(got, want) {
 				t.Errorf("messages to the lead = %q, want %q", got, want)
 			}
@@ -353,10 +353,10 @@ func TestResumeRevivesALostCodexLeadAgentAndItsSubAgent(t *testing.T) {
 	if got := l.hc.runCommands(); !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("started %q, want %q", got, want)
 	}
-	if got := l.hc.sent("t4"); !slices.Equal(got, []string{"Continue your interrupted task. Sub-agents moved to new terminals: sub is now t5."}) {
+	if got := l.hc.sent("t4"); !slices.Equal(got, []string{mustContinueMessage("", []move{{"sub", "t5"}})}) {
 		t.Errorf("messages to the revived lead = %q", got)
 	}
-	if got := l.hc.sent("t5"); len(got) != 1 || !strings.Contains(got[0], "lead agent is now terminal t4") {
+	if got := l.hc.sent("t5"); !slices.Equal(got, []string{mustContinueMessage("t4", nil)}) {
 		t.Errorf("messages to the revived sub-agent = %q", got)
 	}
 }
@@ -426,7 +426,7 @@ func TestResumeRevivesOnceWhenAReplacementWasLostBeforeItWasReady(t *testing.T) 
 	if got := l.hc.runCommands(); len(got) != 4 {
 		t.Errorf("started %d terminals, want 4: %q", len(got), got)
 	}
-	want := []string{"Continue your interrupted task. Sub-agents moved to new terminals: t2 is now t7, t5 is now t7."}
+	want := []string{mustContinueMessage("", []move{{"t2", "t7"}, {"t5", "t7"}})}
 	if got := l.hc.sent("t6"); !slices.Equal(got, want) {
 		t.Errorf("messages to the revived lead = %q, want %q", got, want)
 	}

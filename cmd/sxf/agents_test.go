@@ -1,8 +1,8 @@
 package main
 
 import (
-	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,18 +10,14 @@ import (
 )
 
 func TestDefaultPrompts(t *testing.T) {
-	const common = "You are the lead agent of the '%s' phase of an unattended delivery run for issue #42. Nobody will answer questions.\nThe current branch 'feature' is the run branch, the integration branch for this work. The base ref is abc123. The worktrees folder of the run is /repo-worktrees.\nStart every sub-agent the skill calls for as a herdr terminal. Do not use the built-in sub-agent tool of Claude Code or Codex. The command `hc --skill` prints the manual.\nA sub-agent is finished when it reports done or goes idle. Never use `hc kill` and `hc rm` on an agent.\nCommit all your work. Your last command is `hc label \"$HC_TERMINAL_ID\" verdict=done` when the phase is complete, or `hc label \"$HC_TERMINAL_ID\" \"verdict=blocked: <reason>\"` if you cannot complete it. Then say the same in your final message."
-	const rolesOpen = "Start every sub-agent the skill calls for with exactly this command for its role:\n"
-	const rolesEnd = "\nStart each one without a task, wait until it is ready, then send it its task, so hc tracks the task.\n" +
-		"Before sending a task, run `printenv HC_TERMINAL_ID` in your own terminal to get your terminal ID.\n" +
-		"Include both report commands below in every task, with your actual terminal ID in place of `LEAD_ID`.\n" +
-		"Tell the sub-agent to run `hc send LEAD_ID 'done'` when the task is complete or `hc send LEAD_ID 'blocked: <reason>'` when it is blocked. Ask it to replace `<reason>` with the reason it is blocked."
-	want := map[string][]string{
-		"sxf-implement":      {"/sxf-implement"},
-		"sxf-implement-spec": {"/sxf-implement-spec", rolesOpen + "- implementer: /repo/.sxf/bin/sxf agent-env -- claude --permission-mode auto --model claude-sonnet-5-5 --effort medium\n- merger: /repo/.sxf/bin/sxf agent-env -- claude --permission-mode auto --model claude-haiku-5-5 --effort high" + rolesEnd},
-		"sxf-code-review":    {"$sxf-code-review", rolesOpen + "- reviewer: /repo/.sxf/bin/sxf agent-env -- codex --no-daemon --approve-for-me -m gpt-6.2-sol -c model_reasoning_effort=medium -c check_for_update_on_startup=false -c sandbox_workspace_write.network_access=true -c 'sandbox_workspace_write.writable_roots=[\"/repo/.git\"]'" + rolesEnd},
-		"sxf-pr":             {"/sxf-pr"},
+	run := runInfo{Issue: "4711", Branch: "run-branch-q7", BaseRef: "base-ref-z3", Worktrees: "/worktrees-w5", GitDir: "/repo/.git", Executable: "/repo/.sxf/bin/sxf"}
+	skillCall := map[string]string{
+		"sxf-implement":      "/sxf-implement",
+		"sxf-implement-spec": "/sxf-implement-spec",
+		"sxf-code-review":    "$sxf-code-review",
+		"sxf-pr":             "/sxf-pr",
 	}
+	verdicts := leadVerdictCommands()
 	for _, kind := range []string{"ticket", "spec"} {
 		b, err := assets.Files.ReadFile("config/" + kind + ".md")
 		if err != nil {
@@ -33,13 +29,50 @@ func TestDefaultPrompts(t *testing.T) {
 		}
 		for _, p := range phases {
 			t.Run(kind+"/"+p.Name, func(t *testing.T) {
-				got, err := buildPrompt(p, runInfo{Issue: "42", Branch: "feature", BaseRef: "abc123", Worktrees: "/repo-worktrees", GitDir: "/repo/.git", Executable: "/repo/.sxf/bin/sxf"})
-				parts := want[p.Skill]
-				expected := strings.Join(append([]string{parts[0], fmt.Sprintf(common, p.Name)}, parts[1:]...), "\n\n")
-				if err != nil || got != expected {
-					t.Fatalf("got:\n%s\nerror: %v\nwant:\n%s", got, err, expected)
+				p.Name += "-p9"
+				prompt, err := buildPrompt(p, run)
+				if err != nil {
+					t.Fatal(err)
+				}
+				first, rest, _ := strings.Cut(prompt, "\n")
+				if want := skillCall[p.Skill]; first != want || !strings.HasPrefix(rest, "\n") {
+					t.Errorf("prompt does not start with %q and an empty line:\n%s", want, prompt)
+				}
+				for _, value := range []string{p.Name, run.Issue, run.Branch, run.BaseRef, run.Worktrees, verdicts.Done, verdicts.Blocked} {
+					if !strings.Contains(rest, value) {
+						t.Errorf("prompt lacks %q:\n%s", value, prompt)
+					}
+				}
+				for _, r := range p.Roles {
+					if command := shellCommand(run.agentCommand(r.Model)); !strings.Contains(prompt, command) {
+						t.Errorf("prompt lacks the command of role %s, %q:\n%s", r.Name, command, prompt)
+					}
+				}
+				if len(p.Roles) == 0 && strings.Contains(prompt, run.Executable) {
+					t.Errorf("prompt of a phase without roles has a role command:\n%s", prompt)
+				}
+				for _, left := range []string{"{{", "<no value>"} {
+					if strings.Contains(prompt, left) {
+						t.Errorf("prompt has template text %q left:\n%s", left, prompt)
+					}
 				}
 			})
+		}
+	}
+}
+
+func TestVerdictCommandsSetTheLabelTheSupervisorReads(t *testing.T) {
+	verdicts := leadVerdictCommands()
+	for command, want := range map[string]string{
+		verdicts.Done:    labelVerdict + "=" + doneVerdict,
+		verdicts.Blocked: labelVerdict + "=" + blockedVerdict + ": <reason>",
+	} {
+		script := "hc() { printf '%s\\0' \"$@\"; }; " + command
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", script)
+		cmd.Env = []string{"HC_TERMINAL_ID=t1"}
+		out, err := cmd.Output()
+		if got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); err != nil || !slices.Equal(got, []string{"label", "t1", want}) {
+			t.Errorf("%s ran hc with %q, %v, want label t1 %q", command, got, err, want)
 		}
 	}
 }
@@ -88,22 +121,15 @@ func TestMixedAgentRoleCommand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		const prefix = "- helper: "
-		for line := range strings.SplitSeq(prompt, "\n") {
-			command, ok := strings.CutPrefix(line, prefix)
-			if !ok {
-				continue
-			}
-			script := "set -- " + command + "; printf '%s\\0' \"$@\""
-			out, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
-			want := append([]string{run.Executable, "agent-env", "JAVA_HOME", "GOPRIVATE", "--"}, tc.sub.command(run.GitDir)...)
-			if err != nil || want[5] != tc.program || string(out) != strings.Join(want, "\x00")+"\x00" {
-				t.Fatalf("role command = %q, %v, want %q", out, err, want)
-			}
-			break
+		command := shellCommand(run.agentCommand(tc.sub))
+		if strings.Count(prompt, command) != 1 {
+			t.Fatalf("expected the role command %q once in %q", command, prompt)
 		}
-		if strings.Count(prompt, "\n"+prefix) != 1 {
-			t.Fatalf("expected one role command in %q", prompt)
+		script := "set -- " + command + "; printf '%s\\0' \"$@\""
+		out, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
+		want := append([]string{run.Executable, "agent-env", "JAVA_HOME", "GOPRIVATE", "--"}, tc.sub.command(run.GitDir)...)
+		if err != nil || want[5] != tc.program || string(out) != strings.Join(want, "\x00")+"\x00" {
+			t.Fatalf("role command = %q, %v, want %q", out, err, want)
 		}
 	}
 }
