@@ -43,9 +43,21 @@ func TestDefaultPrompts(t *testing.T) {
 						t.Errorf("prompt lacks %q:\n%s", value, prompt)
 					}
 				}
+				lastRunValue := 0
+				for _, value := range []string{run.Issue, run.Branch, run.BaseRef, run.Worktrees} {
+					lastRunValue = max(lastRunValue, strings.Index(rest, value))
+				}
+				firstVerdict := min(strings.Index(rest, verdicts.Done), strings.Index(rest, verdicts.Blocked))
+				if lastRunValue > firstVerdict {
+					t.Errorf("prompt gives a verdict command before the run:\n%s", prompt)
+				}
 				for _, r := range p.Roles {
-					if command := shellCommand(run.agentCommand(r.Model)); !strings.Contains(prompt, command) {
+					command := shellCommand(run.agentCommand(r.Model))
+					at := strings.Index(rest, command)
+					if at < 0 {
 						t.Errorf("prompt lacks the command of role %s, %q:\n%s", r.Name, command, prompt)
+					} else if at < lastRunValue || at > firstVerdict {
+						t.Errorf("prompt does not put the command of role %s between the run and the verdict commands:\n%s", r.Name, prompt)
 					}
 				}
 				if len(p.Roles) == 0 && strings.Contains(prompt, run.Executable) {
