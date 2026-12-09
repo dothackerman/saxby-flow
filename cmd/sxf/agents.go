@@ -50,20 +50,12 @@ func buildPrompt(p phase, run runInfo) (string, error) {
 		Roles   []roleCommand
 		Verdict verdictCommands
 	}{runInfo: run, Phase: p.Name, Verdict: leadVerdictCommands()}
-	names := []string{"every-lead.md"}
-	if len(p.Roles) > 0 {
-		names = append(names, "roles.md")
-		for _, r := range p.Roles {
-			data.Roles = append(data.Roles, roleCommand{r.Name, shellCommand(run.agentCommand(r.Model))})
-		}
+	for _, r := range p.Roles {
+		data.Roles = append(data.Roles, roleCommand{r.Name, shellCommand(run.agentCommand(r.Model))})
 	}
-	parts := []string{p.Lead.skillSigil() + p.Skill}
-	for _, name := range names {
-		var b strings.Builder
-		if err := instructions.ExecuteTemplate(&b, name, data); err != nil {
-			return "", err
-		}
-		parts = append(parts, strings.TrimSpace(b.String()))
+	var b strings.Builder
+	if err := instructions.ExecuteTemplate(&b, "every-lead.md", data); err != nil {
+		return "", err
 	}
-	return strings.Join(parts, "\n\n"), nil
+	return p.Lead.skillSigil() + p.Skill + "\n\n" + strings.TrimSpace(b.String()), nil
 }

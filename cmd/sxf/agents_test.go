@@ -18,6 +18,7 @@ func TestDefaultPrompts(t *testing.T) {
 		"sxf-pr":             "/sxf-pr",
 	}
 	verdicts := leadVerdictCommands()
+	var subAgentRules string
 	for _, kind := range []string{"ticket", "spec"} {
 		b, err := assets.Files.ReadFile("config/" + kind + ".md")
 		if err != nil {
@@ -43,10 +44,28 @@ func TestDefaultPrompts(t *testing.T) {
 						t.Errorf("prompt lacks %q:\n%s", value, prompt)
 					}
 				}
-				for _, r := range p.Roles {
-					if command := shellCommand(run.agentCommand(r.Model)); !strings.Contains(prompt, command) {
-						t.Errorf("prompt lacks the command of role %s, %q:\n%s", r.Name, command, prompt)
+				groups := strings.Split(strings.TrimPrefix(rest, "\n"), "\n\n")
+				if want := 3 + min(len(p.Roles), 1); len(groups) != want {
+					t.Fatalf("prompt has %d groups, want %d:\n%s", len(groups), want, prompt)
+				}
+				for _, value := range []string{run.Issue, run.Branch, run.BaseRef, run.Worktrees} {
+					if !strings.Contains(groups[0], value) {
+						t.Errorf("the first group of the prompt lacks the run value %q:\n%s", value, prompt)
 					}
+				}
+				if subAgentRules == "" {
+					subAgentRules = groups[1]
+				} else if groups[1] != subAgentRules {
+					t.Errorf("the rules for sub-agents differ between phases:\n%s\n\n%s", subAgentRules, groups[1])
+				}
+				for _, r := range p.Roles {
+					if command := shellCommand(run.agentCommand(r.Model)); !strings.Contains(groups[2], command) {
+						t.Errorf("the third group of the prompt lacks the command of role %s, %q:\n%s", r.Name, command, prompt)
+					}
+				}
+				last := groups[len(groups)-1]
+				if !strings.Contains(last, verdicts.Done) || !strings.Contains(last, verdicts.Blocked) {
+					t.Errorf("the last group of the prompt lacks the verdict commands:\n%s", prompt)
 				}
 				if len(p.Roles) == 0 && strings.Contains(prompt, run.Executable) {
 					t.Errorf("prompt of a phase without roles has a role command:\n%s", prompt)

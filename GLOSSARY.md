@@ -44,6 +44,10 @@ _Avoid_: Orchestrator, main agent, phase session
 An agent started by a lead agent for part of its phase.
 _Avoid_: Worker, helper agent, child agent
 
+**Role**:
+A kind of sub-agent that a phase names, with the model it runs on.
+_Avoid_: Agent type, template
+
 **Shipped skill**:
 A skill that comes with sxf. Every install puts it into the repository again and replaces what was there.
 _Avoid_: Bundled skill, default skill, upstream skill

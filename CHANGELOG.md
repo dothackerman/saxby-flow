@@ -4,6 +4,10 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+### Changed
+
+- The text that sxf adds to the prompt of every lead agent is grouped by topic: the run, the rules for sub-agents, the commands of the phase's roles, and the end of the phase. Each rule appears once, and the text no longer names the harnesses. A lead agent of a phase without roles, such as the PR phase, now also gets the rules for sub-agents.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
