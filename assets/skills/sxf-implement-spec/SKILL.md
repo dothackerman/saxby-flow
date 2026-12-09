@@ -26,7 +26,7 @@ Communication to and from subagents should be sparse. Communicate primarily thro
 
 3. The run branch is the integration branch. Open a draft PR after the first merge in step 5 (a branch with no commits ahead of main can't open one), marked as closing the spec and tickets. Leave the issues open. The PR closes them.
 
-4. Use a fresh **implementer subagent** for each ticket, each in its own worktree on its own branch. Create each ticket branch with `gh issue develop <ticket> --base <run branch>`. Put each ticket worktree in `<worktrees folder>/<ticket branch>/`, where `<worktrees folder>` is the worktrees folder that your prompt names. Each implementer subagent:
+4. Use a fresh **implementer subagent** for each ticket, each in its own worktree on its own branch. Create each ticket branch with `gh issue develop <ticket> --base <run branch>`, with the run branch quoted for the shell. Put each ticket worktree in `<worktrees folder>/<ticket branch>/`, where `<worktrees folder>` is the worktrees folder that your prompt names. Each implementer subagent:
    - confirms its worktree is based on the integration branch before starting, and resets onto it if not;
    - calls the Skill tool with `sxf-tdd`;
    - merges the integration branch tip into its own branch before reporting done

@@ -16,7 +16,7 @@ The issue tracker is GitHub issues, used through the `gh` CLI.
 
 ### 1. Pin the fixed point
 
-The fixed point is the base ref of the run.
+The fixed point is the base ref of the run, which your prompt names.
 
 Capture the diff command once: `git diff <fixed-point>...HEAD` (three-dot, so the comparison is against the merge-base). Also note the list of commits via `git log <fixed-point>..HEAD --oneline`.
 
