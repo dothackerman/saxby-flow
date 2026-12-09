@@ -78,7 +78,7 @@ End with a one-line summary: total findings per axis, and the worst issue _withi
 
 ### 6. Fix
 
-Fix what the review finds, run the tests, commit, and push. Post the judgement calls that you declined as one PR comment.
+Fix what the review finds. Follow the repository's verification instructions for the current phase. Commit and push. Post the judgement calls that you declined as one PR comment.
 
 ## Why two axes
 

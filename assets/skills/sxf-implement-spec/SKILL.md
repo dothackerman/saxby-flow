@@ -18,6 +18,8 @@ Communication to and from subagents should be sparse. Communicate primarily thro
 
 **Implementer subagents** should be run in the background where possible for maximum concurrency.
 
+Follow the repository's verification instructions for the current phase.
+
 ## Steps
 
 1. Read the spec and tickets to understand the task graph.

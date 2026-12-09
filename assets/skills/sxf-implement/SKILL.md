@@ -8,7 +8,7 @@ Implement the work described in the issue of the run. Fetch the issue from the i
 
 Call the Skill tool with "sxf-tdd".
 
-Run typechecking regularly, single test files regularly, and the full test suite once at the end.
+Follow the repository's verification instructions for the current phase.
 
 Once done, commit your work to the current branch.
 
