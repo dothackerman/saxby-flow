@@ -9,7 +9,7 @@ metadata:
     url: "https://github.com/humanlayer/skills/blob/main/plugins/show-me/skills/show-me/SKILL.md"
 ---
 
-Use this template for writing the PR body:
+Write the body of the draft PR of this branch. Use this template:
 
 ```markdown
 ## Summary
@@ -31,6 +31,8 @@ Use this template for writing the PR body:
 
 <optional: potential ramifications of merge>
 ```
+
+End the body with one `Closes #<number>` line for each issue that the PR resolves.
 
 ## Sections
 
@@ -168,3 +170,7 @@ Execution-based evidence is A-tier. Test results, console output. Show the exact
 Describe whether it's a one-way or two-way door. You can walk back through two-way doors, but not one-way doors. A PR that is cheap to roll back is lower risk. Changes that involve destructive actions or hard-to-reverse decisions are one-way doors.
 
 The blast radius is the potential impact or scope of the changes introduced by this PR. Consider all possibilities. Examples are layout shift, breakages for consumers, mobile responsiveness, etc.
+
+## Finish
+
+Push, then mark the PR ready for review.

@@ -14,6 +14,8 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 ### Changed
 
 - SIGTERM and SIGHUP stop a run the same way as Ctrl-C.
+- The instructions for the implement, review and PR phases moved from the program into the shipped skills. Run the installer and push the replaced skills before the next run. A repository that edits or replaces a shipped skill now changes everything its lead agent does.
+- A skill is now called with no argument. A repository's own skill got `#<issue>` before; it now finds the issue, the base ref and the worktrees folder in the text that every lead agent gets.
 
 ## [0.1.1] - 2026-12-06
 

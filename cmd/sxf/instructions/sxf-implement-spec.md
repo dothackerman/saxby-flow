@@ -1,1 +1,0 @@
-Create each ticket branch with `gh issue develop <ticket> --base {{.QuotedBranch}}`. Put each ticket worktree in {{.Worktrees}}/<ticket branch>/. During clean-up, delete each ticket branch locally and on GitHub. Leave the issues open. The PR closes them.
