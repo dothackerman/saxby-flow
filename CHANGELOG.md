@@ -4,8 +4,11 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+## [0.2.1] - 2026-12-09
+
 ### Changed
 
+- The shipped `sxf-tdd` skill no longer requires test seams to be confirmed before tests are written. Run the installer to update the skill.
 - The text that sxf adds to the prompt of every lead agent is grouped by topic: the run, the rules for sub-agents, the commands of the phase's roles, and the end of the phase. Each rule appears once, and the text no longer names the harnesses. A lead agent of a phase without roles, such as the PR phase, now also gets the rules for sub-agents.
 
 ## [0.2.0] - 2026-12-09
