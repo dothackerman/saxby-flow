@@ -17,7 +17,14 @@ See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for mocking g
 
 ## Seams: where tests go
 
-A seam is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+
+**Test only at confirmed seams.** Before writing any test, write down the seams under test. Give each seam a one-line note on what it catches and what it misses. No test is written at an unconfirmed seam. You can't test everything, so confirming the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
+
+- **Interactive use.** Ask the user, "What's the public interface, and which seams should we test?" Wait for the user to confirm the seams before writing any test.
+- **Unattended delivery run.** When the work calls for a test, check the ticket and, if a spec is provided, its Testing Decisions. A recorded seam agreement counts as confirmation for the work it covers. If no agreement covers a required test, have the lead agent ask a fresh, isolated Astra to choose a seam. Record the seam, its coverage, and the reason for the choice before writing the test. If Astra cannot resolve the choice, report the blocker to the maintainer.
+
+When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), call the Skill tool with "codebase-design" for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
 
 ## Anti-patterns
 
