@@ -62,7 +62,7 @@ func TestCodexWritableRootsForLeadsAndSubAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	role := run.agentCommand(m)
+	role := run.agentCommand(m, "")
 	revived, err := resumeCommand(role, codexSubTranscript)
 	if err != nil {
 		t.Fatal(err)
@@ -70,43 +70,47 @@ func TestCodexWritableRootsForLeadsAndSubAgents(t *testing.T) {
 	for _, name := range []string{"run", "ticket"} {
 		gitTest(t, repo, "worktree", "add", "--detach", filepath.Join(run.Worktrees, name))
 	}
-	for _, tc := range []struct {
-		name   string
-		argv   []string
-		isLead bool
-	}{
-		{"run", lead, true},
-		{"run", revivedLead, true},
-		{"run", role, false},
-		{"ticket", role, false},
-		{"ticket", revived, false},
-	} {
-		worktree := filepath.Join(run.Worktrees, tc.name)
-		cmd := exec.CommandContext(t.Context(), tc.argv[0], tc.argv[1:]...)
-		cmd.Dir = worktree
-		cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "GIT_DIR=" + run.GitDir}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("agent-env: %v\n%s", err, out)
-		}
-		args := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
-		paths := []string{run.GitDir}
-		if tc.isLead {
-			paths = append(paths, run.Worktrees)
-		}
-		roots, _ := json.Marshal(append(paths, filepath.Join(run.GitDir, "worktrees", tc.name)))
-		want := "sandbox_workspace_write.writable_roots=" + string(roots)
-		if !slices.Contains(args, "--approve-for-me") || !slices.Contains(args, want) {
-			t.Errorf("codex args in %s = %q, want Auto-review and %q", tc.name, args, want)
-		}
-	}
 	other := filepath.Join(dir, "other")
 	gitTest(t, dir, "init", "-q", other)
 	put(t, filepath.Join(other, ".git", "commondir"), run.GitDir+"\n", 0o600)
-	cmd := exec.CommandContext(t.Context(), role[0], role[1:]...)
-	cmd.Dir, cmd.Env = other, []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
-	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "expected a worktree of the run repository") {
-		t.Errorf("launch with a Git directory outside the run repository: %s, %v", out, err)
+	alias := run
+	alias.GitDir = filepath.Join(dir, "alias")
+	if err := os.Symlink(run.GitDir, alias.GitDir); err != nil {
+		t.Fatal(err)
+	}
+
+	runDir := filepath.Join(run.Worktrees, "run")
+	ticketDir := filepath.Join(run.Worktrees, "ticket")
+	runGit := filepath.Join(run.GitDir, "worktrees", "run")
+	ticketGit := filepath.Join(run.GitDir, "worktrees", "ticket")
+	for _, tc := range []struct {
+		folder      string
+		argv, roots []string
+	}{
+		{runDir, lead, []string{run.GitDir, run.Worktrees, runGit}},
+		{runDir, revivedLead, []string{run.GitDir, run.Worktrees, runGit}},
+		{runDir, role, []string{run.GitDir, runGit}},
+		{ticketDir, role, []string{run.GitDir, ticketGit}},
+		{ticketDir, revived, []string{run.GitDir, ticketGit}},
+		{ticketDir, alias.agentCommand(m, ""), []string{alias.GitDir, ticketGit}},
+		{repo, role, []string{run.GitDir}},
+		{dir, role, []string{run.GitDir}},
+		{other, role, []string{run.GitDir}},
+	} {
+		cmd := exec.CommandContext(t.Context(), tc.argv[0], tc.argv[1:]...)
+		cmd.Dir = tc.folder
+		cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "GIT_DIR=" + run.GitDir}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Errorf("agent-env in %s: %v\n%s", tc.folder, err, out)
+			continue
+		}
+		args := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+		roots, _ := json.Marshal(tc.roots)
+		want := "sandbox_workspace_write.writable_roots=" + string(roots)
+		if !slices.Contains(args, "--approve-for-me") || !slices.Contains(args, want) {
+			t.Errorf("codex args in %s = %q, want Auto-review and %q", tc.folder, args, want)
+		}
 	}
 }
 

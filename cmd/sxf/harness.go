@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -23,23 +22,32 @@ const (
 
 func (m model) usesCodex() bool { return codexModel.MatchString(m.Name) }
 
-func (m model) command(gitDir string, extraRoots ...string) []string {
+func (m model) command(gitDir, worktrees string) []string {
 	if m.usesCodex() {
-		roots := append([]string{gitDir}, extraRoots...)
-		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", codexRoots(roots)}
+		roots := codexRoots{gitDir}
+		if worktrees != "" {
+			roots = append(roots, worktrees)
+		}
+		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", roots.option()}
 	}
 	return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort}
 }
 
-func codexRoots(paths []string) string {
-	roots, _ := json.Marshal(paths)
-	return codexRootsKey + string(roots)
+type codexRoots []string
+
+func (roots codexRoots) option() string {
+	value, _ := json.Marshal(roots)
+	return codexRootsKey + string(value)
 }
 
-func setCodexWorktreeRoots(ctx context.Context, command, env []string) error {
-	if filepath.Base(command[0]) != "codex" {
-		return nil
-	}
+func (roots codexRoots) contains(dir string) bool {
+	return slices.ContainsFunc(roots, func(root string) bool {
+		path, err := filepath.EvalSymlinks(root)
+		return err == nil && path == dir
+	})
+}
+
+func addAgentGitDir(command []string, common, gitDir string) {
 	for i, arg := range command {
 		if arg == "--" {
 			break
@@ -48,28 +56,12 @@ func setCodexWorktreeRoots(ctx context.Context, command, env []string) error {
 		if i == 0 || command[i-1] != "-c" || !found {
 			continue
 		}
-		var roots []string
-		if json.Unmarshal([]byte(value), &roots) != nil || len(roots) == 0 {
-			return errors.New("agent-env: invalid Codex writable roots")
+		var roots codexRoots
+		if json.Unmarshal([]byte(value), &roots) == nil && roots.contains(common) {
+			command[i] = append(roots, gitDir).option()
 		}
-		git := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir")
-		git.Env = env
-		git.WaitDelay = waitDelay
-		dirs, err := output(ctx, git)
-		if err != nil {
-			return err
-		}
-		common, gitDir, ok := strings.Cut(dirs, "\n")
-		relative, err := filepath.Rel(common, gitDir)
-		if !ok || roots[0] != common || err != nil || !filepath.IsLocal(relative) {
-			return errors.New("agent-env: expected a worktree of the run repository")
-		}
-		if gitDir != common {
-			command[i] = codexRoots(append(roots, gitDir))
-		}
-		return nil
+		return
 	}
-	return nil
 }
 
 func (m model) skillSigil() string {
@@ -84,6 +76,10 @@ func (m model) newTranscript() string {
 		return ""
 	}
 	return claudeTranscriptPrefix + newUUID()
+}
+
+func isCodex(command []string) bool {
+	return filepath.Base(command[0]) == "codex"
 }
 
 func isClaude(command []string) bool {
@@ -161,7 +157,7 @@ var harnesses = []harness{
 }
 
 func codexChoosesTranscript(command []string) bool {
-	return filepath.Base(command[0]) == "codex" && !isResumedCodex(command)
+	return isCodex(command) && !isResumedCodex(command)
 }
 
 func isResumedCodex(command []string) bool {
