@@ -60,8 +60,6 @@ During a run, saxby-flow and its agents:
 - commit and push to that branch, and open a pull request for it;
 - never merge the pull request and never push to your default branch.
 
-Each run has its own worktrees folder. For example, `./sxf spec 100` puts the run worktree and the ticket worktrees side by side under `<repo>-worktrees/100/`. The command `./sxf ticket 101` uses `<repo>-worktrees/101/`.
-
 Each phase names a skill and the models to use. Edit the two files to change models, or to add a phase of your own with a skill from your repo.
 
 ## What a phase does
@@ -76,12 +74,6 @@ A run depends on these things, whatever skills your repo uses. sxf does not chec
 - The pull request of the run branch closes that issue. sxf finds the run branch through it.
 - Ticket branches are linked to their tickets and deleted at clean-up.
 - Ticket worktrees are outside the run worktree.
-
-## Codex permissions
-
-sxf starts Codex with `--approve-for-me` and network access. At launch, sxf asks Git for the repository's common Git directory and the Git directory of the agent's own worktree. It gives Codex write access to both. This lets the agent update its index and `HEAD` when it stages, commits or merges changes. The common directory also contains shared configuration and hooks. If sxf cannot verify that the agent is in a linked worktree of the repository, it starts Codex with the original writable roots. Git writes may then need Auto-review.
-
-Every Codex lead agent also gets write access to the run's worktrees folder. It can create and remove ticket worktrees there. This includes write access to files inside ticket worktrees, even their `.git` pointer files. Sub-agents do not get this additional permission. All runs still share the common Git directory.
 
 ## Environment variables
 
