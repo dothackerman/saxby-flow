@@ -4,6 +4,8 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-12
+
 ### Changed
 
 - **Breaking change.** Finish active runs before upgrading. The worktrees of each run now live under `<repo>-worktrees/<issue-number>/`. sxf cannot resume runs that use the old paths. The upgrade leaves existing worktrees in place.
