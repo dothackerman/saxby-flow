@@ -20,11 +20,15 @@ var instructionFiles embed.FS
 
 var instructions = template.Must(template.ParseFS(instructionFiles, "instructions/*.md"))
 
-func (run runInfo) agentCommand(m model, worktrees string) []string {
+func (run runInfo) agentCommand(m model, roots codexRoots) []string {
 	args := []string{run.Executable, "agent-env"}
 	args = append(args, run.EnvNames...)
 	args = append(args, "--")
-	return append(args, m.command(run.GitDir, worktrees)...)
+	return append(args, m.command(roots)...)
+}
+
+func (run runInfo) roleCommand(m model) []string {
+	return run.agentCommand(m, codexRoots{run.GitDir})
 }
 
 func quoteArg(arg string) string {
@@ -51,7 +55,7 @@ func buildPrompt(p phase, run runInfo) (string, error) {
 		Verdict verdictCommands
 	}{runInfo: run, Phase: p.Name, Verdict: leadVerdictCommands()}
 	for _, r := range p.Roles {
-		data.Roles = append(data.Roles, roleCommand{r.Name, shellCommand(run.agentCommand(r.Model, ""))})
+		data.Roles = append(data.Roles, roleCommand{r.Name, shellCommand(run.roleCommand(r.Model))})
 	}
 	var b strings.Builder
 	if err := instructions.ExecuteTemplate(&b, "every-lead.md", data); err != nil {

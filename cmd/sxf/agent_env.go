@@ -124,13 +124,8 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
 	env := agentEnvironment(os.Environ(), names)
-	if isCodex(command) {
-		if common, gitDir, ok := linkedGitDirs(ctx, env); ok {
-			addAgentGitDir(command, common, gitDir)
-		}
-	}
 	address := os.Getenv("HC_TERMINAL_ID")
-	command = launchCommand(ctx, hc, out, address, command)
+	command = launchCommand(ctx, hc, out, address, command, env)
 	if err := syscall.Exec(path, command, env); err != nil {
 		return fmt.Errorf("exec %s: %w", path, err)
 	}

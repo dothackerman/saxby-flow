@@ -7,7 +7,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 ### Changed
 
 - **Breaking change.** Finish active runs before upgrading. The worktrees of each run now live under `<repo>-worktrees/<issue-number>/`. sxf cannot resume runs that use the old paths. The upgrade leaves existing worktrees in place.
-- Every Codex lead agent can now write to its run's worktrees folder to create and remove ticket worktrees.
+- Every Codex lead agent can now write to its run's worktrees folder to create and remove ticket worktrees. This also lets the lead agent edit files in those worktrees, including their `.git` pointers.
 
 ### Fixed
 

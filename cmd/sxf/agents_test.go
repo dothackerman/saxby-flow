@@ -59,7 +59,7 @@ func TestDefaultPrompts(t *testing.T) {
 					t.Errorf("the rules for sub-agents differ between phases:\n%s\n\n%s", subAgentRules, groups[1])
 				}
 				for _, r := range p.Roles {
-					if command := shellCommand(run.agentCommand(r.Model, "")); !strings.Contains(groups[2], command) {
+					if command := shellCommand(run.roleCommand(r.Model)); !strings.Contains(groups[2], command) {
 						t.Errorf("the third group of the prompt lacks the command of role %s, %q:\n%s", r.Name, command, prompt)
 					}
 				}
@@ -97,7 +97,7 @@ func TestVerdictCommandsSetTheLabelTheSupervisorReads(t *testing.T) {
 }
 
 func TestUnshippedSkillPrompt(t *testing.T) {
-	run := runInfo{Issue: "42", Branch: "feature", BaseRef: "abc123", Worktrees: "/repo-worktrees", GitDir: "/repo/.git", Executable: "/repo/.sxf/bin/sxf"}
+	run := runInfo{Issue: "42", Branch: "feature", BaseRef: "abc123", Worktrees: "/repo-worktrees/42", GitDir: "/repo/.git", Executable: "/repo/.sxf/bin/sxf"}
 	for _, tc := range []struct {
 		shipped string
 		lead    model
@@ -140,13 +140,13 @@ func TestMixedAgentRoleCommand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		command := shellCommand(run.agentCommand(tc.sub, ""))
+		command := shellCommand(run.roleCommand(tc.sub))
 		if strings.Count(prompt, command) != 1 {
 			t.Fatalf("expected the role command %q once in %q", command, prompt)
 		}
 		script := "set -- " + command + "; printf '%s\\0' \"$@\""
 		out, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
-		want := append([]string{run.Executable, "agent-env", "JAVA_HOME", "GOPRIVATE", "--"}, tc.sub.command(run.GitDir, "")...)
+		want := append([]string{run.Executable, "agent-env", "JAVA_HOME", "GOPRIVATE", "--"}, tc.sub.command(codexRoots{run.GitDir})...)
 		if err != nil || want[5] != tc.program || string(out) != strings.Join(want, "\x00")+"\x00" {
 			t.Fatalf("role command = %q, %v, want %q", out, err, want)
 		}
