@@ -163,9 +163,7 @@ func TestHelperStopsSilentlyWhenCodexExits(t *testing.T) {
 func TestLauncherWatchesANewCodexTranscript(t *testing.T) {
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "sxf")
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build sxf: %v\n%s", err, out)
-	}
+	buildSxf(t, binary)
 	lsof, err := exec.LookPath("lsof")
 	if runtime.GOOS == "darwin" {
 		if err != nil {

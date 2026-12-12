@@ -17,16 +17,47 @@ var codexModel = regexp.MustCompile(`^(gpt-|o[0-9])`)
 const (
 	claudeTranscriptPrefix = "claude:"
 	codexTranscriptPrefix  = "codex:"
+	codexRootsKey          = "sandbox_workspace_write.writable_roots="
 )
 
 func (m model) usesCodex() bool { return codexModel.MatchString(m.Name) }
 
-func (m model) command(gitDir string) []string {
+func (m model) command(roots codexRoots) []string {
 	if m.usesCodex() {
-		roots, _ := json.Marshal([]string{gitDir})
-		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "sandbox_workspace_write.writable_roots=" + string(roots)}
+		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", roots.option()}
 	}
 	return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort}
+}
+
+type codexRoots []string
+
+func (roots codexRoots) option() string {
+	value, _ := json.Marshal(roots)
+	return codexRootsKey + string(value)
+}
+
+func (roots codexRoots) resolvesTo(dir string) bool {
+	return slices.ContainsFunc(roots, func(root string) bool {
+		path, err := filepath.EvalSymlinks(root)
+		return err == nil && path == dir
+	})
+}
+
+func addGitDirIfCommonGranted(command []string, common, gitDir string) {
+	for i, arg := range command {
+		if arg == "--" {
+			break
+		}
+		value, found := strings.CutPrefix(arg, codexRootsKey)
+		if i == 0 || command[i-1] != "-c" || !found {
+			continue
+		}
+		var roots codexRoots
+		if json.Unmarshal([]byte(value), &roots) == nil && roots.resolvesTo(common) {
+			command[i] = append(roots, gitDir).option()
+		}
+		return
+	}
 }
 
 func (m model) skillSigil() string {
@@ -41,6 +72,10 @@ func (m model) newTranscript() string {
 		return ""
 	}
 	return claudeTranscriptPrefix + newUUID()
+}
+
+func isCodex(command []string) bool {
+	return filepath.Base(command[0]) == "codex"
 }
 
 func isClaude(command []string) bool {
@@ -115,10 +150,6 @@ var harnesses = []harness{
 			return []string{command[0], "resume", id}, rest, true
 		},
 	},
-}
-
-func codexChoosesTranscript(command []string) bool {
-	return filepath.Base(command[0]) == "codex" && !isResumedCodex(command)
 }
 
 func isResumedCodex(command []string) bool {
@@ -198,14 +229,19 @@ func newUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-func launchCommand(ctx context.Context, hc hcClient, out *terminalOutput, address string, command []string) []string {
-	if !isClaude(command) {
-		if address != "" && codexChoosesTranscript(command) {
+func launchCommand(ctx context.Context, hc hcClient, out *terminalOutput, address string, command, env []string) []string {
+	if isCodex(command) {
+		if common, gitDir, ok := linkedGitDirs(ctx, env); ok {
+			addGitDirIfCommonGranted(command, common, gitDir)
+		}
+		if address != "" && !isResumedCodex(command) {
 			if err := startCodexWatcher(out, address); err != nil {
 				out.plainError(fmt.Errorf("warning: this terminal gets no transcript label: %w", err))
 			}
 		}
-
+		return command
+	}
+	if !isClaude(command) {
 		return command
 	}
 	var term terminal
@@ -234,7 +270,7 @@ func (t terminal) resumedTranscript() bool {
 }
 
 func (run runInfo) leadCommand(m model, prompt string, labels map[string]string) []string {
-	command := run.agentCommand(m)
+	command := run.agentCommand(m, codexRoots{run.GitDir, run.Worktrees})
 	if transcript := m.newTranscript(); transcript != "" {
 		labels[labelTranscript] = transcript
 		command = append(command, "--session-id", strings.TrimPrefix(transcript, claudeTranscriptPrefix))

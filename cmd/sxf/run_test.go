@@ -49,7 +49,7 @@ esac
 `, 0o755)
 	t.Setenv("PATH", tmp+":"+os.Getenv("PATH"))
 	t.Chdir(root)
-	worktree := root + "-worktrees/issue-7"
+	worktree := root + "-worktrees/7/issue-7"
 	runTicketTo := func(out *terminalOutput, hc *fakeHC, args ...string) error {
 		t.Helper()
 		inv, err := parseArgs(append([]string{"ticket", "7"}, args...))
@@ -359,7 +359,7 @@ esac
 			dir := realTempDir(t)
 			root := filepath.Join(dir, "repo")
 			gitTest(t, dir, "clone", filepath.Join(tmp, "origin"), "repo")
-			worktree := root + "-worktrees/issue-7"
+			worktree := root + "-worktrees/7/issue-7"
 			if tc.existing {
 				gitTest(t, root, "worktree", "add", "-b", "issue-7", worktree, "origin/issue-7")
 			}

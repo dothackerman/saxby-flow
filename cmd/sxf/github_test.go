@@ -42,7 +42,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Branch != "feature/42" || run.BaseRef != base || run.Worktree != root+"-worktrees/feature/42" {
+	if run.Branch != "feature/42" || run.BaseRef != base || run.Worktrees != root+"-worktrees/42" || run.Worktree != root+"-worktrees/42/feature/42" {
 		t.Fatalf("%+v", run)
 	}
 	phases := []phase{{Name: "build", Skill: "impl", Lead: model{"opus", "high"}}, {Name: "review", Skill: "review", Lead: model{"gpt-x", "low"}}}
@@ -138,7 +138,7 @@ case "$1 $2" in
 esac
 `, 0o755)
 	t.Setenv("PATH", temp+":"+os.Getenv("PATH"))
-	worktree := root + "-worktrees/feature/42"
+	worktree := root + "-worktrees/42/feature/42"
 
 	_, err := prepareRun(t.Context(), root, ticket42, discardOutput())
 	for _, want := range []string{"the branch of pull request #9 by mallory", "(commits: 1)", "git log origin/main..origin/feature/42", "./sxf ticket 42 --adopt"} {

@@ -56,7 +56,7 @@ A run goes through the phases listed in `.sxf/config/ticket.md` or `.sxf/config/
 
 During a run, saxby-flow and its agents:
 
-- create a branch linked to the issue, and a working copy of it in a folder next to your repo (`<repo>-worktrees/<branch>/`);
+- create a branch linked to the issue and check it out in `<repo>-worktrees/<issue-number>/<run-branch>/`;
 - commit and push to that branch, and open a pull request for it;
 - never merge the pull request and never push to your default branch.
 

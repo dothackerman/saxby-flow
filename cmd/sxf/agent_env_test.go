@@ -44,12 +44,95 @@ func TestReadEnvConfig(t *testing.T) {
 	}
 }
 
-func TestAgentEnvExec(t *testing.T) {
-	dir := t.TempDir()
-	binary := filepath.Join(dir, "sxf")
+func buildSxf(t *testing.T, binary string) {
+	t.Helper()
 	if out, err := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build sxf: %v\n%s", err, out)
 	}
+}
+
+func TestAgentLaunchInLinkedWorktrees(t *testing.T) {
+	dir := realTempDir(t)
+	run := runInfo{Executable: filepath.Join(dir, "sxf")}
+	buildSxf(t, run.Executable)
+	for _, program := range []string{"codex", "claude"} {
+		put(t, filepath.Join(dir, program), "#!/bin/sh\nprintf '%s\\0' \"$@\"\n", 0o755)
+	}
+	repo := filepath.Join(dir, `repo with "quotes"`)
+	gitTest(t, dir, "init", "-q", repo)
+	gitTest(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
+	run.GitDir = filepath.Join(repo, ".git")
+	run.Worktrees = filepath.Join(repo+"-worktrees", "32")
+	m := model{"gpt-6.2-sol", "high"}
+	lead := run.leadCommand(m, "prompt", nil)
+	revivedLead, err := resumeCommand(lead, codexLeadTranscript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := run.roleCommand(m)
+	revived, err := resumeCommand(role, codexSubTranscript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"run", "ticket"} {
+		gitTest(t, repo, "worktree", "add", "--detach", filepath.Join(run.Worktrees, name))
+	}
+	launch := func(folder string, argv []string) []string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
+		cmd.Dir = folder
+		inheritedGitDir := "GIT_DIR=" + run.GitDir
+		cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), inheritedGitDir}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("agent-env in %s: %v\n%s", folder, err, out)
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	}
+	other := filepath.Join(dir, "other")
+	gitTest(t, dir, "init", "-q", other)
+	put(t, filepath.Join(other, ".git", "commondir"), run.GitDir+"\n", 0o600)
+	alias := run
+	alias.GitDir = filepath.Join(dir, "alias")
+	if err := os.Symlink(run.GitDir, alias.GitDir); err != nil {
+		t.Fatal(err)
+	}
+
+	runDir := filepath.Join(run.Worktrees, "run")
+	ticketDir := filepath.Join(run.Worktrees, "ticket")
+	runGit := filepath.Join(run.GitDir, "worktrees", "run")
+	ticketGit := filepath.Join(run.GitDir, "worktrees", "ticket")
+	claude := launch(ticketDir, run.roleCommand(model{"opus-5.5", "high"}))
+	if len(claude) < 2 || claude[0] != "--session-id" || !slices.Equal(claude[2:], []string{"--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "high"}) {
+		t.Fatalf("Claude role in ticket worktree: %q", claude)
+	}
+	for _, tc := range []struct {
+		folder      string
+		argv, roots []string
+	}{
+		{runDir, lead, []string{run.GitDir, run.Worktrees, runGit}},
+		{runDir, revivedLead, []string{run.GitDir, run.Worktrees, runGit}},
+		{runDir, role, []string{run.GitDir, runGit}},
+		{ticketDir, role, []string{run.GitDir, ticketGit}},
+		{ticketDir, revived, []string{run.GitDir, ticketGit}},
+		{ticketDir, alias.roleCommand(m), []string{alias.GitDir, ticketGit}},
+		{repo, role, []string{run.GitDir}},
+		{dir, role, []string{run.GitDir}},
+		{other, role, []string{run.GitDir}},
+	} {
+		args := launch(tc.folder, tc.argv)
+		roots, _ := json.Marshal(tc.roots)
+		want := "sandbox_workspace_write.writable_roots=" + string(roots)
+		if !slices.Contains(args, "--approve-for-me") || !slices.Contains(args, want) {
+			t.Errorf("codex args in %s = %q, want Auto-review and %q", tc.folder, args, want)
+		}
+	}
+}
+
+func TestAgentEnvExec(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "sxf")
+	buildSxf(t, binary)
 	testBinary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +219,7 @@ func TestLauncherStartsClaudeSubAgentWithTranscriptAndName(t *testing.T) {
 	hc.add(fakeTerm{address: "t2", name: "run7-reviewer"})
 	var warnings strings.Builder
 	got := launchCommand(t.Context(), hc.client(), newOutput(io.Discard, &warnings, time.Now), "t2",
-		[]string{"claude", "--model", "claude-opus-5-5"})
+		[]string{"claude", "--model", "claude-opus-5-5"}, nil)
 	label := hc.term("t2").labels["transcript"]
 	id, claude := strings.CutPrefix(label, "claude:")
 	if !claude || !claudeTranscript.MatchString(label) {
@@ -152,7 +235,7 @@ func TestLauncherKeepsTheTranscriptTheTerminalAlreadyNames(t *testing.T) {
 	hc := newFakeHC(t)
 	const label = "claude:0b9e2c1a-3f4d-4e5a-9b6c-7d8e9f0a1b2c"
 	hc.add(fakeTerm{address: "t1", name: "run7-implement", labels: map[string]string{"transcript": label}})
-	got := launchCommand(t.Context(), hc.client(), discardOutput(), "t1", []string{"claude", "/sxf-implement #7"})
+	got := launchCommand(t.Context(), hc.client(), discardOutput(), "t1", []string{"claude", "/sxf-implement #7"}, nil)
 	want := []string{"claude", "--session-id", "0b9e2c1a-3f4d-4e5a-9b6c-7d8e9f0a1b2c", "-n", "run7-implement", "/sxf-implement #7"}
 	if !slices.Equal(got, want) {
 		t.Errorf("command = %q, want %q", got, want)
@@ -167,7 +250,7 @@ func TestLauncherLeavesAResumedTranscriptAlone(t *testing.T) {
 		hc := newFakeHC(t)
 		hc.add(fakeTerm{address: "t2", name: "run7-reviewer"})
 		command := append([]string{"claude"}, resume...)
-		got := launchCommand(t.Context(), hc.client(), discardOutput(), "t2", command)
+		got := launchCommand(t.Context(), hc.client(), discardOutput(), "t2", command, nil)
 		want := append([]string{"claude", "-n", "run7-reviewer"}, resume...)
 		if !slices.Equal(got, want) {
 			t.Errorf("command = %q, want %q", got, want)
@@ -201,7 +284,7 @@ func TestLauncherRetriesTheTranscriptLabelOnce(t *testing.T) {
 				}
 			})
 			var warnings strings.Builder
-			got := launchCommand(t.Context(), hc.client(), newOutput(io.Discard, &warnings, time.Now), "t2", []string{"claude"})
+			got := launchCommand(t.Context(), hc.client(), newOutput(io.Discard, &warnings, time.Now), "t2", []string{"claude"}, nil)
 			if len(got) != 5 || got[1] != "--session-id" || writes != 2 {
 				t.Fatalf("command = %q after %d label writes", got, writes)
 			}
@@ -221,7 +304,7 @@ func TestLauncherRetriesTheTranscriptLabelOnce(t *testing.T) {
 
 func TestLauncherOutsideHerdrCallsNoHC(t *testing.T) {
 	hc := newFakeHC(t)
-	got := launchCommand(t.Context(), hc.client(), discardOutput(), "", []string{"claude"})
+	got := launchCommand(t.Context(), hc.client(), discardOutput(), "", []string{"claude"}, nil)
 	if len(got) != 3 || got[1] != "--session-id" {
 		t.Errorf("command outside herdr = %q", got)
 	}
@@ -233,9 +316,7 @@ func TestLauncherOutsideHerdrCallsNoHC(t *testing.T) {
 func TestAgentEnvStartsClaudeWhenHCIsUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "sxf")
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build sxf: %v\n%s", err, out)
-	}
+	buildSxf(t, binary)
 	put(t, filepath.Join(dir, "claude"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n", 0o755)
 	command := exec.CommandContext(t.Context(), binary, "agent-env", "--", "claude", "--effort", "high")
 	command.Env = []string{"PATH=" + dir, "HC_TERMINAL_ID=t2"}

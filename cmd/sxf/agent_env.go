@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -92,6 +93,19 @@ func writeTranscriptLabel(ctx context.Context, hc hcClient, out *terminalOutput,
 	}
 }
 
+func linkedGitDirs(ctx context.Context, env []string) (common, gitDir string, ok bool) {
+	git := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir")
+	git.Env = env
+	git.WaitDelay = waitDelay
+	dirs, err := output(ctx, git)
+	if err != nil {
+		return "", "", false
+	}
+	common, gitDir, ok = strings.Cut(dirs, "\n")
+	relative, err := filepath.Rel(common, gitDir)
+	return common, gitDir, ok && err == nil && relative != "." && filepath.IsLocal(relative)
+}
+
 func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	separator := slices.Index(args, "--")
 	if separator < 0 || separator == len(args)-1 {
@@ -109,9 +123,10 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
+	env := agentEnvironment(os.Environ(), names)
 	address := os.Getenv("HC_TERMINAL_ID")
-	command = launchCommand(ctx, hc, out, address, command)
-	if err := syscall.Exec(path, command, agentEnvironment(os.Environ(), names)); err != nil {
+	command = launchCommand(ctx, hc, out, address, command, env)
+	if err := syscall.Exec(path, command, env); err != nil {
 		return fmt.Errorf("exec %s: %w", path, err)
 	}
 	return nil
