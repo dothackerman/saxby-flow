@@ -20,11 +20,11 @@ var instructionFiles embed.FS
 
 var instructions = template.Must(template.ParseFS(instructionFiles, "instructions/*.md"))
 
-func (run runInfo) agentCommand(m model) []string {
+func (run runInfo) agentCommand(m model, extraRoots ...string) []string {
 	args := []string{run.Executable, "agent-env"}
 	args = append(args, run.EnvNames...)
 	args = append(args, "--")
-	return append(args, m.command(run.GitDir)...)
+	return append(args, m.command(run.GitDir, extraRoots...)...)
 }
 
 func quoteArg(arg string) string {

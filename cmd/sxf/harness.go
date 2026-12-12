@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,16 +18,58 @@ var codexModel = regexp.MustCompile(`^(gpt-|o[0-9])`)
 const (
 	claudeTranscriptPrefix = "claude:"
 	codexTranscriptPrefix  = "codex:"
+	codexRootsKey          = "sandbox_workspace_write.writable_roots="
 )
 
 func (m model) usesCodex() bool { return codexModel.MatchString(m.Name) }
 
-func (m model) command(gitDir string) []string {
+func (m model) command(gitDir string, extraRoots ...string) []string {
 	if m.usesCodex() {
-		roots, _ := json.Marshal([]string{gitDir})
-		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "sandbox_workspace_write.writable_roots=" + string(roots)}
+		roots := append([]string{gitDir}, extraRoots...)
+		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", codexRoots(roots)}
 	}
 	return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort}
+}
+
+func codexRoots(paths []string) string {
+	roots, _ := json.Marshal(paths)
+	return codexRootsKey + string(roots)
+}
+
+func setCodexWorktreeRoots(ctx context.Context, command, env []string) error {
+	if filepath.Base(command[0]) != "codex" {
+		return nil
+	}
+	for i, arg := range command {
+		if arg == "--" {
+			break
+		}
+		value, found := strings.CutPrefix(arg, codexRootsKey)
+		if i == 0 || command[i-1] != "-c" || !found {
+			continue
+		}
+		var roots []string
+		if json.Unmarshal([]byte(value), &roots) != nil || len(roots) == 0 {
+			return errors.New("agent-env: invalid Codex writable roots")
+		}
+		git := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir")
+		git.Env = env
+		git.WaitDelay = waitDelay
+		dirs, err := output(ctx, git)
+		if err != nil {
+			return err
+		}
+		common, gitDir, ok := strings.Cut(dirs, "\n")
+		relative, err := filepath.Rel(common, gitDir)
+		if !ok || roots[0] != common || err != nil || !filepath.IsLocal(relative) {
+			return errors.New("agent-env: expected a worktree of the run repository")
+		}
+		if gitDir != common {
+			command[i] = codexRoots(append(roots, gitDir))
+		}
+		return nil
+	}
+	return nil
 }
 
 func (m model) skillSigil() string {
@@ -234,7 +277,7 @@ func (t terminal) resumedTranscript() bool {
 }
 
 func (run runInfo) leadCommand(m model, prompt string, labels map[string]string) []string {
-	command := run.agentCommand(m)
+	command := run.agentCommand(m, run.Worktrees)
 	if transcript := m.newTranscript(); transcript != "" {
 		labels[labelTranscript] = transcript
 		command = append(command, "--session-id", strings.TrimPrefix(transcript, claudeTranscriptPrefix))

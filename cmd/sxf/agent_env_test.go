@@ -44,6 +44,72 @@ func TestReadEnvConfig(t *testing.T) {
 	}
 }
 
+func TestCodexWritableRootsForLeadsAndSubAgents(t *testing.T) {
+	dir := realTempDir(t)
+	run := runInfo{Executable: filepath.Join(dir, "sxf")}
+	if out, err := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", run.Executable, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build sxf: %v\n%s", err, out)
+	}
+	put(t, filepath.Join(dir, "codex"), "#!/bin/sh\nprintf '%s\\0' \"$@\"\n", 0o755)
+	repo := filepath.Join(dir, `repo with "quotes"`)
+	gitTest(t, dir, "init", "-q", repo)
+	gitTest(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
+	run.GitDir = filepath.Join(repo, ".git")
+	run.Worktrees = filepath.Join(repo+"-worktrees", "32")
+	m := model{"gpt-6.2-sol", "high"}
+	lead := run.leadCommand(m, "prompt", nil)
+	revivedLead, err := resumeCommand(lead, codexLeadTranscript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := run.agentCommand(m)
+	revived, err := resumeCommand(role, codexSubTranscript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"run", "ticket"} {
+		gitTest(t, repo, "worktree", "add", "--detach", filepath.Join(run.Worktrees, name))
+	}
+	for _, tc := range []struct {
+		name   string
+		argv   []string
+		isLead bool
+	}{
+		{"run", lead, true},
+		{"run", revivedLead, true},
+		{"run", role, false},
+		{"ticket", role, false},
+		{"ticket", revived, false},
+	} {
+		worktree := filepath.Join(run.Worktrees, tc.name)
+		cmd := exec.CommandContext(t.Context(), tc.argv[0], tc.argv[1:]...)
+		cmd.Dir = worktree
+		cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "GIT_DIR=" + run.GitDir}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("agent-env: %v\n%s", err, out)
+		}
+		args := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+		paths := []string{run.GitDir}
+		if tc.isLead {
+			paths = append(paths, run.Worktrees)
+		}
+		roots, _ := json.Marshal(append(paths, filepath.Join(run.GitDir, "worktrees", tc.name)))
+		want := "sandbox_workspace_write.writable_roots=" + string(roots)
+		if !slices.Contains(args, "--approve-for-me") || !slices.Contains(args, want) {
+			t.Errorf("codex args in %s = %q, want Auto-review and %q", tc.name, args, want)
+		}
+	}
+	other := filepath.Join(dir, "other")
+	gitTest(t, dir, "init", "-q", other)
+	put(t, filepath.Join(other, ".git", "commondir"), run.GitDir+"\n", 0o600)
+	cmd := exec.CommandContext(t.Context(), role[0], role[1:]...)
+	cmd.Dir, cmd.Env = other, []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "expected a worktree of the run repository") {
+		t.Errorf("launch with a Git directory outside the run repository: %s, %v", out, err)
+	}
+}
+
 func TestAgentEnvExec(t *testing.T) {
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "sxf")

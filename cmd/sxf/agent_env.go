@@ -109,9 +109,13 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
+	env := agentEnvironment(os.Environ(), names)
+	if err := setCodexWorktreeRoots(ctx, command, env); err != nil {
+		return err
+	}
 	address := os.Getenv("HC_TERMINAL_ID")
 	command = launchCommand(ctx, hc, out, address, command)
-	if err := syscall.Exec(path, command, agentEnvironment(os.Environ(), names)); err != nil {
+	if err := syscall.Exec(path, command, env); err != nil {
 		return fmt.Errorf("exec %s: %w", path, err)
 	}
 	return nil

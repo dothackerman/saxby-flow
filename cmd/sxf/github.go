@@ -132,7 +132,7 @@ func prepareRun(ctx context.Context, root string, inv invocation, out *terminalO
 	if err := fetchBranch(ctx, root, branch); err != nil {
 		return run, err
 	}
-	folder := root + "-worktrees"
+	folder := filepath.Join(root+"-worktrees", issue)
 	worktree := filepath.Join(folder, branch)
 	if _, err := os.Stat(worktree); errors.Is(err, os.ErrNotExist) {
 		_, err := command(ctx, root, "git", "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
