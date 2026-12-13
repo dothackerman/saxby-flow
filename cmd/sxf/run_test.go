@@ -127,7 +127,7 @@ esac
 		if err := runTicket(hc); err == nil {
 			t.Fatal("expected an unfinished run")
 		}
-		put(t, env, "CHANGED_NAME\n", 0o644)
+		put(t, env, "CHANGED_NAME=secret\n", 0o644)
 		hc.expect(finishes("t1"), finishes("t2"))
 		if err := runTicket(hc, "--resume"); err != nil {
 			t.Fatal(err)

@@ -47,9 +47,14 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err != nil {
 		return fmt.Errorf("%s:\n%w", config, err)
 	}
-	envNames, err := readEnvConfig(filepath.Join(filepath.Dir(config), "env.md"))
-	if err != nil {
-		return err
+	var envNames []string
+	if inv.Resume && record != nil {
+		envNames = record.EnvNames
+	} else {
+		envNames, err = readEnvConfig(filepath.Join(filepath.Dir(config), "env.md"))
+		if err != nil {
+			return err
+		}
 	}
 	start := 0
 	if inv.Phase != "" {
