@@ -649,3 +649,23 @@ func TestResumeContinuesBothLiveTerminalsOfOneTranscript(t *testing.T) {
 		t.Errorf("sent %q to t2, %q to twin", l.hc.sent("t2"), l.hc.sent("twin"))
 	}
 }
+
+func TestResumeRejectsMismatchedParentBeforeContinuingChild(t *testing.T) {
+	l := newLostRun(t)
+	l.run.RunID, l.run.Attempt, l.run.RecordedPhase = "run-id", "attempt-id", "review"
+	for address, id := range map[string]string{"t1": "lead", "t2": "fixer"} {
+		labels := map[string]string{labelRunID: l.run.RunID, labelAttempt: l.run.Attempt, labelPhase: "review", "sxf-agent-id": id}
+		if address == "t2" {
+			labels["sxf-parent-id"] = "unrelated"
+		}
+		if err := l.hc.client().label(t.Context(), address, labels); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.resume(t); err == nil || !strings.Contains(err.Error(), "parent") {
+		t.Fatalf("expected parent recovery error, got %v", err)
+	}
+	if got := l.hc.sent("t2"); len(got) != 0 {
+		t.Fatalf("continued a child with an unrelated parent: %q", got)
+	}
+}

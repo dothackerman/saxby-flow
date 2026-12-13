@@ -43,6 +43,7 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 		if run.RunID != "" && run.Attempt != "" {
 			if err := s.checkRecoveryParents(ctx, run); err != nil {
 				report.fail("Agent relationship recovery is incomplete", err)
+				return report
 			}
 		}
 		if !verdictDone {
