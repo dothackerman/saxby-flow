@@ -48,6 +48,9 @@ _Avoid_: Worker, helper agent, child agent
 A name that identifies a **Sub-agent** within its **Phase**, even after a **Revive**. The agent that delegates the work can choose the name or let sxf assign one.
 _Avoid_: Terminal address
 
+**Parent**:
+The **Agent** that directly delegated a task to a **Sub-agent**. A depth-1 sub-agent is the parent of any depth-2 sub-agent it starts.
+
 **Role**:
 A kind of work for which a **Phase** fixes the model and thinking effort.
 _Avoid_: Agent type, template

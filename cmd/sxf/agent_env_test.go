@@ -71,14 +71,14 @@ func TestClaudeReceivesFilteredEnvironmentOnLaunchAndRevival(t *testing.T) {
 	binary := filepath.Join(dir, "sxf")
 	buildSxf(t, binary)
 	put(t, filepath.Join(dir, "claude"), "#!/bin/sh\nprintf '%s\\0' \"$ALLOWED\" \"${SECRET-unset}\" \"$@\"\n", 0o755)
-	initial := []string{binary, "agent-env", "ALLOWED", "--writable", "/path with 'quotes'", "--", "claude", "--model", "claude-test", "--session-id", "session", "prompt"}
+	initial := []string{binary, "agent-env", "ALLOWED", "--writable", "/path with 'quotes'", "--", "claude", "--model", "claude-test", "--disallowedTools", "Agent,Task,Workflow", "--session-id", "session", "prompt"}
 	revived, err := resumeCommand(initial, "claude:session")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ argv, want []string }{
-		{initial, []string{"value", "unset", "--model", "claude-test", "--session-id", "session", "prompt"}},
-		{revived, []string{"value", "unset", "--resume", "session", "--model", "claude-test"}},
+		{initial, []string{"value", "unset", "--model", "claude-test", "--disallowedTools", "Agent,Task,Workflow", "--session-id", "session", "prompt"}},
+		{revived, []string{"value", "unset", "--resume", "session", "--model", "claude-test", "--disallowedTools", "Agent,Task,Workflow"}},
 	} {
 		cmd := exec.CommandContext(t.Context(), tc.argv[0], tc.argv[1:]...)
 		cmd.Dir = dir
@@ -153,7 +153,7 @@ func TestDelegationLaunchesRecordedCommands(t *testing.T) {
 		if tc.resumed {
 			want = append(want, "resume", strings.TrimPrefix(codexSubTranscript, "codex:"))
 		}
-		want = append(want, "-c", "sandbox_workspace_write.writable_roots="+string(roots), "--no-daemon", "--approve-for-me", "-m", "gpt-test", "-c", "model_reasoning_effort=high", "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true")
+		want = append(want, "-c", "sandbox_workspace_write.writable_roots="+string(roots), "--no-daemon", "--approve-for-me", "-m", "gpt-test", "-c", "model_reasoning_effort=high", "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false")
 		if tc.prompt != "" {
 			want = append(want, tc.prompt)
 		}
@@ -215,7 +215,7 @@ func TestAgentLaunchInLinkedWorktrees(t *testing.T) {
 	runGit := filepath.Join(run.GitDir, "worktrees", "run")
 	ticketGit := filepath.Join(run.GitDir, "worktrees", "ticket")
 	claude := launch(ticketDir, run.roleCommand(model{"opus-5.5", "high"}))
-	if len(claude) < 2 || claude[0] != "--session-id" || !slices.Equal(claude[2:], []string{"--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "high"}) {
+	if len(claude) < 2 || claude[0] != "--session-id" || !slices.Equal(claude[2:], []string{"--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "high", "--disallowedTools", "Agent,Task,Workflow"}) {
 		t.Fatalf("Claude role in ticket worktree: %q", claude)
 	}
 	for _, tc := range []struct {
