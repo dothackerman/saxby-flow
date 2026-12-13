@@ -83,6 +83,121 @@ esac
 			t.Fatalf("second supervisor: attempted %v, error %v", attempted, secondErr)
 		}
 	})
+	t.Run("an unfinished run requires an explicit recovery choice", func(t *testing.T) {
+		first := newFakeHC(t)
+		if err := runTicket(first); err == nil {
+			t.Fatal("expected the first run to stop without a verdict")
+		}
+		second := newFakeHC(t)
+		err := runTicket(second)
+		if err == nil || !strings.Contains(err.Error(), "--resume") || !strings.Contains(err.Error(), "--resume <phase>") {
+			t.Fatalf("duplicate start: %v", err)
+		}
+		if launches := leadLaunches(second.calls()); len(launches) != 0 {
+			t.Fatalf("duplicate started agents: %v", launches)
+		}
+		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a failed phase restart never resumes an earlier lead", func(t *testing.T) {
+		hc := newFakeHC(t)
+		if err := runTicket(hc); err == nil {
+			t.Fatal("expected an unfinished first attempt")
+		}
+		hc.breaks("hc run", errors.New("launch failed"))
+		if err := runTicket(hc, "--resume", "implement"); err == nil {
+			t.Fatal("expected restart launch to fail")
+		}
+		hc.breaks("hc run", nil)
+		if err := runTicket(hc, "--resume"); err == nil {
+			t.Fatal("expected resume to refuse the earlier lead")
+		}
+		if sent := hc.sent("t1"); len(sent) != 0 {
+			t.Fatalf("sent to an earlier lead: %v", sent)
+		}
+		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("continuing a run keeps its environment scope", func(t *testing.T) {
+		env := filepath.Join(root, ".sxf/config/env.md")
+		put(t, env, "ORIGINAL_NAME\n", 0o644)
+		hc := newFakeHC(t)
+		if err := runTicket(hc); err == nil {
+			t.Fatal("expected an unfinished run")
+		}
+		put(t, env, "CHANGED_NAME\n", 0o644)
+		hc.expect(finishes("t1"), finishes("t2"))
+		if err := runTicket(hc, "--resume"); err != nil {
+			t.Fatal(err)
+		}
+		commands := hc.runCommands()
+		if len(commands) != 2 || !slices.Contains(commands[1], "ORIGINAL_NAME") || slices.Contains(commands[1], "CHANGED_NAME") {
+			t.Fatalf("next phase command did not retain original scope: %q", commands)
+		}
+		if err := os.Remove(env); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a corrupt record is never replaced", func(t *testing.T) {
+		path := filepath.Join(root, ".sxf/runs/ticket-7.json")
+		put(t, path, "{broken", 0o600)
+		hc := newFakeHC(t)
+		if err := runTicket(hc); err == nil || !strings.Contains(err.Error(), "record") {
+			t.Fatalf("corrupt record: %v", err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != "{broken" {
+			t.Fatalf("record was replaced: %q, %v", got, err)
+		}
+		if len(leadLaunches(hc.calls())) != 0 {
+			t.Fatal("started a lead with a corrupt record")
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("incomplete saved phase settings are rejected", func(t *testing.T) {
+		if err := runTicket(newFakeHC(t)); err == nil {
+			t.Fatal("expected unfinished run")
+		}
+		path := filepath.Join(root, ".sxf/runs/ticket-7.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		damaged := strings.Replace(string(data), `"Skill": "sxf-implement"`, `"Skill": ""`, 1)
+		if damaged == string(data) {
+			t.Fatal("record lacks the phase skill")
+		}
+		put(t, path, damaged, 0o600)
+		if err := runTicket(newFakeHC(t), "--resume"); err == nil || !strings.Contains(err.Error(), "record") {
+			t.Fatalf("damaged record: %v", err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("missing local record with remaining agents blocks a named restart", func(t *testing.T) {
+		hc := newFakeHC(t)
+		if err := runTicket(hc); err == nil {
+			t.Fatal("expected unfinished run")
+		}
+		path := filepath.Join(root, ".sxf/runs/ticket-7.json")
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := runTicket(hc, "--resume", "implement"); err == nil || !strings.Contains(err.Error(), "record") {
+			t.Fatalf("missing record: %v", err)
+		}
+		if got := len(leadLaunches(hc.calls())); got != 1 {
+			t.Fatalf("started %d leads", got)
+		}
+	})
 
 	executable, err := os.Executable()
 	if err != nil {
@@ -139,148 +254,6 @@ esac
 			}
 			checkEnvSummary(t, output.String(), tc.names)
 		})
-	}
-
-	t.Run("resume lead discovery", func(t *testing.T) {
-		run := runInfo{Issue: "7", Worktree: worktree}
-		t.Run("newest remaining lead", func(t *testing.T) {
-			hc := newFakeHC(t)
-			hc.addReviewLead(run, "older", 10)
-			hc.addReviewLead(run, "removed", 30)
-			hc.addReviewLead(run, "newer", 20)
-			hc.onCall(func(call string) {
-				if call == "hc get removed --json" {
-					hc.remove("removed")
-				}
-			})
-			hc.expect(finishes("newer"))
-			if err := runTicket(hc, "--resume"); err != nil {
-				t.Fatal(err)
-			}
-			if newer, older := hc.sent("newer"), hc.sent("older"); len(newer) != 1 || len(older) != 0 {
-				t.Errorf("messages to newer lead = %q, to older lead = %q", newer, older)
-			}
-		})
-		t.Run("all leads removed", func(t *testing.T) {
-			hc := newFakeHC(t)
-			hc.addReviewLead(run, "older", 10)
-			hc.addReviewLead(run, "newer", 20)
-			hc.onCall(func(call string) {
-				if call == "hc get older --json" {
-					hc.remove("older")
-				}
-				if call == "hc get newer --json" {
-					hc.remove("newer")
-				}
-			})
-			const want = "no live lead agent for this run. Start a fresh lead with --resume <phase>"
-			if err := runTicket(hc, "--resume"); err == nil || err.Error() != want {
-				t.Errorf("resume error = %v, want %q", err, want)
-			}
-		})
-		for _, tc := range []struct {
-			name, call string
-			exit       int
-		}{
-			{"listing failure", "hc ls --all --json --label issue=7 --label lead=true", 3},
-			{"read failure", "hc get lead --json", 11},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				hc := newFakeHC(t)
-				hc.addReviewLead(run, "lead", 10)
-				want := hc.exitErr(tc.exit)
-				hc.breaks(tc.call, want)
-				if err := runTicket(hc, "--resume"); !errors.Is(err, want) {
-					t.Errorf("resume error = %v, want %v", err, want)
-				}
-			})
-		}
-	})
-
-	for _, tc := range []struct {
-		args     []string
-		previous string
-		launches int
-		fail     string
-	}{
-		{[]string{"--resume", "review"}, "", 1, ""},
-		{[]string{"--resume", "missing"}, "", 0, "no phase"},
-		{[]string{"--resume"}, "", 0, "--resume <phase>"},
-		{[]string{"--resume"}, "implement", 1, ""},
-		{[]string{"--resume"}, "review", 0, ""},
-	} {
-		hc := newFakeHC(t)
-		next := "t1"
-		if tc.previous != "" {
-			hc.add(fakeTerm{
-				address: "t1", name: "run7-" + tc.previous, cwd: worktree, status: "done", createdMS: 1,
-				labels: map[string]string{"issue": "7", "lead": "true", "phase": tc.previous, "verdict": "done"},
-			})
-			next = "t2"
-		}
-		if tc.launches > 0 {
-			hc.expect(finishes(next))
-		}
-		err := runTicket(hc, tc.args...)
-		if tc.fail != "" {
-			if err == nil || !strings.Contains(err.Error(), tc.fail) {
-				t.Fatal(tc, err)
-			}
-		} else if err != nil {
-			t.Fatal(tc, err)
-		}
-		launches := leadLaunches(hc.calls())
-		if len(launches) != tc.launches || strings.Contains(strings.Join(launches, " "), "run7-implement") {
-			t.Fatalf("%v: %q", tc, launches)
-		}
-	}
-	t.Run("resolve interrupted sub-agents before advancing a done phase", func(t *testing.T) {
-		hc := newFakeHC(t)
-		hc.add(fakeTerm{address: "t1", cwd: worktree, status: "done", labels: map[string]string{
-			"issue": "7", "lead": "true", "phase": "implement", "verdict": "done",
-		}})
-		hc.add(fakeTerm{address: "a", parent: "t1", labels: map[string]string{"interrupted": "resuming"}})
-		hc.add(fakeTerm{address: "b", parent: "t1", labels: map[string]string{"interrupted": "submitted"}})
-		hc.add(fakeTerm{address: "c", parent: "t1", labels: map[string]string{"interrupted": "ready"}})
-		err := runTicket(hc, "--resume")
-		checkResumeReport(t, err,
-			"Sub-agent a: Continue message delivery is uncertain",
-			"Sub-agent b: Herdr submitted the continue message earlier. Cleared the interruption label.",
-			"Sub-agent c: Recovery is pending in a completed phase. Skipped the send",
-			"Lead agent t1: Phase verdict is done. Skipped the continue message",
-		)
-		if launches := leadLaunches(hc.calls()); len(launches) != 0 {
-			t.Errorf("next phase started with unresolved sub-agent recovery: %q", launches)
-		}
-		if got := hc.term("b").labels["interrupted"]; got != "" {
-			t.Errorf("sub-agent b still has an interruption label %q", got)
-		}
-		for _, address := range []string{"a", "c"} {
-			if err := hc.client().label(t.Context(), address, map[string]string{"interrupted": ""}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		hc.expect(finishes("t2"))
-		if err := runTicket(hc, "--resume"); err != nil {
-			t.Fatal(err)
-		}
-		if launches := leadLaunches(hc.calls()); len(launches) != 1 || !strings.Contains(launches[0], "run7-review") {
-			t.Errorf("expected to start only the review phase, got %q", launches)
-		}
-		if verdict := hc.term("t1").labels["verdict"]; verdict != "done" {
-			t.Errorf("completed lead's verdict = %q, want done", verdict)
-		}
-		for _, address := range []string{"t1", "a", "b", "c"} {
-			if got := hc.sent(address); len(got) != 0 {
-				t.Errorf("unexpected continue to %s: %q", address, got)
-			}
-		}
-	})
-	put(t, worktree+"/uncommitted", "dirty", 0o644)
-	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "t1", cwd: worktree, status: "done", labels: map[string]string{"issue": "7", "lead": "true", "phase": "review", "verdict": "done"}})
-	if err := runTicket(hc, "--resume"); err == nil || !strings.Contains(err.Error(), "uncommitted") {
-		t.Fatal(err)
 	}
 }
 
@@ -364,7 +337,6 @@ esac
 		{name: "adopt required", kind: "ticket", wantErr: "Then start the run with --adopt", lines: 4},
 		{name: "new worktree", kind: "ticket", args: []string{"--adopt"}, lines: 4},
 		{name: "existing worktree", kind: "spec", lines: 4, existing: true},
-		{name: "resume", kind: "ticket", args: []string{"--resume"}, lines: 4, existing: true},
 		{name: "resume named phase", kind: "ticket", args: []string{"--resume", "implement"}, lines: 4, existing: true},
 		{name: "unknown phase", kind: "ticket", args: []string{"--resume", "unknown"}, wantErr: "no phase"},
 		{name: "missing skill", kind: "spec", wantErr: "missing skills", lines: 4, existing: true},
@@ -485,6 +457,9 @@ func checkPreparationEvents(t *testing.T, events, want, programs []string, wantE
 		case "git", "gh":
 			continue
 		case "hc":
+			if strings.HasPrefix(event, "hc ls --all --json ") {
+				continue
+			}
 			t.Fatalf("hc called before summary: %q", events)
 		}
 		if _, err := time.Parse("15:04:05", stamp); err != nil {

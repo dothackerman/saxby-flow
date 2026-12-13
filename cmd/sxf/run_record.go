@@ -1,0 +1,113 @@
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+)
+
+type runRecord struct {
+	Schema    int      `json:"schema"`
+	Checkout  string   `json:"checkout"`
+	Kind      string   `json:"kind"`
+	Issue     string   `json:"issue"`
+	Branch    string   `json:"branch"`
+	RunID     string   `json:"run_id"`
+	Version   string   `json:"version"`
+	EnvNames  []string `json:"env_names"`
+	Phase     phase    `json:"phase"`
+	Attempt   string   `json:"attempt"`
+	Completed bool     `json:"completed"`
+}
+
+func recordPath(root string, inv invocation) string {
+	return filepath.Join(root, ".sxf", "runs", inv.Kind+"-"+inv.Issue+".json")
+}
+
+func loadRunRecord(root string, inv invocation) (*runRecord, error) {
+	path := recordPath(root, inv)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var record runRecord
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&record); err != nil {
+		return nil, fmt.Errorf("invalid run record %s: %w", path, err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, fmt.Errorf("invalid trailing data in run record %s", path)
+	}
+	if record.Schema != 1 || record.Checkout != root || record.Kind != inv.Kind || record.Issue != inv.Issue || !filepath.IsLocal(record.Branch) || !validIdentity(record.RunID) || record.Version == "" || !validIdentity(record.Attempt) || !validRecordedPhase(record.Phase) {
+		return nil, fmt.Errorf("unsupported or inconsistent run record %s", path)
+	}
+	for _, name := range record.EnvNames {
+		if !envName.MatchString(name) {
+			return nil, fmt.Errorf("inconsistent environment scope in run record %s", path)
+		}
+	}
+	return &record, nil
+}
+
+func validIdentity(value string) bool {
+	data, err := hex.DecodeString(value)
+	return err == nil && len(data) == 16
+}
+
+func validRecordedPhase(p phase) bool {
+	if !validKey.MatchString(p.Name) || len(p.Name) > 16 || p.Skill == "" || p.Skill == "." || p.Skill == ".." || strings.ContainsAny(p.Skill, "/\\") || strings.ContainsFunc(p.Skill, unicode.IsSpace) || !validModel.MatchString(p.Lead.Name+":"+p.Lead.Effort) {
+		return false
+	}
+	seen := map[string]bool{"lead": true, "skill": true}
+	for _, r := range p.Roles {
+		if !validKey.MatchString(r.Name) || seen[r.Name] || !validModel.MatchString(r.Model.Name+":"+r.Model.Effort) {
+			return false
+		}
+		seen[r.Name] = true
+	}
+	return true
+}
+
+func saveRunRecord(root string, inv invocation, record *runRecord) error {
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := recordPath(root, inv)
+	f, err := os.CreateTemp(filepath.Dir(path), ".record-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	if _, err = f.Write(append(data, '\n')); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func newIdentity() (string, error) {
+	var bytes [16]byte
+	if _, err := rand.Read(bytes[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(bytes[:]), nil
+}
