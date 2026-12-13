@@ -136,6 +136,19 @@ func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 	}
 }
 
+func TestResumeRestoresIdleParentBeforeItsWorkingChild(t *testing.T) {
+	l := newLostRun(t)
+	l.hc.add(fakeTerm{address: "nested", parent: "t3", cwd: l.run.Worktree, argv: claudeArgv(oddTranscript), labels: map[string]string{"interrupted": "ready", "transcript": oddTranscript}})
+	l.hc.stopHerdr("stopped_by_restart")
+	l.hc.expect(startsIdle("t4"), startsIdle("t5"), startsIdle("t6"), startsIdle("t7"), turnEnds("t4", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	if l.hc.term("t7").parent != "t6" || len(l.hc.sent("t7")) != 1 {
+		t.Fatalf("nested agent did not recover beneath its parent: %+v", l.hc.term("t7"))
+	}
+}
+
 func TestLaterResumeRebuildsTheAddressesOfRevivedSubAgents(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("server_stop")
@@ -398,7 +411,7 @@ func TestResumeRetainsTheLostLeadUntilTheReplacementIsReady(t *testing.T) {
 	}
 }
 
-func TestWorkingLeadGetsTheMovedAddresses(t *testing.T) {
+func TestWorkingLeadIsToldHowToCoordinateAfterRevival(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("server_stop")
 	l.hc.onCall(func(call string) {
@@ -410,7 +423,7 @@ func TestWorkingLeadGetsTheMovedAddresses(t *testing.T) {
 	if err := l.resume(t); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.hc.sent("t4"); len(got) != 1 || !strings.Contains(got[0], "t2 is now t5") {
+	if got := l.hc.sent("t4"); len(got) != 1 || !strings.Contains(got[0], "sxf agent --help") || strings.Contains(got[0], "t2") || strings.Contains(got[0], "t5") {
 		t.Fatalf("lead messages = %q", got)
 	}
 }

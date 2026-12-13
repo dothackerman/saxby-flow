@@ -13,7 +13,7 @@ const reviveTimeout = 120 * time.Second
 
 func runLabels(t terminal) map[string]string {
 	labels := map[string]string{}
-	for _, key := range []string{labelIssue, labelPhase, labelWhere, labelLead, labelInterrupted, labelTranscript, labelRunID, labelAttempt, "sxf-checkout", "sxf-kind", "sxf-agent-id", "sxf-parent-id", "sxf-name", "sxf-task"} {
+	for _, key := range []string{labelIssue, labelPhase, labelWhere, labelLead, labelInterrupted, labelTranscript, labelRunID, labelAttempt, "sxf-checkout", "sxf-kind", "sxf-agent-id", "sxf-parent-id", "sxf-name", "sxf-task", "sxf-outcome", "sxf-report"} {
 		if value := t.Labels[key]; value != "" {
 			labels[key] = value
 		}
@@ -235,7 +235,25 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 		report.fail("Some or all sub-agent continuation attempts skipped because sxf could not check their state", err)
 	}
 	var moved []move
-	for _, sub := range s.reviveSubAgents(ctx, report, lead, subs, verdictDone) {
+	parents := s.reviveSubAgents(ctx, report, lead, subs, verdictDone)
+	var grandchildren []agent
+	for _, parent := range parents {
+		children, _, err := s.subAgents(ctx, parent.now.Address)
+		if err != nil {
+			report.fail("Could not check the sub-agents of "+parent.now.Address, err)
+			continue
+		}
+		grandchildren = append(grandchildren, s.reviveSubAgents(ctx, report, parent.now.Address, children, verdictDone)...)
+	}
+	for _, sub := range grandchildren {
+		message, err := continueMessage("", nil)
+		if err != nil {
+			report.fail("Sub-agent "+sub.now.Address+": Could not write the continue message", err)
+			continue
+		}
+		s.continueSubAgent(ctx, report, sub.now, message, verdictDone)
+	}
+	for _, sub := range parents {
 		address := sub.now.Address
 		for _, old := range sub.before {
 			moved = append(moved, move{old.Address, address})
@@ -268,11 +286,20 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 			continue
 		}
 		mark := old.Labels[labelInterrupted]
+		neededParent := false
 		if mark == "" || mark == "false" {
-			for _, stale := range sub.unreleased() {
-				s.releaseRunLabels(ctx, stale)
+			children, _, err := s.subAgents(ctx, old.Address)
+			if err != nil {
+				report.fail("Sub-agent "+old.Address+": could not check descendants", err)
+				continue
 			}
-			continue
+			neededParent = len(children) != 0
+			if !neededParent {
+				for _, stale := range sub.unreleased() {
+					s.releaseRunLabels(ctx, stale)
+				}
+				continue
+			}
 		}
 		subject := "Sub-agent " + old.Address
 		if err := ctx.Err(); err != nil {
@@ -295,7 +322,7 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 			continue
 		}
 		revival.parent = lead
-		if mark != continuationReady {
+		if mark != continuationReady && !neededParent {
 			report.fail(subject+": Lost with an unclear interruption label ("+mark+"). Did not revive it", nil)
 			report.add("Revive it with: " + reviveByHand(revival))
 			report.add("Then inspect the new terminal. If it needs no continuation, clear its label with hc label <new address> interrupted=. If it still needs a continue message, use " + markSubAgentReady("<new address>") + " and retry --resume.")

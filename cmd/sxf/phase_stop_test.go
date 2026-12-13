@@ -113,7 +113,7 @@ func TestPhaseStopGuidance(t *testing.T) {
 		},
 		{
 			name: "lead exited", steps: []step{exits("t1")},
-			messages: []string{"lead agent exited", "Its sub-agents ended with it"},
+			messages: []string{"lead agent exited", "Its sub-agents may still be present"},
 			commands: []string{read, restart},
 		},
 		{

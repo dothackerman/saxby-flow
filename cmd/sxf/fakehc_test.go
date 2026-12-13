@@ -406,6 +406,7 @@ func TestRecordHC(t *testing.T) {
 	for _, a := range []string{lead, sub, plain, blocked, unnamed} {
 		rc.do("get", a, "--json")
 	}
+	rc.do("read", lead, "--lines", "200", "--json")
 	rc.do("wait", plain, "--timeout", "1", "--json")
 	rc.do("wait", sub, "--timeout", "1", "--json")
 
@@ -592,7 +593,7 @@ func clone(v any) any {
 func loadRecordings(t testing.TB) map[string]*recording {
 	t.Helper()
 	all := map[string]*recording{}
-	for _, name := range []string{"ls", "get", "run", "wait", "label", "send", "interrupt", "keep", "errors"} {
+	for _, name := range []string{"ls", "get", "run", "wait", "read", "label", "send", "interrupt", "keep", "errors"} {
 		path := recordingsDir + "/" + name + ".json"
 		data, err := recordedFiles.ReadFile(path)
 		if err != nil {
@@ -999,6 +1000,9 @@ func (f *fakeHC) answer(args []string) (string, error) {
 	switch command {
 	case "get":
 		return f.render(f.terminalDocument(command, e))
+	case "read":
+		b := &builder{t: f.t, r: f.recordings["read"]}
+		return f.render(b.pick(b.documents(), "screen history", func(map[string]any) bool { return true }), b.err)
 	case "keep":
 		e.keep = !slices.Contains(args[2:], "--off")
 		return f.render(f.terminalDocument(command, e))

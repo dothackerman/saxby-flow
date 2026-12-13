@@ -11,6 +11,19 @@ import (
 
 var resumeMessage = mustContinueMessage("", nil)
 
+func TestResumeContinuesGrandchildBeforeParent(t *testing.T) {
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", status: "idle"})
+	hc.add(fakeTerm{address: "parent", parent: "lead", status: "idle", labels: map[string]string{labelInterrupted: "ready"}})
+	hc.add(fakeTerm{address: "child", parent: "parent", status: "idle", labels: map[string]string{labelInterrupted: "ready"}})
+	if err := hc.supervisor(discardOutput()).continueAgents(t.Context(), runInfo{Kind: "ticket", Issue: "7"}, "review", "lead", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(hc.sent("parent")) != 1 || len(hc.sent("child")) != 1 {
+		t.Fatalf("continuations: parent=%q child=%q", hc.sent("parent"), hc.sent("child"))
+	}
+}
+
 func mustContinueMessage(leadNow string, moved []move) string {
 	message, err := continueMessage(leadNow, moved)
 	if err != nil {
@@ -31,23 +44,17 @@ func TestContinueMessage(t *testing.T) {
 		}
 	}
 	toSub, err := continueMessage("lead-new", nil)
-	if err != nil || !strings.Contains(toSub, "lead-new") {
-		t.Errorf("message to a sub-agent = %q, %v, want the new address of the lead agent", toSub, err)
+	if err != nil || strings.Contains(toSub, "lead-new") || !strings.Contains(toSub, "sxf agent") {
+		t.Errorf("message to a sub-agent = %q, %v, want coordination through sxf", toSub, err)
 	}
 	toLead, err := continueMessage("", []move{{"sub-old-a", "sub-new-a"}, {"sub-old-b", "sub-new-b"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rest := toLead
 	for address := range strings.FieldsSeq(addresses) {
-		if address == "lead-new" {
-			continue
+		if strings.Contains(toLead, address) {
+			t.Fatalf("continue message exposes terminal address: %q", toLead)
 		}
-		_, after, found := strings.Cut(rest, address)
-		if !found {
-			t.Fatalf("message to the lead agent = %q, want the addresses in the order sub-old-a sub-new-a sub-old-b sub-new-b", toLead)
-		}
-		rest = after
 	}
 	for _, message := range []string{plain, toSub, toLead} {
 		if strings.Contains(message, "{{") || strings.Contains(message, "<no value>") {

@@ -291,7 +291,23 @@ func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
 	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "second"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := runAgentCommand([]string{"agent", "send", "reviewer-2", "check the tests too"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	if got := hc.sent("t2"); len(got) != 2 || got[1] != "check the tests too" {
+		t.Fatalf("follow-up = %q", got)
+	}
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	if _, err := runAgentCommand([]string{"agent", "send", "reviewer-2", "skip a level"}, hc.client(), discardOutput()); err == nil || !strings.Contains(err.Error(), "parent") {
+		t.Fatalf("skipped-level send = %v", err)
+	}
 	t.Setenv("HC_TERMINAL_ID", "t2")
+	if _, err := runAgentCommand([]string{"agent", "message", "done researching; still working"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	if hc.term("t2").labels["sxf-task"] != "submitted" || hc.term("lead").labels[labelVerdict] != "" {
+		t.Fatal("a progress message changed task or phase verdict")
+	}
 	var help bytes.Buffer
 	if _, err := runAgentCommand([]string{"agent", "--help"}, hc.client(), newOutput(&help, &help, time.Now)); err != nil {
 		t.Fatal(err)
@@ -308,8 +324,30 @@ func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
 	if _, err := runAgentCommand([]string{"agent", "done", "coverage: all files"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("HC_TERMINAL_ID", "t1")
+	var status bytes.Buffer
+	if _, err := runAgentCommand([]string{"agent", "status"}, hc.client(), newOutput(&status, &status, time.Now)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(status.String(), "reviewer-2") || !strings.Contains(status.String(), "coverage: all files") {
+		t.Fatalf("status lacks report: %s", status.String())
+	}
+	var activity bytes.Buffer
+	if _, err := runAgentCommand([]string{"agent", "wait", "--timeout", "1"}, hc.client(), newOutput(&activity, &activity, time.Now)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(activity.String(), "reviewer-2") || !strings.Contains(activity.String(), "coverage: all files") {
+		t.Fatalf("wait lacks report: %s", activity.String())
+	}
+	if _, err := runAgentCommand([]string{"agent", "read", "reviewer-2"}, hc.client(), discardOutput()); err != nil {
+		t.Fatalf("read activity: %v", err)
+	}
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	if _, err := runAgentCommand([]string{"agent", "read", "reviewer-2"}, hc.client(), discardOutput()); err == nil {
+		t.Fatal("lead inspected a grandchild")
+	}
 	sent := hc.sent("t1")
-	if len(sent) != 2 || !strings.Contains(sent[1], "coverage: all files") {
+	if len(sent) != 3 || !strings.Contains(sent[1], "done researching; still working") || !strings.Contains(sent[2], "coverage: all files") {
 		t.Fatalf("parent messages = %q", sent)
 	}
 	if len(hc.sent("lead")) != 0 || hc.term("lead").labels[labelVerdict] != "" {
@@ -343,5 +381,51 @@ func TestReviewerNamesRemainDistinctAfterExit(t *testing.T) {
 	}
 	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "--name", hc.term("t1").name, "third"}, hc.client(), discardOutput()); err == nil {
 		t.Fatal("reused explicit phase name")
+	}
+}
+
+func TestParallelReviewerReportsRemainAvailable(t *testing.T) {
+	root := t.TempDir()
+	gitTest(t, root, "init", "-q")
+	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-test", "high"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
+	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+		t.Fatal(err)
+	}
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", cwd: root, labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
+	hc.expect(startsIdle("t1"), startsIdle("t2"))
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	for _, task := range []string{"first", "second"} {
+		if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", task}, hc.client(), discardOutput()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hc.behave("t1", "working")
+	hc.behave("t2", "working")
+	var waiting bytes.Buffer
+	if _, err := runAgentCommand([]string{"agent", "wait", "--timeout", "1"}, hc.client(), newOutput(&waiting, &waiting, time.Now)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(waiting.String(), "Timed out") || !strings.Contains(waiting.String(), "working") || strings.Contains(waiting.String(), "Report:") {
+		t.Fatalf("timeout looks like a report: %s", waiting.String())
+	}
+	for _, report := range []struct{ address, outcome, text string }{{"t1", "done", "first finding"}, {"t2", "blocked", "second finding"}} {
+		t.Setenv("HC_TERMINAL_ID", report.address)
+		if _, err := runAgentCommand([]string{"agent", report.outcome, report.text}, hc.client(), discardOutput()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	var out bytes.Buffer
+	if _, err := runAgentCommand([]string{"agent", "status"}, hc.client(), newOutput(&out, &out, time.Now)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"reviewer", "reviewer-2", "first finding", "second finding", "Report: blocked"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("status missing %q: %s", want, out.String())
+		}
 	}
 }

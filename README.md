@@ -77,6 +77,8 @@ Each phase names a skill and the models to use. Edit the two files to change mod
 
 A lead or first-level sub-agent can run `sxf agent --help` to see its reporting operations and configured roles. Delegate with `sxf agent start --role reviewer "Review the changes"`, or supply both `--model` and `--effort` instead of a role. Add `--name` or `--cwd` to choose a name or working directory. The task may instead come from `--stdin`. A second-level sub-agent reports to its parent and cannot delegate further. Sub-agents use the same done and blocked commands to report to their immediate parent. Use `sxf agent done` when the phase is complete, or `sxf agent blocked 'reason'` when it cannot continue. Either accepts a single literal message or `--stdin` for multiline text; blocked requires a reason. Messages are limited to 32,768 UTF-8 bytes. Shorten a longer report or refer to a shared artifact. The supervisor still checks the worktree after a done report.
 
+Each parent can follow up with a named direct sub-agent using `sxf agent send NAME 'message'`. A sub-agent can share progress with `sxf agent message 'message'` without completing its task. Both commands also accept `--stdin` for a multiline message. Submission does not establish that the recipient has read or acted on it. Use `sxf agent wait [--timeout SECONDS]` for activity, `sxf agent status` to see direct sub-agents and their reports, and `sxf agent read NAME` to inspect recent activity. Reports retain each agent's findings, and idle, timeout and exit are distinct from an explicit report. Ask your immediate parent to coordinate with agents outside your direct children.
+
 The skill of a phase says what its lead agent does. sxf calls the skill with no argument and adds only the text that every lead agent gets: the issue, the run branch, the base ref, the worktrees folder, delegation through `sxf agent`, and the request for a phase verdict. To change what a phase does, edit its skill or name another one.
 
 The shipped skills follow your repository's verification instructions for each phase, such as when to run tests or typechecking. sxf adds no verification rule of its own, so a repository without such instructions gets no test run from sxf. Write the instructions where the agents read them, such as `AGENTS.md`.
@@ -163,7 +165,7 @@ Open the terminal with `hc attach <address>`. If the sub-agent is already workin
 
 A restart of the machine or of herdr ends every agent terminal. Press Ctrl-C before you restart, then run `--resume` as usual. sxf calls an agent *lost* when herdr gives `stopped_by_restart` or `server_stop` as the reason its terminal ended.
 
-`--resume` revives lost Claude Code and Codex agents from their transcripts, each in a new herdr terminal in the same folder. It revives the lead agent of an unfinished phase and each sub-agent marked `interrupted=ready`. Then it sends the continue messages, which name the new terminal addresses: sub-agents first, lead agent last. The old terminals stay readable in herdr.
+`--resume` revives lost Claude Code and Codex agents from their transcripts, each in a new herdr terminal in the same folder. It restores parent relationships before continuing interrupted sub-agents, and continues descendants before their parents and the lead. Agents use `sxf agent` to coordinate without tracking terminal addresses. The old terminals stay readable in herdr.
 
 sxf does not revive these agents:
 
