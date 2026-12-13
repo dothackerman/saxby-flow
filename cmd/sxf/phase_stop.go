@@ -31,7 +31,7 @@ type phaseStop struct {
 func (s phaseStop) report(run runInfo, phase, address string) error {
 	summary, guidance := s.message(run.Worktree)
 	lines := []string{"phase " + phase + ": " + summary}
-	next := "./sxf " + run.Kind + " " + run.Issue + " --resume"
+	next := "sxf " + run.Kind + " " + run.Issue + " --resume"
 	continueRun := "Continue the run: " + next
 	restart := "Start phase " + phase + " again with a fresh lead agent: " + next + " " + phase
 	var commands []string

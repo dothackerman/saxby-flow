@@ -12,6 +12,10 @@ var version = "dev"
 
 func main() {
 	out := newTerminalOutput(time.Now)
+	if err := selectRelease(os.Args[1:]); err != nil {
+		out.plainError(err)
+		os.Exit(1)
+	}
 	if handled, err := runAgentCommand(os.Args[1:], newHCClient(), out); handled {
 		if err != nil {
 			out.plainError(err)
@@ -30,14 +34,14 @@ func main() {
 
 func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		out.plain("usage: sxf ticket|spec <number> [--adopt] [--resume [<phase>]] | sxf install | sxf --version")
+		out.plain("usage: sxf ticket|spec <number> [--adopt] [--resume [<phase>]] | sxf install [--upgrade] | sxf --version")
 		return nil
 	}
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
 		out.plain(version)
 		return nil
 	}
-	if len(args) == 1 && args[0] == "install" {
+	if (len(args) == 1 || (len(args) == 2 && args[1] == "--upgrade")) && args[0] == "install" {
 		dir, err := os.Getwd()
 		if err != nil {
 			return err
@@ -45,7 +49,8 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 		if err := install(ctx, dir); err != nil {
 			return err
 		}
-		out.plain("git add sxf .sxf/.gitignore .sxf/config .agents/skills/sxf-* .claude/skills/sxf-*\n" +
+		out.plain("git add .sxf/.gitignore .sxf/version .sxf/config .agents/skills/sxf-* .claude/skills/sxf-*\n" +
+			"git add -u\n" +
 			"git commit -m 'Install saxby-flow'\n" +
 			"git push")
 		return nil
@@ -64,7 +69,7 @@ type invocation struct {
 }
 
 func parseArgs(args []string) (invocation, error) {
-	usage := errors.New("usage: sxf ticket|spec <number> [--adopt] [--resume [<phase>]] | sxf install | sxf --version")
+	usage := errors.New("usage: sxf ticket|spec <number> [--adopt] [--resume [<phase>]] | sxf install [--upgrade] | sxf --version")
 	if len(args) < 2 || (args[0] != "ticket" && args[0] != "spec") {
 		return invocation{}, usage
 	}
