@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -20,11 +21,21 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err != nil {
 		return err
 	}
-	lock, err := lockWorkItem(root, inv)
-	if err != nil {
-		return err
+	lock := selectedRunLock
+	selectedRunLock = nil
+	if inheritedLockFD != 0 {
+		fd := inheritedLockFD
+		inheritedLockFD = 0
+		defer func() { _ = syscall.Close(fd) }()
+	} else if lock == nil {
+		lock, err = lockWorkItem(root, inv)
+		if err != nil {
+			return err
+		}
 	}
-	defer func() { _ = lock.Close() }()
+	if lock != nil {
+		defer func() { _ = lock.Close() }()
+	}
 	record, err := loadRunRecord(root, inv)
 	if err != nil {
 		return err
@@ -95,7 +106,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if inv.Phase == "" {
 			i, err := phaseIndex(phases, record.Phase.Name)
 			if err != nil {
-				return unnamedPhase(err, config)
+				return fmt.Errorf("%w; restore the phase in the workflow or restart an available phase with --resume <phase>", unnamedPhase(err, config))
 			}
 			phases[i] = record.Phase
 		}
