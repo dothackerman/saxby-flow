@@ -685,7 +685,7 @@ func TestResumingEarlyVerdictWaitsForOutstandingWork(t *testing.T) {
 		}
 	}
 	l.hc.add(fakeTerm{address: "child", parent: "t2", status: "working", labels: map[string]string{labelRunID: l.run.RunID, labelAttempt: l.run.Attempt, labelPhase: "review", "sxf-parent-id": "fixer", "sxf-agent-id": "child", "sxf-task": "submitted"}})
-	l.hc.expect(turnEnds("child", "done").label("sxf-task", "reported"))
+	l.hc.expect(turnEnds("child", "done").label("sxf-task", taskReported))
 	if err := l.resume(t); err == nil || !strings.Contains(err.Error(), "outstanding") {
 		t.Fatalf("advanced past outstanding work or missing guidance: %v", err)
 	}
