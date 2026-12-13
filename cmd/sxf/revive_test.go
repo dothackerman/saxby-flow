@@ -103,6 +103,112 @@ func TestRevivedLeadUsesResumingSpaceAndSubAgentsStayNested(t *testing.T) {
 	}
 }
 
+func TestRevivalRestoresGrandchildUnderItsImmediateParent(t *testing.T) {
+	l := newLostRun(t)
+	l.hc.add(fakeTerm{
+		address: "investigator", parent: "t2", name: "investigator", cwd: l.run.Worktree,
+		argv: claudeArgv(oddTranscript), labels: map[string]string{"interrupted": "ready", "transcript": oddTranscript},
+	})
+	l.hc.stopHerdr("stopped_by_restart")
+	l.hc.expect(startsIdle("t4"), startsIdle("t5"), startsIdle("t6"), turnEnds("t4", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	if child := l.hc.term("t6"); child.parent != "t5" {
+		t.Fatalf("revived investigator must be under its parent: %#v", child)
+	}
+	if len(l.hc.sent("t6")) != 1 {
+		t.Fatalf("investigator did not receive a continue message: %q", l.hc.sent("t6"))
+	}
+}
+
+func TestRevivalRestoresIdleParentOfInterruptedGrandchild(t *testing.T) {
+	l := newLostRun(t)
+	if err := l.hc.client().label(t.Context(), "t2", map[string]string{"interrupted": ""}); err != nil {
+		t.Fatal(err)
+	}
+	l.hc.add(fakeTerm{
+		address: "investigator", parent: "t2", name: "investigator", cwd: l.run.Worktree,
+		argv: claudeArgv(oddTranscript), labels: map[string]string{"interrupted": "ready", "transcript": oddTranscript},
+	})
+	l.hc.stopHerdr("stopped_by_restart")
+	l.hc.expect(startsIdle("t4"), startsIdle("t5"), startsIdle("t6"), turnEnds("t4", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	if child := l.hc.term("t6"); child.parent != "t5" || len(l.hc.sent("t6")) != 1 {
+		t.Fatalf("investigator recovery: %#v", child)
+	}
+}
+
+func TestSecondRestartDuringGrandchildRecoveryPreservesParent(t *testing.T) {
+	l := newLostRun(t)
+	l.hc.add(fakeTerm{
+		address: "investigator", parent: "t2", name: "investigator", cwd: l.run.Worktree,
+		argv: claudeArgv(oddTranscript), labels: map[string]string{"interrupted": "ready", "transcript": oddTranscript},
+	})
+	l.hc.stopHerdr("stopped_by_restart")
+	send := "hc send t6 " + resumeMessage
+	l.hc.breaks(send, l.hc.exitErr(9))
+	l.hc.expect(startsIdle("t4"), startsIdle("t5"), startsIdle("t6"))
+	checkResumeReport(t, l.resume(t), "Sub-agent t6: Herdr rejected the continue message")
+	if len(l.hc.sent("t5")) != 0 {
+		t.Fatal("continued parent while descendant recovery was incomplete")
+	}
+	l.hc.stopHerdr("stopped_by_restart")
+	l.hc.expect(startsIdle("t7"), startsIdle("t8"), startsIdle("t9"), turnEnds("t7", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	if child := l.hc.term("t9"); child.parent != "t8" || len(l.hc.sent("t9")) != 1 {
+		t.Fatalf("grandchild after second restart: %#v", child)
+	}
+}
+
+func TestSurvivingLeadKeepsLogicalNameOfRevivedChild(t *testing.T) {
+	l := newLostRun(t)
+	labels := map[string]string{"sxf-name": "fixer", "sxf-agent-id": "child-id", "sxf-parent-id": "lead", labelRunID: "run-id", labelAttempt: "attempt-id"}
+	if err := l.hc.client().label(t.Context(), "t2", labels); err != nil {
+		t.Fatal(err)
+	}
+	l.hc.mu.Lock()
+	l.hc.terms["t2"].state, l.hc.terms["t2"].reason = "finished", "stopped_by_restart"
+	l.hc.mu.Unlock()
+	l.hc.expect(startsIdle("t4"), turnEnds("t1", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	child := l.hc.term("t4")
+	for key, want := range labels {
+		if child.labels[key] != want {
+			t.Errorf("revived child %s = %q, want %q", key, child.labels[key], want)
+		}
+	}
+	if child.parent != "t1" {
+		t.Fatalf("revived child has parent %q", child.parent)
+	}
+}
+
+func TestResumeStopsForAnAgentWithMissingParent(t *testing.T) {
+	l := newLostRun(t)
+	l.run.RunID, l.run.Attempt, l.run.RecordedPhase = "run-id", "attempt-id", "review"
+	identity := map[string]string{labelRunID: l.run.RunID, labelAttempt: l.run.Attempt, labelPhase: "review"}
+	if err := l.hc.client().label(t.Context(), "t1", identity); err != nil {
+		t.Fatal(err)
+	}
+	l.hc.add(fakeTerm{address: "orphan", parent: "missing", cwd: l.run.Worktree, labels: map[string]string{
+		labelRunID: l.run.RunID, labelAttempt: l.run.Attempt, labelPhase: "review", labelInterrupted: "ready",
+		"sxf-agent-id": "investigator", "sxf-parent-id": "missing-id", "sxf-name": "investigator",
+	}})
+	err := l.resume(t)
+	if err == nil || !strings.Contains(err.Error(), "parent") {
+		t.Fatalf("missing parent should require recovery: %v", err)
+	}
+	if got := l.hc.sent("t1"); len(got) != 0 {
+		t.Fatalf("continued lead while parent was missing: %q", got)
+	}
+}
+
 func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("stopped_by_restart")
@@ -381,6 +487,36 @@ func TestResumeRevivesALostCodexLeadAgentAndItsSubAgent(t *testing.T) {
 	}
 }
 
+func TestResumeRevivesCodexGrandchildUnderItsParent(t *testing.T) {
+	l := newLostRun(t)
+	const thirdTranscript = "codex:01a2560f-3c43-7a13-84ce-ffd5ac960933"
+	l.hc.add(fakeTerm{
+		address: "lead", name: "run7-review", cwd: l.run.Worktree, createdMS: 20,
+		argv:   codexArgv(append(codexFlags(), "$sxf-code-review abc123")...),
+		labels: map[string]string{"issue": "7", "phase": "review", "lead": "true", "transcript": codexLeadTranscript},
+	})
+	l.hc.add(fakeTerm{
+		address: "sub", parent: "lead", name: "implementer", cwd: l.run.Worktree, argv: codexArgv(codexFlags()...),
+		labels: map[string]string{"interrupted": "ready", "transcript": codexSubTranscript},
+	})
+	l.hc.add(fakeTerm{
+		address: "grandchild", parent: "sub", name: "investigator", cwd: l.run.Worktree, argv: codexArgv(codexFlags()...),
+		labels: map[string]string{"interrupted": "ready", "transcript": thirdTranscript},
+	})
+	l.hc.stopHerdr("stopped_by_restart")
+	l.hc.expect(startsIdle("t4"), startsIdle("t5"), startsIdle("t6"), turnEnds("t4", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	if child := l.hc.term("t6"); child.parent != "t5" || len(l.hc.sent("t6")) != 1 {
+		t.Fatalf("grandchild recovery: %#v", child)
+	}
+	want := [][]string{revivedCodexArgv(codexLeadTranscript), revivedCodexArgv(codexSubTranscript), revivedCodexArgv(thirdTranscript)}
+	if got := l.hc.runCommands(); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("revived commands = %q, want %q", got, want)
+	}
+}
+
 func TestResumeRetainsTheLostLeadUntilTheReplacementIsReady(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("server_stop")
@@ -398,7 +534,7 @@ func TestResumeRetainsTheLostLeadUntilTheReplacementIsReady(t *testing.T) {
 	}
 }
 
-func TestWorkingLeadGetsTheMovedAddresses(t *testing.T) {
+func TestWorkingLeadContinuesWithoutAddressUpdates(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("server_stop")
 	l.hc.onCall(func(call string) {
@@ -410,7 +546,7 @@ func TestWorkingLeadGetsTheMovedAddresses(t *testing.T) {
 	if err := l.resume(t); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.hc.sent("t4"); len(got) != 1 || !strings.Contains(got[0], "t2 is now t5") {
+	if got := l.hc.sent("t4"); len(got) != 0 {
 		t.Fatalf("lead messages = %q", got)
 	}
 }

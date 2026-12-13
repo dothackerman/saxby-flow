@@ -170,6 +170,19 @@ func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int,
 	if len(leads) != 1 {
 		return terminal{}, nil, 0, terminal{}, errors.New("ambiguous or unrelated lead terminal; inspect the run")
 	}
+	if labels[labelLead] != "true" {
+		id := labels["sxf-agent-id"]
+		if id == "" {
+			return terminal{}, nil, 0, terminal{}, errors.New("invalid agent identity; ask your parent for help")
+		}
+		matches, err := hc.list(ctx, map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-agent-id": id})
+		if err != nil {
+			return terminal{}, nil, 0, terminal{}, err
+		}
+		if len(matches) != 1 || matches[0].Address != caller.Address {
+			return terminal{}, nil, 0, terminal{}, errors.New("ambiguous or stale agent terminal; ask for recovery")
+		}
+	}
 	current := caller
 	var immediate terminal
 	depth := 0

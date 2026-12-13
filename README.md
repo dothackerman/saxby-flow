@@ -163,7 +163,7 @@ Open the terminal with `hc attach <address>`. If the sub-agent is already workin
 
 A restart of the machine or of herdr ends every agent terminal. Press Ctrl-C before you restart, then run `--resume` as usual. sxf calls an agent *lost* when herdr gives `stopped_by_restart` or `server_stop` as the reason its terminal ended.
 
-`--resume` revives lost Claude Code and Codex agents from their transcripts, each in a new herdr terminal in the same folder. It revives the lead agent of an unfinished phase and each sub-agent marked `interrupted=ready`. Then it sends the continue messages, which name the new terminal addresses: sub-agents first, lead agent last. The old terminals stay readable in herdr.
+`--resume` revives lost Claude Code and Codex agents from their transcripts, each in a new herdr terminal in the same folder. It revives the lead agent of an unfinished phase, each sub-agent marked `interrupted=ready`, and an idle parent needed to recover a descendant. It restores parent relationships from the lead down, then continues interrupted agents from the deepest level up. Agents keep their names and use `sxf agent` to reach their immediate parent; they do not need terminal addresses. The old terminals stay readable in herdr.
 
 sxf does not revive these agents:
 
@@ -171,7 +171,7 @@ sxf does not revive these agents:
 - An agent without a `transcript` label, such as an agent of a run started with an earlier version. The same applies if sxf cannot read its start command. For a lead agent, start the phase again with `--resume <phase>`. For a sub-agent, clear the label with `hc label <address> interrupted=`, then run `--resume` again.
 - The lead agent of a phase whose verdict is `done`. The run moves on. If a lost sub-agent is still marked, sxf prints a command that revives it, and pauses until you clear the label.
 
-sxf holds back the lead agent's continue message until every marked sub-agent is dealt with.
+sxf holds back each parent's continue message until its descendants are dealt with, and pauses the lead if any recovery remains unresolved. A missing parent requires human recovery.
 
 A Codex agent gets its `transcript` label after its first prompt, because Codex creates the transcript only then. If no transcript appears within 10 minutes, the agent's terminal shows a warning and the agent gets no label. On macOS, sxf uses `lsof` to find the transcript.
 
