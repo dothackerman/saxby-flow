@@ -4,7 +4,7 @@ A Codex agent can write only in the folders that sxf passes to it. Package manag
 
 The agent access scope is written in two files in `.sxf/config/`. The file `access` is committed. It holds what is the same in every clone: variable names, and folders that the tooling of the repository itself needs. The file `access.local` is ignored by Git. It holds the folders of the known dev-tools on this machine, and the known dev-tools that the person declined.
 
-The installer fills `access.local`. At every install it looks for the marker files of the known dev-tools in the repository root, such as `uv.lock` or `go.mod`. It asks each tool that it finds for its folders, shows them, and writes them when the person confirms. It only adds entries.
+The installer fills `access.local`. At every install it looks for the marker files of the known dev-tools, such as `uv.lock` or `go.mod`, among the files that Git tracks. A marker file counts at any depth. It asks each tool that it finds for its folders, shows them, and writes them when the person confirms. It only adds entries.
 
 A run reads both files once from the checkout where it starts, and passes the union to its agents. A run finds no folders and creates none.
 
@@ -20,6 +20,10 @@ A run reads both files once from the checkout where it starts, and passes the un
 ## Consequences
 
 Every clone needs its own install, because the program is not in Git. The installer thus asks once in each clone, also in a second clone of the same repository on one machine.
+
+A marker file in a test fixture or in an example also counts. The installer shows the path of the marker file with its proposal, so the person can decline that tool.
+
+The installer does not read folders that Git ignores, so a lock file inside `node_modules` does not count.
 
 No pull request shows the folders of the known dev-tools. The person at the machine confirms them.
 
