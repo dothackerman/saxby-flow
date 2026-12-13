@@ -131,7 +131,7 @@ GOFLAGS
 JAVA_HOME
 ```
 
-`access` is committed; `access.local` is Git-ignored and holds machine-specific entries. Both accept `[folders]` and `[variables]` sections; `access.local` also accepts `[declined]`. Declined entries have no effect yet. Blank lines and lines starting with `#` after trimming are ignored. Variable names use ASCII letters, digits, and underscores and start with a letter or underscore. Each agent gets the value from its herdr terminal, including an empty value if set. An unset name has no effect.
+`access` is committed; `access.local` is Git-ignored and holds machine-specific entries. Both accept `[folders]` and `[variables]` sections; `access.local` also accepts `[declined]`. Blank lines and lines starting with `#` after trimming are ignored. Variable names use ASCII letters, digits, and underscores and start with a letter or underscore. Each agent gets the value from its herdr terminal, including an empty value if set. An unset name has no effect.
 
 List one folder per line under `[folders]` to give every Codex agent write access to it. Entries must be absolute paths or start with `~/`, must not contain a `..` path component, and cannot name the home directory or `/`. sxf expands `~/` and stops with the file and line for an invalid entry. It warns and skips a missing folder without creating it; it also warns and skips a folder on `PATH`, a folder containing a `PATH` directory, or a folder containing an installed sxf executable directory. Claude Code receives no folder options.
 
