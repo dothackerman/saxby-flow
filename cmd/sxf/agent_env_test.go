@@ -140,8 +140,8 @@ func TestDelegationLaunchesRecordedCommands(t *testing.T) {
 		prompt      string
 	}{
 		{run.Worktree, lead, []string{run.GitDir, run.Worktrees, filepath.Join(run.GitDir, "worktrees", "run")}, false, prompt},
-		{ticket, sub, []string{run.GitDir, run.Worktrees, filepath.Join(run.GitDir, "worktrees", "ticket")}, false, ""},
-		{ticket, revived, []string{run.GitDir, run.Worktrees, filepath.Join(run.GitDir, "worktrees", "ticket")}, true, ""},
+		{ticket, sub, []string{run.GitDir, filepath.Join(run.GitDir, "worktrees", "ticket")}, false, ""},
+		{ticket, revived, []string{run.GitDir, filepath.Join(run.GitDir, "worktrees", "ticket")}, true, ""},
 	} {
 		cmd := exec.CommandContext(t.Context(), tc.argv[0], tc.argv[1:]...)
 		cmd.Dir = tc.folder
