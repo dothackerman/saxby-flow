@@ -62,7 +62,7 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 	if ctx.Err() != nil {
 		return report
 	}
-	next := "./sxf " + run.Kind + " " + run.Issue + " --resume"
+	next := "sxf " + run.Kind + " " + run.Issue + " --resume"
 	if verdictDone {
 		report.add("Run progression paused until sub-agent recovery is complete.")
 	} else if !report.leadGone {

@@ -251,7 +251,7 @@ func TestRunPhaseInterruptedWhileWaiting(t *testing.T) {
 	err := hc.supervisor(discardOutput()).runPhase(ctx, runInfo{Kind: "ticket", Issue: "7", Worktree: t.TempDir()}, phase{Name: "implement"}, "t1")
 	want := "run #7: stopped in phase implement. The agents are interrupted and stay open in herdr.\n" +
 		"Open the lead agent: hc attach t1\n" +
-		"Continue the run: ./sxf ticket 7 --resume"
+		"Continue the run: sxf ticket 7 --resume"
 	if err == nil || err.Error() != want {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestRunPhaseInterruptFailureIsReported(t *testing.T) {
 		}
 	})
 	err := hc.supervisor(discardOutput()).runPhase(ctx, runInfo{Kind: "spec", Issue: "7", Worktree: t.TempDir()}, phase{Name: "review"}, "t1")
-	for _, want := range []string{"stopped in phase review, but interrupting the agents failed", "interrupt failed", "hc attach t1", "./sxf spec 7 --resume"} {
+	for _, want := range []string{"stopped in phase review, but interrupting the agents failed", "interrupt failed", "hc attach t1", "sxf spec 7 --resume"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("want %q in %v", want, err)
 		}

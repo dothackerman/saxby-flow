@@ -334,7 +334,7 @@ func stoppedError(run runInfo, phase, address string, interruptErr error) error 
 	if interruptErr != nil {
 		lines = []string{fmt.Sprintf("run #%s: stopped in phase %s, but interrupting the agents failed. Some may still be working.", run.Issue, phase), interruptErr.Error()}
 	}
-	lines = append(lines, "Open the lead agent: hc attach "+address, fmt.Sprintf("Continue the run: ./sxf %s %s --resume", run.Kind, run.Issue))
+	lines = append(lines, "Open the lead agent: hc attach "+address, fmt.Sprintf("Continue the run: sxf %s %s --resume", run.Kind, run.Issue))
 	return errors.New(strings.Join(lines, "\n"))
 }
 

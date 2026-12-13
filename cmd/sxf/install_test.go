@@ -100,18 +100,6 @@ func TestInstallAndReinstall(t *testing.T) {
 	if err != nil || link != "../../.agents/skills/sxf-pr" {
 		t.Fatal(link, err)
 	}
-	launcher := filepath.Join(dir, "sxf")
-	got, err := exec.Command(launcher, "one word", "two").Output()
-	if err != nil || string(got) != "one word\ntwo\n" {
-		t.Fatalf("launcher: %q %v", got, err)
-	}
-	if err := os.Remove(filepath.Join(dir, ".sxf/bin/sxf")); err != nil {
-		t.Fatal(err)
-	}
-	got, err = exec.Command(launcher).CombinedOutput()
-	if err == nil || !strings.Contains(string(got), "gh release download") {
-		t.Fatalf("missing binary: %q %v", got, err)
-	}
 }
 
 func TestOriginURL(t *testing.T) {

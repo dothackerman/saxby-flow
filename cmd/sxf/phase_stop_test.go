@@ -13,8 +13,8 @@ func TestPhaseStopGuidance(t *testing.T) {
 	const (
 		attach       = "Open the lead agent: hc attach t1"
 		read         = "Read the screen of the lead agent: hc read t1"
-		resume       = "Continue the run: ./sxf spec 42 --resume"
-		restart      = "Start phase review again with a fresh lead agent: ./sxf spec 42 --resume review"
+		resume       = "Continue the run: sxf spec 42 --resume"
+		restart      = "Start phase review again with a fresh lead agent: sxf spec 42 --resume review"
 		liveNotice   = "sxf did not interrupt the lead agent or its sub-agents."
 		unsureNotice = "sxf did not interrupt any agent."
 	)
@@ -176,7 +176,7 @@ func TestPhaseStopGuidance(t *testing.T) {
 			}
 			var commands []string
 			for line := range strings.SplitSeq(report, "\n") {
-				if strings.Contains(line, ": hc ") || strings.Contains(line, ": ./sxf ") {
+				if strings.Contains(line, ": hc ") || strings.Contains(line, ": sxf ticket ") || strings.Contains(line, ": sxf spec ") {
 					commands = append(commands, line)
 				}
 			}

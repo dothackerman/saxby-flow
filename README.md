@@ -23,17 +23,19 @@ sxf install
 
 Repository setup writes:
 
-- `sxf`, a small launcher in the repo root.
+- `.sxf/version`, the release used by this checkout.
 - `.sxf/config/spec.md` and `.sxf/config/ticket.md`, the phases of a run.
 - `.sxf/config/env.md`, the extra environment variable names to pass to agents. Install leaves an existing file in place.
 - The `sxf-*` skills in `.agents/skills/`, with relative symlinks in `.claude/skills/`.
-- `.sxf/bin/`, the program itself, and `.sxf/.gitignore`, which keeps it out of git.
+- `.sxf/.gitignore`, which keeps local state out of git.
 
 Commit and push what repository setup wrote. A run works on a fresh copy of the repo from GitHub and only sees what is there.
 
 ## Upgrade
 
-Run the shared installer again to select the latest release. In each repository, run `sxf install` from the root to update its launcher and shipped `sxf-*` skills. Existing config files in `.sxf/config/` stay in place. To keep your own edits of a shipped skill, apply them again after the upgrade.
+Finish runs started before migrating; they cannot be resumed after this upgrade. Run the shared installer again to select the latest release. In each repository, run `sxf install --upgrade` from the root to update its pin and shipped `sxf-*` skills. `sxf install` repairs using the existing pin. Existing config files in `.sxf/config/` stay in place. To keep your own edits of a shipped skill, apply them again after the upgrade.
+
+The installer removes the old committed `sxf` launcher and checkout-local executable during migration. Review the changes, including that deletion, then commit and push them. A checkout selects its nearest `.sxf/version` from any subdirectory, including in linked worktrees; missing releases are downloaded and verified automatically. To recover a damaged pin, restore a valid release tag from Git before running `sxf install`.
 
 Commit and push what repository setup wrote before the next run. A run uses the skills that are on GitHub, so a run that starts before you push uses the old skills.
 
@@ -48,11 +50,11 @@ saxby-flow runs on Linux on amd64 and on macOS, on Apple silicon or Intel.
 
 ## First run
 
-Start runs from the repo root, in any terminal:
+Start runs from the checkout or a subdirectory, in any terminal:
 
 ```sh
-./sxf ticket 42     # one issue that stands alone
-./sxf spec 17       # an issue describing a feature, with tickets attached as sub-issues
+sxf ticket 42     # one issue that stands alone
+sxf spec 17       # an issue describing a feature, with tickets attached as sub-issues
 ```
 
 ## What it does on its own
@@ -135,11 +137,11 @@ A phase can also stop by itself. sxf reports what it saw, whether the agents may
 Use `--resume` to continue with a lead agent that is still open in herdr, or that herdr lost in a restart. Use `--resume <phase>` to restart the phase with a fresh lead agent if its lead exited or never started. If sxf cannot tell, check herdr before choosing a command.
 
 ```sh
-./sxf ticket 42 --resume
-./sxf ticket 42 --resume review
+sxf ticket 42 --resume
+sxf ticket 42 --resume review
 ```
 
-The same resume options work with `./sxf spec`.
+The same resume options work with `sxf spec`.
 
 On `--resume`, sxf tries each interrupted sub-agent it can safely continue. If any outcome needs recovery, sxf reports it by terminal address and pauses before sending the lead agent a continue message, supervising the phase, or advancing to the next phase. The lead agent still has to set a `done` phase verdict for the phase to finish.
 
