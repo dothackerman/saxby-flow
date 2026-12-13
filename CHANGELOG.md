@@ -4,6 +4,8 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-13
+
 ### Added
 
 - List writable folders for Codex under `[folders]` in `.sxf/config/access` or `.sxf/config/access.local`. Runs print the folders at startup and keep them for every phase, delegation and resume. Claude Code receives no extra folders.
