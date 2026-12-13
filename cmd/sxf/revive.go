@@ -13,7 +13,7 @@ const reviveTimeout = 120 * time.Second
 
 func runLabels(t terminal) map[string]string {
 	labels := map[string]string{}
-	for _, key := range []string{labelIssue, labelPhase, labelWhere, labelLead, labelInterrupted, labelTranscript, labelRunID, labelAttempt, "sxf-checkout", "sxf-kind"} {
+	for _, key := range []string{labelIssue, labelPhase, labelWhere, labelLead, labelInterrupted, labelTranscript, labelRunID, labelAttempt, "sxf-checkout", "sxf-kind", "sxf-agent-id", "sxf-parent-id", "sxf-name", "sxf-task"} {
 		if value := t.Labels[key]; value != "" {
 			labels[key] = value
 		}

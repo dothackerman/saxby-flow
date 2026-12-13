@@ -124,26 +124,6 @@ func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
 		if got := r.hc.sent("t2"); len(got) != 1 {
 			t.Errorf("continue messages: %q", got)
 		}
-
-		var role string
-		for line := range strings.SplitSeq(commands[0][len(commands[0])-1], "\n") {
-			if text, ok := strings.CutPrefix(line, "- reviewer: "); ok {
-				role = text
-			}
-		}
-		if role == "" {
-			t.Fatal("missing reviewer command")
-		}
-		put(t, filepath.Join(r.worktree, ".sxf/version"), "v2.0.0\n", 0o644)
-		put(t, r.v2, "#!/bin/sh\necho WRONG_RELEASE\nexit 1\n", 0o755)
-		put(t, filepath.Join(r.bin, "codex"), "#!/bin/sh\nprintf '%s\\n' \"$ORIGINAL_SCOPE\" \"${CHANGED_SCOPE-unset}\" \"$@\"\n", 0o755)
-		cmd := exec.Command("sh", "-c", role)
-		cmd.Dir = r.worktree
-		cmd.Env = append(os.Environ(), "HOME="+r.home, "XDG_DATA_HOME="+filepath.Join(r.home, "data"), "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID=", "ORIGINAL_SCOPE=new-value", "CHANGED_SCOPE=secret")
-		got, err := cmd.CombinedOutput()
-		if err != nil || !strings.Contains(string(got), "new-value\nunset\n") || !strings.Contains(string(got), "gpt-old") || !strings.Contains(string(got), "model_reasoning_effort=high") {
-			t.Fatalf("unused role after upgrade: %s %v", got, err)
-		}
 	})
 	t.Run("named restart of a completed run and a new run use their own settings", func(t *testing.T) {
 		r := newResumeCLI(t, releases)
@@ -194,7 +174,34 @@ func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
 		if err != nil || !strings.Contains(string(out), "reviewer") {
 			t.Fatalf("revived lead help: %s %v", out, err)
 		}
-		r.hc.expect(turnEnds("t2", "done").label("verdict", "done"), turnEnds("t3", "done").label("verdict", "done"))
+		put(t, filepath.Join(r.worktree, ".sxf/version"), "v2.0.0\n", 0o644)
+		put(t, filepath.Join(r.bin, "codex"), "#!/bin/sh\nprintf '%s\n' \"$ORIGINAL_SCOPE\" \"${CHANGED_SCOPE-unset}\" \"$@\"\n", 0o755)
+		r.hc.expect(startsIdle("t3"))
+		cmd = exec.Command(r.v1, "agent", "start", "--role", "reviewer", "review changes")
+		cmd.Dir = r.home
+		cmd.Env = append(os.Environ(), "HOME="+r.home, "XDG_DATA_HOME="+filepath.Join(r.home, "data"), "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID=t2", "SXF_TEST_HC_SOCKET="+r.socket)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("delegate unused role: %s %v", out, err)
+		}
+		commands := r.hc.runCommands()
+		sub := commands[len(commands)-1]
+		if sub[0] != r.v1 || !slices.Contains(sub, "ORIGINAL_SCOPE") || slices.Contains(sub, "CHANGED_SCOPE") {
+			t.Fatalf("delegation executable or scope: %q", sub)
+		}
+		launch := exec.Command(sub[0], sub[1:]...)
+		launch.Dir = r.worktree
+		launch.Env = append(os.Environ(), "HOME="+r.home, "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID=", "ORIGINAL_SCOPE=new-value", "CHANGED_SCOPE=secret")
+		if got, err := launch.CombinedOutput(); err != nil || !strings.Contains(string(got), "new-value\nunset\n") || !strings.Contains(string(got), "gpt-old") || !strings.Contains(string(got), "model_reasoning_effort=high") {
+			t.Fatalf("unused role after upgrade: %s %v", got, err)
+		}
+		report := exec.Command(r.v1, "agent", "done", "reviewed")
+		report.Dir = r.worktree
+		report.Env = append(os.Environ(), "HOME="+r.home, "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID=t3", "SXF_TEST_HC_SOCKET="+r.socket)
+		if out, err := report.CombinedOutput(); err != nil {
+			t.Fatalf("report: %s %v", out, err)
+		}
+		put(t, filepath.Join(r.worktree, ".sxf/version"), "v1.0.0\n", 0o644)
+		r.hc.expect(turnEnds("t2", "done").label("verdict", "done"), turnEnds("t4", "done").label("verdict", "done"))
 		if out, err := r.run("--resume"); err != nil {
 			t.Fatalf("continue after recovery: %s %v", out, err)
 		}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -17,7 +16,6 @@ func TestDefaultPrompts(t *testing.T) {
 		"sxf-pr":             "/sxf-pr",
 	}
 	verdicts := leadVerdictCommands()
-	var subAgentRules string
 	for _, kind := range []string{"ticket", "spec"} {
 		b, err := assets.Files.ReadFile("config/" + kind + ".md")
 		if err != nil {
@@ -43,31 +41,15 @@ func TestDefaultPrompts(t *testing.T) {
 						t.Errorf("prompt lacks %q:\n%s", value, prompt)
 					}
 				}
-				groups := strings.Split(strings.TrimPrefix(rest, "\n"), "\n\n")
-				if want := 3 + min(len(p.Roles), 1); len(groups) != want {
-					t.Fatalf("prompt has %d groups, want %d:\n%s", len(groups), want, prompt)
-				}
-				for _, value := range []string{run.Issue, run.Branch, run.BaseRef, run.Worktrees} {
-					if !strings.Contains(groups[0], value) {
-						t.Errorf("the first group of the prompt lacks the run value %q:\n%s", value, prompt)
+				for _, value := range []string{"sxf agent start", "sxf agent --help"} {
+					if !strings.Contains(prompt, value) {
+						t.Errorf("prompt lacks %q: %s", value, prompt)
 					}
 				}
-				if subAgentRules == "" {
-					subAgentRules = groups[1]
-				} else if groups[1] != subAgentRules {
-					t.Errorf("the rules for sub-agents differ between phases:\n%s\n\n%s", subAgentRules, groups[1])
-				}
-				for _, r := range p.Roles {
-					if command := shellCommand(run.roleCommand(r.Model)); !strings.Contains(groups[2], command) {
-						t.Errorf("the third group of the prompt lacks the command of role %s, %q:\n%s", r.Name, command, prompt)
+				for _, old := range []string{"hc run", "hc send", "HC_TERMINAL_ID", run.Executable} {
+					if strings.Contains(prompt, old) {
+						t.Errorf("prompt exposes %q: %s", old, prompt)
 					}
-				}
-				last := groups[len(groups)-1]
-				if !strings.Contains(last, verdicts.Done) || !strings.Contains(last, verdicts.Blocked) {
-					t.Errorf("the last group of the prompt lacks the verdict commands:\n%s", prompt)
-				}
-				if len(p.Roles) == 0 && strings.Contains(prompt, run.Executable) {
-					t.Errorf("prompt of a phase without roles has a role command:\n%s", prompt)
 				}
 				for _, left := range []string{"{{", "<no value>"} {
 					if strings.Contains(prompt, left) {
@@ -104,34 +86,5 @@ func TestUnshippedSkillPrompt(t *testing.T) {
 				t.Fatalf("got:\n%s\nwant:\n%s", own, want)
 			}
 		})
-	}
-}
-
-func TestMixedAgentRoleCommand(t *testing.T) {
-	run := runInfo{Executable: "/repo with 'quote/.sxf/bin/sxf", GitDir: "/repo with 'quote/.git", EnvNames: []string{"JAVA_HOME", "GOPRIVATE"}}
-	claude := model{"opus-5.5", "medium"}
-	codex := model{"gpt-6.2-sol", "high"}
-	for _, tc := range []struct {
-		lead, sub model
-		program   string
-	}{
-		{claude, codex, "codex"},
-		{codex, claude, "claude"},
-	} {
-		p := phase{Name: "implement", Skill: "sxf-implement", Lead: tc.lead, Roles: []role{{"helper", tc.sub}}}
-		prompt, err := buildPrompt(p, run)
-		if err != nil {
-			t.Fatal(err)
-		}
-		command := shellCommand(run.roleCommand(tc.sub))
-		if strings.Count(prompt, command) != 1 {
-			t.Fatalf("expected the role command %q once in %q", command, prompt)
-		}
-		script := "set -- " + command + "; printf '%s\\0' \"$@\""
-		out, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
-		want := append([]string{run.Executable, "agent-env", "JAVA_HOME", "GOPRIVATE", "--writable", run.GitDir, "--"}, tc.sub.command()...)
-		if err != nil || want[7] != tc.program || string(out) != strings.Join(want, "\x00")+"\x00" {
-			t.Fatalf("role command = %q, %v, want %q", out, err, want)
-		}
 	}
 }

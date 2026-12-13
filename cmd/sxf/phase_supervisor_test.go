@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -546,5 +547,46 @@ func TestLeadAgentStartsWithItsTranscriptLabel(t *testing.T) {
 				t.Errorf("transcript label = %q, want %s", got, tc.label)
 			}
 		})
+	}
+}
+
+func TestPhaseWaitsForSubmittedTaskAfterLeadVerdict(t *testing.T) {
+	hc := newFakeHC(t)
+	labels := map[string]string{labelRunID: "0123456789abcdef0123456789abcdef", labelAttempt: "fedcba9876543210fedcba9876543210"}
+	hc.add(fakeTerm{address: "lead", status: "working", labels: labels})
+	childLabels := map[string]string{labelRunID: labels[labelRunID], labelAttempt: labels[labelAttempt], "sxf-task": "submitted"}
+	hc.add(fakeTerm{address: "child", parent: "lead", status: "idle", labels: childLabels})
+	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
+	checks := 0
+	hc.onCall(func(call string) {
+		if call == "hc get child --json" {
+			checks++
+			if checks == 2 {
+				if err := hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported}); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	})
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop != nil {
+		t.Fatalf("wait = %+v", stop)
+	}
+	if checks < 2 {
+		t.Fatal("phase completed while a task was still pending")
+	}
+}
+
+func TestTrackedTaskSurvivesAgentRevival(t *testing.T) {
+	hc := newFakeHC(t)
+	labels := map[string]string{labelRunID: "0123456789abcdef0123456789abcdef", labelAttempt: "fedcba9876543210fedcba9876543210"}
+	hc.add(fakeTerm{address: "lead", status: "working", labels: labels})
+	childLabels := map[string]string{labelRunID: labels[labelRunID], labelAttempt: labels[labelAttempt], "sxf-agent-id": "11111111111111111111111111111111", "sxf-task": "submitted"}
+	hc.add(fakeTerm{address: "old", parent: "lead", state: "finished", reason: "stopped_by_restart", labels: childLabels})
+	newLabels := maps.Clone(childLabels)
+	newLabels["sxf-task"] = taskReported
+	hc.add(fakeTerm{address: "new", parent: "lead", status: "idle", labels: newLabels})
+	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop != nil {
+		t.Fatalf("wait = %+v", stop)
 	}
 }
