@@ -20,6 +20,11 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err != nil {
 		return err
 	}
+	lock, err := lockWorkItem(root, inv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	config := filepath.Join(root, ".sxf/config", inv.Kind+".md")
 	source, err := os.ReadFile(config)
 	if err != nil {

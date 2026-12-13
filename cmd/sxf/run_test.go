@@ -65,6 +65,24 @@ esac
 	finishes := func(address string) step {
 		return turnEnds(address, "done").label("verdict", "done")
 	}
+	t.Run("a second supervisor cannot start the same work item", func(t *testing.T) {
+		hc := newFakeHC(t)
+		hc.expect(finishes("t1"), finishes("t2"))
+		var secondErr error
+		attempted := false
+		hc.onCall(func(call string) {
+			if !attempted && strings.HasPrefix(call, "hc wait t1 ") {
+				attempted = true
+				secondErr = runTicket(newFakeHC(t))
+			}
+		})
+		if err := runTicket(hc); err != nil {
+			t.Fatal(err)
+		}
+		if !attempted || secondErr == nil || !strings.Contains(secondErr.Error(), "supervisor") {
+			t.Fatalf("second supervisor: attempted %v, error %v", attempted, secondErr)
+		}
+	})
 
 	executable, err := os.Executable()
 	if err != nil {
