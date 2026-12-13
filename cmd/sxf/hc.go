@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	labelSpace       = "herdr.space"
 	labelIssue       = "issue"
 	labelPhase       = "phase"
 	labelWhere       = "where"
@@ -87,6 +88,7 @@ type terminal struct {
 	Labels        map[string]string
 	CreatedMS     int64 `json:"created_ms"`
 	DieWithParent bool  `json:"die_with_parent"`
+	Keep          bool
 	Reported      bool
 }
 
@@ -281,11 +283,6 @@ func (h hcClient) interrupt(ctx context.Context, address string) (string, error)
 func (h hcClient) releaseKeep(ctx context.Context, address string) error {
 	_, err := h.call(ctx, "keep", address, "--off")
 	return err
-}
-
-func (h hcClient) placeTab(ctx context.Context, address string) (bool, error) {
-	out, err := h.exec(ctx, "", "herdr-app", "do", "terminal.keep", "--terminal", address, "--place", "tab")
-	return strings.Contains(out, `"pane"`), err
 }
 
 type waitResult struct {

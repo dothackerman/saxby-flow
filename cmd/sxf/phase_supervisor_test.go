@@ -329,12 +329,12 @@ func TestInterruptNotice(t *testing.T) {
 	}
 }
 
-func TestRunPhaseIgnoresFailedTerminalLabel(t *testing.T) {
+func TestRunPhaseKeepsLeadInOriginSpaceWhenParentLabelWriteFails(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "parent")
 	worktree := t.TempDir()
 	gitTest(t, worktree, "init")
 	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "parent"})
+	hc.add(fakeTerm{address: "parent", labels: map[string]string{"herdr.space": "origin"}})
 	const label = "hc label parent issue=7 phase=implement where=#7 implement"
 	hc.breaks(label, errors.New("label failed"))
 	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
@@ -343,8 +343,15 @@ func TestRunPhaseIgnoresFailedTerminalLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := hc.calls()
+	if space := hc.term("t1").labels["herdr.space"]; space != "origin" {
+		t.Errorf("lead space = %q, want origin", space)
+	}
+	for _, call := range got {
+		if strings.HasPrefix(call, "herdr-app do terminal.keep") {
+			t.Errorf("unexpected foreground placement: %s", call)
+		}
+	}
 	want := []string{
-		"herdr-app do terminal.keep --terminal t1 --place tab",
 		"hc keep t1 --off",
 		label,
 		"hc wait t1 --timeout 120 --json",

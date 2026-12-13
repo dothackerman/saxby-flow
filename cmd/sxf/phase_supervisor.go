@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -133,20 +132,22 @@ func phaseLabels(run runInfo, p phase) map[string]string {
 }
 
 func (s phaseSupervisor) announce(ctx context.Context, run runInfo, p phase, address string) {
-	s.show(ctx, address)
+	s.releaseLeadKeep(ctx, address)
 	if s.parentTerminal != "" {
 		_ = s.hc.label(ctx, s.parentTerminal, phaseLabels(run, p))
 	}
 }
 
-func (s phaseSupervisor) show(ctx context.Context, address string) {
-	for range 6 {
-		placed, err := s.hc.placeTab(ctx, address)
-		if placed || errors.Is(err, exec.ErrNotFound) {
-			break
-		}
-		if s.pause(ctx, 500*time.Millisecond) != nil {
-			break
+func (s phaseSupervisor) releaseLeadKeep(ctx context.Context, address string) {
+	if s.parentTerminal != "" {
+		for range 6 {
+			lead, err := s.hc.get(ctx, address)
+			if err != nil || lead.Keep || lead.Labels[labelSpace] == "" || lead.State != "live" {
+				break
+			}
+			if s.pause(ctx, 500*time.Millisecond) != nil {
+				break
+			}
 		}
 	}
 	_ = s.hc.releaseKeep(ctx, address)
@@ -345,6 +346,12 @@ func checkClean(ctx context.Context, worktree string) *phaseStop {
 }
 
 func (s phaseSupervisor) startTerminal(ctx context.Context, l launch) (string, error) {
+	if l.labels[labelLead] == "true" && s.parentTerminal != "" {
+		parent, err := s.hc.get(ctx, s.parentTerminal)
+		if space := parent.Labels[labelSpace]; err == nil && space != "" {
+			l.labels[labelSpace] = space
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
