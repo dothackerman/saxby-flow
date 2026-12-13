@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -10,6 +11,7 @@ type resumeReport struct {
 	lines       []string
 	causes      []error
 	incomplete  bool
+	failures    int
 	leadGone    bool
 	leadCommand string
 }
@@ -20,6 +22,7 @@ func (r *resumeReport) add(line string) {
 
 func (r *resumeReport) fail(line string, cause error) {
 	r.incomplete = true
+	r.failures++
 	if cause != nil {
 		r.causes = append(r.causes, cause)
 		line += ": " + cause.Error()
@@ -32,11 +35,17 @@ func (r *resumeReport) Unwrap() []error { return r.causes }
 
 func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase, address string, verdictDone bool) error {
 	report := &resumeReport{lines: []string{"phase " + phase + ": agent continuation incomplete"}}
-	var moved []move
+
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		report.fail("Sub-agent continuation skipped after cancellation", ctxErr)
 	} else {
 		var err error
+		if run.RunID != "" && run.Attempt != "" {
+			if err := s.checkRecoveryParents(ctx, run); err != nil {
+				report.fail("Agent relationship recovery is incomplete", err)
+				return report
+			}
+		}
 		if !verdictDone {
 			err = s.hc.label(ctx, address, map[string]string{labelVerdict: ""})
 			if err != nil {
@@ -44,16 +53,16 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 			}
 		}
 		if err == nil {
-			moved = s.continueSubAgents(ctx, report, address, verdictDone)
+			s.continueSubAgents(ctx, report, address, verdictDone)
 		}
 	}
 	if verdictDone {
 		report.add("Lead agent " + address + ": Phase verdict is done. Skipped the continue message.")
 	} else {
-		if message, err := continueMessage("", moved); err != nil {
+		if message, err := continueMessage(); err != nil {
 			report.fail("Lead agent "+address+": Could not write the continue message", err)
 		} else {
-			s.continueLead(ctx, report, address, message, len(moved) > 0)
+			s.continueLead(ctx, report, address, message)
 		}
 	}
 	if !report.incomplete {
@@ -62,7 +71,7 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 	if ctx.Err() != nil {
 		return report
 	}
-	next := "./sxf " + run.Kind + " " + run.Issue + " --resume"
+	next := "sxf " + run.Kind + " " + run.Issue + " --resume"
 	if verdictDone {
 		report.add("Run progression paused until sub-agent recovery is complete.")
 	} else if !report.leadGone {
@@ -80,10 +89,35 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 	return report
 }
 
+func (s phaseSupervisor) checkRecoveryParents(ctx context.Context, run runInfo) error {
+	items, err := s.hc.listAll(ctx, map[string]string{labelRunID: run.RunID, labelAttempt: run.Attempt})
+	if err != nil {
+		return err
+	}
+	byAddress := make(map[string]terminal, len(items))
+	for _, item := range items {
+		term, err := s.hc.get(ctx, item.Address)
+		if err != nil {
+			return err
+		}
+		byAddress[item.Address] = term
+	}
+	for _, term := range byAddress {
+		if term.Labels[labelLead] == "true" || (term.State != "live" && term.Labels[labelInterrupted] == "") {
+			continue
+		}
+		parent, ok := byAddress[term.Parent]
+		if term.Labels["sxf-agent-id"] == "" || !ok || (parent.State != "live" && !parent.lost()) || parent.Labels["sxf-agent-id"] != term.Labels["sxf-parent-id"] || term.Labels["sxf-parent-id"] == "" {
+			return fmt.Errorf("sub-agent %s has a missing or unrelated parent; inspect it in herdr before resuming", term.Address)
+		}
+	}
+	return nil
+}
+
 func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeReport, sub terminal, message string, verdictDone bool) {
 	address := sub.Address
 	subject := "Sub-agent " + address
-	decision := decideResume(sub, verdictDone)
+	decision := decideResume(sub, verdictDone && sub.Labels[labelRunID] == "")
 	if decision == resumeNotInterrupted {
 		return
 	}
@@ -171,14 +205,9 @@ func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeRep
 	}
 }
 
-type move struct{ Old, New string }
-
-func continueMessage(leadNow string, moved []move) (string, error) {
+func continueMessage() (string, error) {
 	var b strings.Builder
-	err := instructions.ExecuteTemplate(&b, "continue.md", struct {
-		LeadNow string
-		Moved   []move
-	}{leadNow, moved})
+	err := instructions.ExecuteTemplate(&b, "continue.md", nil)
 	return strings.TrimSpace(b.String()), err
 }
 
@@ -190,7 +219,7 @@ func inspectSubAgent(address string, verdictDone bool) string {
 	return inspect + " If you confirm it still needs a continue message, use " + markSubAgentReady(address) + " and retry --resume."
 }
 
-func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport, address, message string, hasMoves bool) {
+func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport, address, message string) {
 	subject := "Lead agent " + address
 	if err := ctx.Err(); err != nil {
 		report.fail(subject+": continue message skipped after cancellation", err)
@@ -221,7 +250,7 @@ func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport,
 		report.leadCommand = "Open the lead agent: hc attach " + address
 		return
 	}
-	if lead.Status.State == "working" && !hasMoves {
+	if lead.Status.State == "working" {
 		return
 	}
 	sendErr := s.hc.send(ctx, address, message)

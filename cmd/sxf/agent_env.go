@@ -109,14 +109,26 @@ func linkedGitDirs(ctx context.Context, env []string) (common, gitDir string, ok
 func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	separator := slices.Index(args, "--")
 	if separator < 0 || separator == len(args)-1 {
-		return errors.New("usage: sxf agent-env [NAME…] -- program [args…]")
+		return errors.New("usage: sxf agent-env [NAME | --writable FOLDER]… -- program [args…]")
 	}
-	names, command := args[:separator], args[separator+1:]
-	for i, name := range names {
+	var names []string
+	roots := []string{}
+	for i := 0; i < separator; i++ {
+		name := args[i]
+		if name == "--writable" {
+			if i+1 >= separator {
+				return fmt.Errorf("agent-env: %s requires a value", name)
+			}
+			i++
+			roots = append(roots, args[i])
+			continue
+		}
 		if !envName.MatchString(name) {
 			return fmt.Errorf("agent-env: argument %d: expected a name", i+1)
 		}
+		names = append(names, name)
 	}
+	command := args[separator+1:]
 	path, err := exec.LookPath(command[0])
 	if err != nil && !errors.Is(err, exec.ErrDot) {
 		return err
@@ -124,7 +136,34 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
 	env := agentEnvironment(os.Environ(), names)
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(executable)
+	for i, entry := range env {
+		if path, ok := strings.CutPrefix(entry, "PATH="); ok {
+			if path != dir && !strings.HasPrefix(path, dir+":") {
+				env[i] = "PATH=" + dir + ":" + path
+			}
+			dir = ""
+			break
+		}
+	}
+	if dir != "" {
+		env = append(env, "PATH="+dir)
+	}
 	address := os.Getenv("HC_TERMINAL_ID")
+	if isCodex(command) {
+		if common, gitDir, ok := linkedGitDirs(ctx, env); ok && codexRoots(roots).resolvesTo(common) {
+			roots = append(roots, gitDir)
+		}
+		at := 1
+		if isResumedCodex(command) && len(command) >= 3 {
+			at = 3
+		}
+		command = slices.Concat(command[:at], []string{"-c", codexRoots(roots).option()}, command[at:])
+	}
 	command = launchCommand(ctx, hc, out, address, command, env)
 	if err := syscall.Exec(path, command, env); err != nil {
 		return fmt.Errorf("exec %s: %w", path, err)

@@ -41,12 +41,15 @@ The agent a phase starts. It may do the whole phase alone or start sub-agents fo
 _Avoid_: Orchestrator, main agent, phase session
 
 **Sub-agent**:
-An agent started by a lead agent for part of its phase.
+An agent started by a **Lead agent** or one of its direct sub-agents. The lead is at depth 0. Sub-agents at depth 1 may delegate once more. Those at depth 2 cannot delegate.
 _Avoid_: Worker, helper agent, child agent
 
 **Sub-agent name**:
-A name that identifies a **Sub-agent** within its **Phase**, even after a **Revive**. The **Lead agent** can choose the name or let sxf assign one.
+A name that identifies a **Sub-agent** within its **Phase**, even after a **Revive**. The agent that delegates the work can choose the name or let sxf assign one.
 _Avoid_: Terminal address
+
+**Parent**:
+The **Agent** that directly delegated a task to a **Sub-agent**. A depth-1 sub-agent is the parent of any depth-2 sub-agent it starts.
 
 **Role**:
 A kind of work for which a **Phase** fixes the model and thinking effort.
@@ -57,7 +60,7 @@ A skill that comes with sxf. Every install puts it into the repository again and
 _Avoid_: Bundled skill, default skill, upstream skill
 
 **Report**:
-An **Agent**'s statement that its work is done or blocked, with a reason when blocked. A **Sub-agent** reports to its **Lead agent** and may include its findings.
+An **Agent**'s statement that its work is done or blocked, with a reason when blocked. A **Sub-agent** reports to its immediate parent and may include its findings.
 
 **Phase verdict**:
 The **Report** a **Lead agent** makes about how its **Phase** ended. A **Phase** with no phase verdict is not done.

@@ -11,6 +11,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,87 @@ const recordingsDir = "testdata/hc"
 
 //go:embed testdata/hc
 var recordedFiles embed.FS
+
+type hcBridgeReply struct {
+	Output string
+	Error  string
+	Exit   int
+}
+
+func TestMain(m *testing.M) {
+	if socket := os.Getenv("SXF_TEST_HC_SOCKET"); socket != "" && filepath.Base(os.Args[0]) == "hc" {
+		out := newTerminalOutput(time.Now)
+		conn, err := net.Dial("unix", socket)
+		if err != nil {
+			out.plainError(err)
+			os.Exit(1)
+		}
+		if err := json.NewEncoder(conn).Encode(os.Args[1:]); err != nil {
+			out.plainError(err)
+			os.Exit(1)
+		}
+		var reply hcBridgeReply
+		if err := json.NewDecoder(conn).Decode(&reply); err != nil {
+			out.plainError(err)
+			os.Exit(1)
+		}
+		_ = conn.Close()
+		if reply.Exit != 0 {
+			out.plainError(errors.New(reply.Error))
+			os.Exit(reply.Exit)
+		}
+		out.plain(reply.Output)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func (f *fakeHC) serveCLI(t *testing.T, binDir string) string {
+	t.Helper()
+	socketDir, err := os.MkdirTemp("", "sxf-hc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(socketDir, "socket")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(program, filepath.Join(binDir, "hc")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			var args []string
+			if err := json.NewDecoder(conn).Decode(&args); err != nil {
+				_ = conn.Close()
+				continue
+			}
+			out, callErr := f.exec(context.Background(), "", "hc", args...)
+			reply := hcBridgeReply{Output: out}
+			if callErr != nil {
+				reply.Exit, reply.Error = 1, callErr.Error()
+				if exit, ok := errors.AsType[*exec.ExitError](callErr); ok {
+					reply.Exit = exit.ExitCode()
+				}
+			}
+			_ = json.NewEncoder(conn).Encode(reply)
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = listener.Close(); <-done; _ = os.RemoveAll(socketDir) })
+	return socket
+}
 
 type sample struct {
 	Args   []string        `json:"args"`
@@ -324,6 +406,7 @@ func TestRecordHC(t *testing.T) {
 	for _, a := range []string{lead, sub, plain, blocked, unnamed} {
 		rc.do("get", a, "--json")
 	}
+	rc.do("read", lead, "--lines", "200", "--json")
 	rc.do("wait", plain, "--timeout", "1", "--json")
 	rc.do("wait", sub, "--timeout", "1", "--json")
 
@@ -510,7 +593,7 @@ func clone(v any) any {
 func loadRecordings(t testing.TB) map[string]*recording {
 	t.Helper()
 	all := map[string]*recording{}
-	for _, name := range []string{"ls", "get", "run", "wait", "label", "send", "interrupt", "keep", "errors"} {
+	for _, name := range []string{"ls", "get", "run", "wait", "read", "label", "send", "interrupt", "keep", "errors"} {
 		path := recordingsDir + "/" + name + ".json"
 		data, err := recordedFiles.ReadFile(path)
 		if err != nil {
@@ -613,12 +696,12 @@ func (b *builder) elements(key string) []map[string]any {
 }
 
 type fakeTerm struct {
-	address, name, parent, cwd, state, status string
-	interruptOutcome, reason                  string
-	argv                                      []string
-	labels                                    map[string]string
-	createdMS                                 int64
-	keep                                      bool
+	address, name, parent, cwd, foregroundDir, state, status string
+	interruptOutcome, reason                                 string
+	argv                                                     []string
+	labels                                                   map[string]string
+	createdMS                                                int64
+	keep                                                     bool
 }
 
 type fakeEntry struct {
@@ -679,6 +762,7 @@ type fakeHC struct {
 	log        []string
 	commands   [][]string
 	slept      []time.Duration
+	afterPause func()
 	hook       func(string)
 	broken     map[string]error
 	answered   []rawAnswer
@@ -723,7 +807,12 @@ func (r *realHC) supervisor(out *terminalOutput) phaseSupervisor {
 func (f *fakeHC) pause(ctx context.Context, d time.Duration) error {
 	f.mu.Lock()
 	f.slept = append(f.slept, d)
+	after := f.afterPause
+	f.afterPause = nil
 	f.mu.Unlock()
+	if after != nil {
+		after()
+	}
 	return ctx.Err()
 }
 
@@ -917,6 +1006,9 @@ func (f *fakeHC) answer(args []string) (string, error) {
 	switch command {
 	case "get":
 		return f.render(f.terminalDocument(command, e))
+	case "read":
+		b := &builder{t: f.t, r: f.recordings["read"]}
+		return f.render(b.pick(b.documents(), "screen history", func(map[string]any) bool { return true }), b.err)
 	case "keep":
 		e.keep = !slices.Contains(args[2:], "--off")
 		return f.render(f.terminalDocument(command, e))
@@ -933,7 +1025,7 @@ func (f *fakeHC) answer(args []string) (string, error) {
 		}
 		return f.render(f.terminalDocument(command, e))
 	case "send":
-		e.sent = append(e.sent, strings.Join(args[2:], " "))
+		e.sent = append(e.sent, args[len(args)-1])
 		return f.render(f.sendDocument(e))
 	case "interrupt":
 		return f.interrupt(e)
@@ -1099,6 +1191,16 @@ func (f *fakeHC) terminalDocument(command string, e *fakeEntry) (map[string]any,
 	}
 	if e.cwd != "" {
 		b.set(m, "", "cwd", e.cwd)
+	}
+	foregroundDir := e.foregroundDir
+	if foregroundDir == "" {
+		foregroundDir = e.cwd
+	}
+	if foregroundDir != "" {
+		foreground, ok := m["foreground"].(map[string]any)
+		if ok {
+			b.set(foreground, "foreground", "cwd", foregroundDir)
+		}
 	}
 	if e.parent == "" {
 		b.set(m, "", "parent", nil)
@@ -1479,4 +1581,17 @@ func TestStandInGuardCatchesStandIns(t *testing.T) {
 			}
 		})
 	}
+}
+
+func serveAgentCLI(t *testing.T, dir string, record *runRecord, cwd string) (*fakeHC, string) {
+	t.Helper()
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", cwd: cwd, labels: map[string]string{labelLead: "true", labelIssue: record.Issue, labelPhase: record.Phase.Name, labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": record.Checkout, "sxf-kind": record.Kind}})
+	return hc, hc.serveCLI(t, dir)
+}
+
+func (f *fakeHC) setForegroundDir(address, dir string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.terms[address].foregroundDir = dir
 }

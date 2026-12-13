@@ -4,29 +4,40 @@ Turns a GitHub issue into a pull request that is ready for review, by running co
 
 ## Install
 
-Run this in the root of the repo you want to use it in:
+Install the user-wide command on Linux or macOS:
 
 ```sh
 gh release download -R dothackerman/saxby-flow -p install.sh -O - | sh
+sxf --version
 ```
 
-The script downloads the `sxf` program for your system from this repo's GitHub releases, checks it against the published checksum, and runs its install. To see what it does first, download `install.sh` from the latest release and read it before running it.
+The installer selects the latest release, verifies its platform checksum, and keeps it alongside earlier releases in `$XDG_DATA_HOME/sxf/releases` (or `~/.local/share/sxf/releases`) on Linux and `~/Library/Application Support/sxf/releases` on macOS. The command at `~/.local/bin/sxf` selects the default release. Earlier installed executables are not replaced. Run `sxf --version` outside a checkout to see the selected default.
 
-The install writes into your repo:
+If `~/.local/bin` is not on PATH, the installer offers to add it to your shell profile when a terminal is available. To decline, answer no, or download the script and run `sh install.sh --no-modify-path`. Without a terminal it prints the line to add yourself. To inspect the installer before running it, download `install.sh` from the latest release and read it.
 
-- `sxf`, a small launcher in the repo root.
+Set up each repository separately, from its root:
+
+```sh
+sxf install
+```
+
+Repository setup writes:
+
+- `.sxf/version`, the release used by this checkout.
 - `.sxf/config/spec.md` and `.sxf/config/ticket.md`, the phases of a run.
 - `.sxf/config/env.md`, the extra environment variable names to pass to agents. Install leaves an existing file in place.
 - The `sxf-*` skills in `.agents/skills/`, with relative symlinks in `.claude/skills/`.
-- `.sxf/bin/`, the program itself, and `.sxf/.gitignore`, which keeps it out of git.
+- `.sxf/.gitignore`, which keeps local state out of git.
 
-Commit and push what it wrote. A run works on a fresh copy of the repo from GitHub and only sees what is there.
+Commit and push what repository setup wrote. A run works on a fresh copy of the repo from GitHub and only sees what is there.
 
 ## Upgrade
 
-An upgrade is a new run of the installer. The installer replaces the shipped `sxf-*` skills and leaves existing config files in `.sxf/config/` in place. To keep your own edits of a shipped skill, apply them again after the upgrade.
+Finish runs started before migrating; they cannot be resumed after this upgrade. Run the shared installer again to select the latest release. In each repository, run `sxf install --upgrade` from the root to update its pin and shipped `sxf-*` skills. `sxf install` repairs using the existing pin. Existing config files in `.sxf/config/` stay in place. To keep your own edits of a shipped skill, apply them again after the upgrade.
 
-Commit and push what the installer wrote before the next run. A run uses the skills that are on GitHub, so a run that starts before you push uses the old skills.
+The installer removes the old committed `sxf` launcher and checkout-local executable during migration. Review the changes, including that deletion, then commit and push them. A checkout selects its nearest `.sxf/version` from any subdirectory, including in linked worktrees; missing releases are downloaded and verified automatically. To recover a damaged pin, restore a valid release tag from Git before running `sxf install`.
+
+Commit and push what repository setup wrote before the next run. A run uses the skills that are on GitHub, so a run that starts before you push uses the old skills.
 
 ## Prerequisites
 
@@ -39,11 +50,11 @@ saxby-flow runs on Linux on amd64 and on macOS, on Apple silicon or Intel.
 
 ## First run
 
-Start runs from the repo root, in any terminal:
+Start runs from the checkout or a subdirectory, in any terminal:
 
 ```sh
-./sxf ticket 42     # one issue that stands alone
-./sxf spec 17       # an issue describing a feature, with tickets attached as sub-issues
+sxf ticket 42     # one issue that stands alone
+sxf spec 17       # an issue describing a feature, with tickets attached as sub-issues
 ```
 
 ## What it does on its own
@@ -64,7 +75,13 @@ Each phase names a skill and the models to use. Edit the two files to change mod
 
 ## What a phase does
 
-The skill of a phase says what its lead agent does. sxf calls the skill with no argument and adds only the text that every lead agent gets: the issue, the run branch, the base ref, the worktrees folder, the rules for herdr terminals and sub-agents, the sub-agent commands of the phase's roles, and the request for a phase verdict. To change what a phase does, edit its skill or name another one.
+A lead or first-level sub-agent can run `sxf agent --help` to see its reporting operations and configured roles. Delegate with `sxf agent start --role reviewer "Review the changes"`, or supply both `--model` and `--effort` instead of a role. Add `--name` or `--cwd` to choose a name or working directory. The task may instead come from `--stdin`. Use `--` before a literal message that looks like an option, for example `sxf agent done -- --stdin`. A second-level sub-agent reports to its parent and cannot delegate further. Sub-agents use the same done and blocked commands to report to their immediate parent. Use `sxf agent done` when the phase is complete, or `sxf agent blocked 'reason'` when it cannot continue. Either accepts a single literal message or `--stdin` for multiline text; blocked requires a reason. Messages are limited to 32,768 UTF-8 bytes. Shorten a longer report or refer to a shared artifact. The supervisor still checks the worktree after a done report.
+
+Each parent can follow up with a named direct sub-agent using `sxf agent send NAME 'message'`. A sub-agent can share progress with `sxf agent message 'message'` without completing its task. Both commands also accept `--stdin` for a multiline message. Submission does not establish that the recipient has read or acted on it. Use `sxf agent wait [--timeout SECONDS]` for activity, `sxf agent status` to see direct sub-agents and their reports, and `sxf agent read NAME` to inspect recent activity. Reports retain each agent's findings, and idle, timeout and exit are distinct from an explicit report. Ask your immediate parent to coordinate with agents outside your direct children.
+
+The skill of a phase says what its lead agent does. sxf calls the skill with no argument and adds only the text that every lead agent gets: the issue, the run branch, the base ref, the worktrees folder, delegation through `sxf agent`, and the request for a phase verdict. To change what a phase does, edit its skill or name another one.
+
+Custom skills can delegate through `sxf agent` without configured roles by supplying a model and effort. Remove instructions that construct herdr commands, wait for readiness, pass terminal addresses or teach reporting; sxf handles those steps. Native harness delegation is disabled for agents started by sxf, including revived agents. Other harness sessions keep their own settings.
 
 The shipped skills follow your repository's verification instructions for each phase, such as when to run tests or typechecking. sxf adds no verification rule of its own, so a repository without such instructions gets no test run from sxf. Write the instructions where the agents read them, such as `AGENTS.md`.
 
@@ -103,13 +120,13 @@ JAVA_HOME
 
 Use ASCII letters, digits, and underscores. Start each name with a letter or underscore. Blank lines, lines indented by four spaces, and lines starting with `#` after trimming are ignored. Each clone shares the file through Git. The file holds only names. Each agent gets the value from its herdr terminal, including an empty value if set. An unset name has no effect.
 
-sxf reads the file once at startup from the checkout where you start the run. When the file lists names, sxf prints them after the run summary. An existing lead agent continued with `--resume` keeps the role commands from its original prompt.
+sxf reads the file once at startup from the checkout where you start the run. When the file lists names, sxf prints them after the run summary. Both forms of resume keep the original list of variable names. Each new terminal supplies its own values.
 
 Claude Code and Codex use their normal login files. Login variables such as `ANTHROPIC_API_KEY` are filtered out unless `env.md` lists them.
 
 Read `env.md` before starting a run in a cloned repo. Review each change to the file in a pull request, including changes an agent wrote. A name can restore behavior the allow list avoids. For example, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` prevents Claude Code from reporting status to herdr. sxf checks only the name's syntax.
 
-A missing variable may first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name to `env.md` and start sxf again.
+A missing variable may first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name to `env.md` before starting a new run. Editing the file cannot extend an existing run’s access.
 
 ## Stop and resume
 
@@ -123,14 +140,18 @@ While herdr keeps running, these signals leave the same interruption marks as Ct
 
 A phase can also stop by itself. sxf reports what it saw, whether the agents may still be running, and what to do next.
 
+sxf keeps a local, Git-ignored record in `.sxf/runs/` in the checkout where you started the run. It records the run and phase settings, including role choices and environment variable names, but not environment values or transcripts. Keep this record to resume on this machine. Only one supervisor can run for a work item at a time. If an unfinished run already exists, a plain start asks you to choose how to recover it.
+
+Both resume forms use the run's recorded sxf release, even when the checkout has since been upgraded. sxf reports a different checkout pin and downloads the recorded release with checksum verification if needed. An ordinary resume continues with the saved phase settings and run access scope. Later phases use the workflow read on resume, including any changes to configured roles. A named phase restart uses the current workflow settings and the run's saved access scope. A completed record remains available for a named restart; starting the same work item without `--resume` after completion starts a new run with current settings. If the record is missing or damaged, sxf stops rather than guessing. On another machine with no local agents or record, choose a phase explicitly and follow the branch adoption guidance.
+
 Use `--resume` to continue with a lead agent that is still open in herdr, or that herdr lost in a restart. Use `--resume <phase>` to restart the phase with a fresh lead agent if its lead exited or never started. If sxf cannot tell, check herdr before choosing a command.
 
 ```sh
-./sxf ticket 42 --resume
-./sxf ticket 42 --resume review
+sxf ticket 42 --resume
+sxf ticket 42 --resume review
 ```
 
-The same resume options work with `./sxf spec`.
+The same resume options work with `sxf spec`.
 
 On `--resume`, sxf tries each interrupted sub-agent it can safely continue. If any outcome needs recovery, sxf reports it by terminal address and pauses before sending the lead agent a continue message, supervising the phase, or advancing to the next phase. The lead agent still has to set a `done` phase verdict for the phase to finish.
 
@@ -146,15 +167,15 @@ Open the terminal with `hc attach <address>`. If the sub-agent is already workin
 
 A restart of the machine or of herdr ends every agent terminal. Press Ctrl-C before you restart, then run `--resume` as usual. sxf calls an agent *lost* when herdr gives `stopped_by_restart` or `server_stop` as the reason its terminal ended.
 
-`--resume` revives lost Claude Code and Codex agents from their transcripts, each in a new herdr terminal in the same folder. It revives the lead agent of an unfinished phase and each sub-agent marked `interrupted=ready`. Then it sends the continue messages, which name the new terminal addresses: sub-agents first, lead agent last. The old terminals stay readable in herdr.
+`--resume` revives lost Claude Code and Codex agents from their transcripts, each in a new herdr terminal in the same folder. It revives the lead agent of an unfinished phase, each sub-agent marked `interrupted=ready`, any lost sub-agent with a submitted task and no report or interruption mark, and an idle parent needed to recover a descendant. It restores parent relationships from the lead down, then continues interrupted agents from the deepest level up. Agents keep their names and use `sxf agent` to reach their immediate parent; they do not need terminal addresses. The old terminals stay readable in herdr.
 
 sxf does not revive these agents:
 
 - A lost sub-agent whose label is `interrupting`, `resuming`, `submitted`, or `true`. sxf prints a command that revives it. Run the command, inspect the new terminal, and clear or set its label as described above.
 - An agent without a `transcript` label, such as an agent of a run started with an earlier version. The same applies if sxf cannot read its start command. For a lead agent, start the phase again with `--resume <phase>`. For a sub-agent, clear the label with `hc label <address> interrupted=`, then run `--resume` again.
-- The lead agent of a phase whose verdict is `done`. The run moves on. If a lost sub-agent is still marked, sxf prints a command that revives it, and pauses until you clear the label.
+- A lead that reported `done` and has no remaining work below it. If descendants still need to report, sxf restores the lead as their reporting parent and keeps its verdict. The run advances only after outstanding work is resolved and the worktree is clean.
 
-sxf holds back the lead agent's continue message until every marked sub-agent is dealt with.
+sxf holds back each parent's continue message until its descendants are dealt with, and pauses the lead if any recovery remains unresolved. A missing parent requires human recovery.
 
 A Codex agent gets its `transcript` label after its first prompt, because Codex creates the transcript only then. If no transcript appears within 10 minutes, the agent's terminal shows a warning and the agent gets no label. On macOS, sxf uses `lsof` to find the transcript.
 

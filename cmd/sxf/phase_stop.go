@@ -23,15 +23,16 @@ const (
 )
 
 type phaseStop struct {
-	reason phaseStopReason
-	cause  error
-	detail string
+	reason                 phaseStopReason
+	cause                  error
+	detail                 string
+	descendantsInterrupted bool
 }
 
 func (s phaseStop) report(run runInfo, phase, address string) error {
 	summary, guidance := s.message(run.Worktree)
 	lines := []string{"phase " + phase + ": " + summary}
-	next := "./sxf " + run.Kind + " " + run.Issue + " --resume"
+	next := "sxf " + run.Kind + " " + run.Issue + " --resume"
 	continueRun := "Continue the run: " + next
 	restart := "Start phase " + phase + " again with a fresh lead agent: " + next + " " + phase
 	var commands []string
@@ -52,6 +53,19 @@ func (s phaseStop) report(run runInfo, phase, address string) error {
 	}
 
 	lines = append(lines, guidance)
+	if s.descendantsInterrupted {
+		notice := "sxf attempted to interrupt working descendant agents before stopping; inspect and resume them after recovery."
+		replaced := false
+		for i, line := range lines {
+			if strings.HasPrefix(line, "sxf did not interrupt") {
+				lines[i] = notice
+				replaced = true
+			}
+		}
+		if !replaced {
+			lines = append(lines, notice)
+		}
+	}
 	lines = append(lines, commands...)
 	if s.cause != nil {
 		return fmt.Errorf("%s: %w\n%s", lines[0], s.cause, strings.Join(lines[1:], "\n"))
@@ -81,7 +95,7 @@ func (s phaseStop) message(worktree string) (summary, guidance string) {
 	case worktreeUnreadable:
 		return "could not read the state of the run worktree", "Repair the run worktree, then continue the run."
 	case leadExited:
-		return "lead agent exited. Its sub-agents ended with it.", "Start the phase again with a fresh lead agent."
+		return "lead agent exited. Its sub-agents may still be present.", "Start the phase again with a fresh lead agent."
 	case leadPreparationFailed:
 		return "no lead agent started", "Remove the cause, then start the phase again with a fresh lead agent."
 	case leadLaunchFailed:

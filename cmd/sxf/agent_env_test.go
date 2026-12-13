@@ -51,6 +51,118 @@ func buildSxf(t *testing.T, binary string) {
 	}
 }
 
+func TestLauncherAcceptsWritableFolders(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "sxf")
+	buildSxf(t, binary)
+	put(t, filepath.Join(dir, "codex"), "#!/bin/sh\nprintf '%s\\0' \"$@\"\n", 0o755)
+	cmd := exec.CommandContext(t.Context(), binary, "agent-env", "ALLOWED", "--writable", `/folder with 'quotes'`, "--", "codex", "prompt")
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "ALLOWED=yes"}
+	out, err := cmd.CombinedOutput()
+	want := "-c\x00sandbox_workspace_write.writable_roots=[\"/folder with 'quotes'\"]\x00prompt\x00"
+	if err != nil || string(out) != want {
+		t.Fatalf("launch = %q, %v, want %q", out, err, want)
+	}
+}
+
+func TestClaudeReceivesFilteredEnvironmentOnLaunchAndRevival(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "sxf")
+	buildSxf(t, binary)
+	put(t, filepath.Join(dir, "claude"), "#!/bin/sh\nprintf '%s\\0' \"$ALLOWED\" \"${SECRET-unset}\" \"$@\"\n", 0o755)
+	initial := []string{binary, "agent-env", "ALLOWED", "--writable", "/path with 'quotes'", "--", "claude", "--model", "claude-test", "--disallowedTools", "Agent,Task,Workflow", "--session-id", "session", "prompt"}
+	revived, err := resumeCommand(initial, "claude:session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ argv, want []string }{
+		{initial, []string{"value", "unset", "--model", "claude-test", "--disallowedTools", "Agent,Task,Workflow", "--session-id", "session", "prompt"}},
+		{revived, []string{"value", "unset", "--resume", "session", "--model", "claude-test", "--disallowedTools", "Agent,Task,Workflow"}},
+	} {
+		cmd := exec.CommandContext(t.Context(), tc.argv[0], tc.argv[1:]...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "ALLOWED=value", "SECRET=hidden"}
+		out, err := cmd.CombinedOutput()
+		got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("Claude = %q, %v, want %q", got, err, tc.want)
+		}
+	}
+}
+
+func TestDelegationLaunchesRecordedCommands(t *testing.T) {
+	t.Setenv("HC_TERMINAL_ID", "")
+	dir := realTempDir(t)
+	repo := filepath.Join(dir, "repo with 'quotes'")
+	gitTest(t, dir, "init", "-q", repo)
+	gitTest(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
+	run := runInfo{Issue: "7", GitDir: filepath.Join(repo, ".git"), Worktrees: filepath.Join(repo+"-worktrees", "7"), Executable: filepath.Join(dir, "sxf"), EnvNames: []string{"ALLOWED"}}
+	run.Worktree = filepath.Join(run.Worktrees, "run")
+	ticket := filepath.Join(run.Worktrees, "ticket")
+	gitTest(t, repo, "worktree", "add", "--detach", run.Worktree)
+	gitTest(t, repo, "worktree", "add", "--detach", ticket)
+	buildSxf(t, run.Executable)
+	put(t, filepath.Join(dir, "codex"), "#!/bin/sh\nprintf '%s\\0' \"$ALLOWED\" \"${SECRET-unset}\" \"$@\"\n", 0o755)
+	hc := newFakeHC(t)
+	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{"gpt-test", "high"}, Roles: []role{{"helper", model{"gpt-test", "high"}}}}
+	if err := hc.supervisor(discardOutput()).runPhase(t.Context(), run, p, ""); err != nil {
+		t.Fatal(err)
+	}
+	lead := hc.runCommands()[0]
+	prompt := lead[len(lead)-1]
+	if err := os.MkdirAll(filepath.Join(repo, ".sxf", "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := &runRecord{Schema: 1, Checkout: repo, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", EnvNames: []string{"ALLOWED"}, WritableFolders: []string{run.Worktrees}, Phase: p, Attempt: "fedcba9876543210fedcba9876543210"}
+	if err := saveRunRecord(repo, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := hc.client().label(t.Context(), "t1", map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": repo, "sxf-kind": "ticket"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HC_TERMINAL_ID", "t1")
+	hc.expect(startsIdle("t2"))
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "helper", "--cwd", ticket, "inspect"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	sub := hc.runCommands()[1]
+	sub[0] = run.Executable
+	revived, err := resumeCommand(sub, codexSubTranscript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		folder      string
+		argv, roots []string
+		resumed     bool
+		prompt      string
+	}{
+		{run.Worktree, lead, []string{run.GitDir, run.Worktrees, filepath.Join(run.GitDir, "worktrees", "run")}, false, prompt},
+		{ticket, sub, []string{run.GitDir, filepath.Join(run.GitDir, "worktrees", "ticket")}, false, ""},
+		{ticket, revived, []string{run.GitDir, filepath.Join(run.GitDir, "worktrees", "ticket")}, true, ""},
+	} {
+		cmd := exec.CommandContext(t.Context(), tc.argv[0], tc.argv[1:]...)
+		cmd.Dir = tc.folder
+		cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "ALLOWED=value", "SECRET=hidden"}
+		out, err := cmd.CombinedOutput()
+		roots, _ := json.Marshal(tc.roots)
+		args := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+		want := []string{"value", "unset"}
+		if tc.resumed {
+			want = append(want, "resume", strings.TrimPrefix(codexSubTranscript, "codex:"))
+		}
+		want = append(want, "-c", "sandbox_workspace_write.writable_roots="+string(roots), "--no-daemon", "--approve-for-me", "-m", "gpt-test", "-c", "model_reasoning_effort=high", "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false")
+		if tc.prompt != "" {
+			want = append(want, tc.prompt)
+		}
+		if err != nil || !slices.Equal(args, want) {
+			t.Errorf("launch in %s = %q, %v, want %q", tc.folder, args, err, want)
+		}
+	}
+}
+
 func TestAgentLaunchInLinkedWorktrees(t *testing.T) {
 	dir := realTempDir(t)
 	run := runInfo{Executable: filepath.Join(dir, "sxf")}
@@ -103,7 +215,7 @@ func TestAgentLaunchInLinkedWorktrees(t *testing.T) {
 	runGit := filepath.Join(run.GitDir, "worktrees", "run")
 	ticketGit := filepath.Join(run.GitDir, "worktrees", "ticket")
 	claude := launch(ticketDir, run.roleCommand(model{"opus-5.5", "high"}))
-	if len(claude) < 2 || claude[0] != "--session-id" || !slices.Equal(claude[2:], []string{"--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "high"}) {
+	if len(claude) < 2 || claude[0] != "--session-id" || !slices.Equal(claude[2:], []string{"--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "high", "--disallowedTools", "Agent,Task,Workflow"}) {
 		t.Fatalf("Claude role in ticket worktree: %q", claude)
 	}
 	for _, tc := range []struct {
@@ -184,8 +296,8 @@ func TestAgentEnvExec(t *testing.T) {
 		want string
 	}{
 		{[]string{"EMPTY", "BAD=secret", "--", "probe"}, "agent-env: argument 2: expected a name\n"},
-		{[]string{"probe"}, "usage: sxf agent-env [NAME…] -- program [args…]\n"},
-		{[]string{"EMPTY", "--"}, "usage: sxf agent-env [NAME…] -- program [args…]\n"},
+		{[]string{"probe"}, "usage: sxf agent-env [NAME | --writable FOLDER]… -- program [args…]\n"},
+		{[]string{"EMPTY", "--"}, "usage: sxf agent-env [NAME | --writable FOLDER]… -- program [args…]\n"},
 		{[]string{"--", "missing-agent"}, "exec: \"missing-agent\": executable file not found in $PATH\n"},
 	} {
 		command := exec.CommandContext(t.Context(), binary, append([]string{"agent-env"}, tc.args...)...)

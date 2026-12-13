@@ -24,6 +24,8 @@ const (
 	labelVerdict     = "verdict"
 	labelInterrupted = "interrupted"
 	labelTranscript  = "transcript"
+	labelRunID       = "sxf-run"
+	labelAttempt     = "sxf-attempt"
 )
 
 const (
@@ -35,17 +37,9 @@ type verdictCommands struct{ Done, Blocked string }
 
 func leadVerdictCommands() verdictCommands {
 	return verdictCommands{
-		Done:    labelSelfCommand(labelVerdict, doneVerdict),
-		Blocked: labelSelfCommand(labelVerdict, blockedVerdict+": <reason>"),
+		Done:    "sxf agent done",
+		Blocked: "sxf agent blocked '<reason>'",
 	}
-}
-
-func labelSelfCommand(key, value string) string {
-	arg := key + "=" + value
-	if !shellWord.MatchString(arg) {
-		arg = `"` + arg + `"`
-	}
-	return `hc label "$HC_TERMINAL_ID" ` + arg
 }
 
 type hcClient struct {
@@ -85,6 +79,7 @@ type terminal struct {
 	Reason        string
 	Argv          []string
 	Status        struct{ State, Msg, Kind string }
+	Foreground    struct{ Cwd string }
 	Labels        map[string]string
 	CreatedMS     int64 `json:"created_ms"`
 	DieWithParent bool  `json:"die_with_parent"`
@@ -236,7 +231,11 @@ func (h hcClient) label(ctx context.Context, address string, labels map[string]s
 }
 
 func (h hcClient) send(ctx context.Context, address, message string) error {
-	_, err := h.call(ctx, "send", address, message)
+	args := []string{"send", address}
+	if strings.HasPrefix(message, "-") {
+		args = append(args, "--")
+	}
+	_, err := h.call(ctx, append(args, message)...)
 	return err
 }
 

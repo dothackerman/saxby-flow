@@ -4,8 +4,23 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- Leads and first-level sub-agents can delegate with `sxf agent start`, using a configured role or an explicit model and effort. Sub-agents report findings or blockers to their immediate parent; second-level agents cannot delegate.
+- Parents can send follow-ups to direct sub-agents and wait for, list, or read their activity. Sub-agents can send progress updates without reporting completion. Reports retain findings separately for each sub-agent, and submission does not imply the recipient acted on a message.
+- Lead agents can discover configured roles with `sxf agent --help` and report phase verdicts with `sxf agent done` or `sxf agent blocked`. Reports accept a literal message or explicit `--stdin`, up to 32,768 UTF-8 bytes.
+- Install a shared `sxf` command in `~/.local/bin` with verified releases kept side by side in user application data. Run `sxf --version` outside a checkout to check the default. Run `sxf install` in each repository to pin the release and install its skills.
+- Runs keep a local, Git-ignored record of their identity, phase settings and access scope. An exclusive work-item lock prevents simultaneous supervisors, and unfinished runs require an explicit resume or phase restart. Completed records remain available for a phase restart.
+- Resuming or restarting a phase uses the run's recorded release, even after the checkout is upgraded. A missing release is restored with checksum verification, and a differing checkout pin is reported.
+
+### Changed
+
+- **Breaking change.** Finish old runs before upgrading. Their recorded commands lack the settings needed for safe revival. Repository setup removes the legacy launcher and local executable. Commit and push the deletion, pin, and shipped skills. `sxf install` repairs the pinned version. `sxf install --upgrade` deliberately selects the shared default and refreshes the skills. Different checkouts can use different verified releases.
+- sxf disables native harness delegation for its agents on launch and revival, without changing harness settings for other sessions. Use `sxf agent` for coordination in custom skills.
+
 ### Fixed
 
+- Interruption and transcript recovery now include both levels of sub-agents, preserving names and immediate parent relationships as terminals move. Continue messages no longer ask agents to track terminal addresses.
 - New and revived lead agents open in the herdr space running sxf without taking focus. Previously, each lead opened in whichever space you were using and selected its tab.
 - When herdr reports no space for the terminal running sxf, for example when sxf runs outside herdr, the lead agent no longer gets a tab. Use the printed `hc attach` command to open it.
 

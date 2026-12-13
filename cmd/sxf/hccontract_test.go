@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -193,6 +194,14 @@ func contract(t *testing.T, w world) {
 	}
 	if leader.Status.State != "done" || !leader.Reported || leader.CreatedMS <= 0 || leader.Labels["issue"] != "42" || leader.Labels["lead"] != "true" {
 		t.Errorf("get of the reporting terminal = %+v", leader)
+	}
+	fullReport := strings.Repeat("x", 32768)
+	if err := h.label(ctx, sub, map[string]string{"sxf-report": fullReport}); err != nil {
+		t.Fatalf("store full report: %v", err)
+	}
+	withReport, err := h.get(ctx, sub)
+	if err != nil || withReport.Labels["sxf-report"] != fullReport {
+		t.Fatalf("read full report: %v", err)
 	}
 	if status, present := object(t, mustHC(t, h, "get", lead, "--json"))["status"].(map[string]any); !present || status["state"] != "done" {
 		t.Errorf("status of the reporting terminal is not an object: %v", status)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -20,6 +21,34 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err != nil {
 		return err
 	}
+	lock := selectedRunLock
+	selectedRunLock = nil
+	if inheritedLockFD != 0 {
+		fd := inheritedLockFD
+		inheritedLockFD = 0
+		defer func() { _ = syscall.Close(fd) }()
+	} else if lock == nil {
+		lock, err = lockWorkItem(root, inv)
+		if err != nil {
+			return err
+		}
+	}
+	if lock != nil {
+		defer func() { _ = lock.Close() }()
+	}
+	record, err := loadRunRecord(root, inv)
+	if err != nil {
+		return err
+	}
+	if record != nil && !record.Completed && !inv.Resume {
+		return fmt.Errorf("unfinished run for %s #%s; continue with --resume or restart a phase with --resume <phase>", inv.Kind, inv.Issue)
+	}
+	if record == nil && inv.Resume && inv.Phase == "" {
+		return fmt.Errorf("no local run record for %s #%s; choose a phase with --resume <phase> on another machine", inv.Kind, inv.Issue)
+	}
+	if record != nil && inv.Resume && record.Version != version {
+		return fmt.Errorf("run requires sxf version %s; this executable is %s", record.Version, version)
+	}
 	config := filepath.Join(root, ".sxf/config", inv.Kind+".md")
 	source, err := os.ReadFile(config)
 	if err != nil {
@@ -29,9 +58,14 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err != nil {
 		return fmt.Errorf("%s:\n%w", config, err)
 	}
-	envNames, err := readEnvConfig(filepath.Join(filepath.Dir(config), "env.md"))
-	if err != nil {
-		return err
+	var envNames []string
+	if inv.Resume && record != nil {
+		envNames = record.EnvNames
+	} else {
+		envNames, err = readEnvConfig(filepath.Join(filepath.Dir(config), "env.md"))
+		if err != nil {
+			return err
+		}
 	}
 	start := 0
 	if inv.Phase != "" {
@@ -52,6 +86,38 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	run.Kind = inv.Kind
 	run.Executable = executable
 	run.EnvNames = envNames
+	if record == nil {
+		terms, err := hc.listAll(ctx, map[string]string{labelIssue: inv.Issue})
+		if err != nil {
+			return err
+		}
+		for _, term := range terms {
+			if !term.liveOrLost() {
+				continue
+			}
+			agent, err := hc.get(ctx, term.Address)
+			if err != nil {
+				return err
+			}
+			if agent.Labels["sxf-checkout"] == root && agent.Labels["sxf-kind"] == inv.Kind || agent.Labels["sxf-checkout"] == "" && term.Cwd == run.Worktree {
+				return fmt.Errorf("local run record is missing, but agents for %s #%s remain in %s; inspect them before recovery", inv.Kind, inv.Issue, term.Cwd)
+			}
+		}
+	}
+	if inv.Resume && record != nil {
+		if run.Branch != record.Branch {
+			return fmt.Errorf("run branch %s differs from recorded branch %s", run.Branch, record.Branch)
+		}
+		run.EnvNames = record.EnvNames
+		run.Worktrees = record.WritableFolders[0]
+		if inv.Phase == "" {
+			i, err := phaseIndex(phases, record.Phase.Name)
+			if err != nil {
+				return fmt.Errorf("%w; restore the phase in the workflow or restart an available phase with --resume <phase>", unnamedPhase(err, config))
+			}
+			phases[i] = record.Phase
+		}
+	}
 	if err := checkSkills(run.Worktree, phases); err != nil {
 		return err
 	}
@@ -67,6 +133,27 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		out.say("phase %s: %s", p.Name, strings.Join(settings, ", "))
 	}
 	supervisor := newPhaseSupervisor(hc, out, pause)
+	if record == nil || !inv.Resume {
+		id, err := newIdentity()
+		if err != nil {
+			return err
+		}
+		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, EnvNames: envNames, WritableFolders: []string{run.Worktrees}}
+	}
+	run.RunID, run.Attempt, run.RecordedPhase = record.RunID, record.Attempt, record.Phase.Name
+	supervisor.beforeLaunch = func(p phase, labels map[string]string) error {
+		attempt, err := newIdentity()
+		if err != nil {
+			return err
+		}
+		record.Phase, record.Attempt, record.Completed = p, attempt, false
+		if err := saveRunRecord(root, inv, record); err != nil {
+			return err
+		}
+		labels[labelRunID], labels[labelAttempt] = record.RunID, attempt
+		labels["sxf-checkout"], labels["sxf-kind"] = root, inv.Kind
+		return nil
+	}
 	lead := ""
 	if inv.Resume && inv.Phase == "" {
 		start, lead, err = supervisor.resumePoint(ctx, run, phases)
@@ -82,6 +169,10 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 			return err
 		}
 		lead = ""
+	}
+	record.Completed = true
+	if err := saveRunRecord(root, inv, record); err != nil {
+		return err
 	}
 	url, err := run.Repo.gh(ctx, "pr", "view", run.Branch, "--json", "url", "-q", ".url")
 	if ctx.Err() != nil {

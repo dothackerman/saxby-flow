@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ type phaseSupervisor struct {
 	output         *terminalOutput
 	pause          func(context.Context, time.Duration) error
 	parentTerminal string
+	beforeLaunch   func(phase, map[string]string) error
 }
 
 func newPhaseSupervisor(hc hcClient, out *terminalOutput, pause func(context.Context, time.Duration) error) phaseSupervisor {
@@ -42,13 +44,79 @@ func (s phaseSupervisor) resumePoint(ctx context.Context, run runInfo, phases []
 	if latest.Labels[labelVerdict] != doneVerdict {
 		return start, latest.Address, nil
 	}
+	if latest.lost() && run.RunID != "" {
+		needed, err := s.needsReportingParent(ctx, latest)
+		if err != nil {
+			return 0, "", err
+		}
+		if needed {
+			address, err := s.reviveLead(ctx, run, phases[start], latest.Address)
+			if err != nil {
+				return 0, "", err
+			}
+			latest, err = s.hc.get(ctx, address)
+			if err != nil {
+				return 0, "", err
+			}
+		}
+	}
 	if err := s.continueAgents(ctx, run, phases[start].Name, latest.Address, true); err != nil {
+		return 0, "", err
+	}
+	if err := s.waitForOutstandingAgents(ctx, latest); err != nil {
+		if ctx.Err() != nil {
+			return 0, "", errors.Join(err, s.interruptAgents(context.WithoutCancel(ctx), latest.Address))
+		}
 		return 0, "", err
 	}
 	if stop := checkClean(ctx, run.Worktree); stop != nil {
 		return 0, "", stop.report(run, phases[start].Name, latest.Address)
 	}
 	return start + 1, "", nil
+}
+
+func (s phaseSupervisor) needsReportingParent(ctx context.Context, lead terminal) (bool, error) {
+	items, err := s.hc.listAll(ctx, map[string]string{labelRunID: lead.Labels[labelRunID], labelAttempt: lead.Labels[labelAttempt]})
+	if err != nil {
+		return false, err
+	}
+	for _, item := range items {
+		if item.Address == lead.Address || !item.liveOrLost() {
+			continue
+		}
+		child, err := s.hc.get(ctx, item.Address)
+		if err != nil {
+			return false, err
+		}
+		if child.Labels[labelPhase] != "" && (child.needsRecovery() || child.Status.State == "working") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s phaseSupervisor) waitForOutstandingAgents(ctx context.Context, lead terminal) error {
+	for {
+		pending, err := s.pendingPhaseTasks(ctx, lead)
+		if err != nil || !pending {
+			return err
+		}
+		agents, err := s.descendants(ctx, lead.Address)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(agents, func(agent terminal) bool { return agent.Status.State == "working" })
+		if i < 0 {
+			pending, err = s.pendingPhaseTasks(ctx, lead)
+			if err != nil || !pending {
+				return err
+			}
+			return fmt.Errorf("phase %s has outstanding sub-agent work after the lead reported done; inspect the agents in herdr and retry --resume after they report", lead.Labels[labelPhase])
+		}
+		if _, err := s.hc.wait(ctx, agents[i].Address, 120*time.Second, false); err != nil {
+			return err
+		}
+	}
 }
 
 func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, address string) (err error) {
@@ -90,6 +158,21 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 		return err
 	}
 	if stop := s.waitVerdict(ctx, address); stop != nil {
+		descendants, err := s.descendants(ctx, address)
+		if err != nil {
+			stop.cause = errors.Join(stop.cause, fmt.Errorf("could not check descendant agents: %w", err))
+			return stop.report(run, p.Name, address)
+		}
+		var problems []error
+		for _, child := range descendants {
+			if child.Status.State == "working" {
+				problems = append(problems, s.interruptSubAgent(ctx, child))
+			}
+		}
+		if len(problems) > 0 {
+			stop.descendantsInterrupted = true
+			return errors.Join(stop.report(run, p.Name, address), errors.Join(problems...))
+		}
 		return stop.report(run, p.Name, address)
 	}
 	if stop := checkClean(ctx, run.Worktree); stop != nil {
@@ -112,9 +195,15 @@ func (s phaseSupervisor) start(ctx context.Context, p phase, run runInfo) (strin
 	name := nextName("run"+run.Issue+"-"+p.Name, terms)
 	labels := phaseLabels(run, p)
 	labels[labelLead] = "true"
+	labels["sxf-agent-id"] = "lead"
 	command := run.leadCommand(p.Lead, prompt, labels)
 	if err := ctx.Err(); err != nil {
 		return "", &phaseStop{reason: leadPreparationFailed, cause: err}
+	}
+	if s.beforeLaunch != nil {
+		if err := s.beforeLaunch(p, labels); err != nil {
+			return "", &phaseStop{reason: leadPreparationFailed, cause: err}
+		}
 	}
 	address, err := s.startTerminal(ctx, launch{name: name, cwd: run.Worktree, labels: labels, command: command})
 	if err != nil {
@@ -201,6 +290,17 @@ func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phase
 			if err != nil {
 				return &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
+			pending, err := s.pendingPhaseTasks(ctx, lead)
+			if err != nil {
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
+			}
+			if pending {
+				quiet = 0
+				if err := s.pause(ctx, 2*time.Second); err != nil {
+					return &phaseStop{reason: verdictWatchFailed, cause: err}
+				}
+				continue
+			}
 			switch verdict := lead.Labels[labelVerdict]; verdict {
 			case doneVerdict:
 				return nil
@@ -238,6 +338,66 @@ func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phase
 	return &phaseStop{reason: verdictWatchFailed, cause: ctx.Err()}
 }
 
+func (s phaseSupervisor) pendingPhaseTasks(ctx context.Context, lead terminal) (bool, error) {
+	runID, attempt := lead.Labels[labelRunID], lead.Labels[labelAttempt]
+	if runID == "" || attempt == "" {
+		return false, nil
+	}
+	terms, err := s.hc.listAll(ctx, map[string]string{labelRunID: runID, labelAttempt: attempt})
+	if err != nil {
+		return false, err
+	}
+	agents := map[string]terminal{}
+	for _, item := range terms {
+		if item.Address == lead.Address {
+			continue
+		}
+		term, err := s.hc.get(ctx, item.Address)
+		if err != nil {
+			return false, err
+		}
+		if term.Labels[labelTask] == "" {
+			continue
+		}
+		id := term.Labels["sxf-agent-id"]
+		if id == "" {
+			id = term.Address
+		}
+		previous, exists := agents[id]
+		if exists && previous.State == "live" && term.State == "live" {
+			return false, fmt.Errorf("sub-agent %s has ambiguous live terminals", term.Name)
+		}
+		if !exists || term.State == "live" || (previous.State != "live" && term.CreatedMS > previous.CreatedMS) {
+			agents[id] = term
+		}
+	}
+	pending := false
+	var failure error
+	for _, term := range agents {
+		state := term.taskState()
+		switch state {
+		case taskReported:
+			if term.State == "live" && term.Status.State == "working" {
+				pending = true
+			}
+		case taskPreparing, taskSending, taskSubmitted:
+			if term.State != "live" {
+				failure = errors.Join(failure, fmt.Errorf("sub-agent %s ended before its task was reported", term.Name))
+				continue
+			}
+			pending = true
+		case taskFailed:
+			failure = errors.Join(failure, fmt.Errorf("sub-agent %s did not receive its task", term.Name))
+		default:
+			failure = errors.Join(failure, fmt.Errorf("sub-agent %s has an unknown task state %q", term.Name, state))
+		}
+	}
+	if pending {
+		return true, nil
+	}
+	return false, failure
+}
+
 func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal, error) {
 	terms, err := s.hc.listAll(ctx, map[string]string{labelIssue: run.Issue, labelLead: "true"})
 	var latest terminal
@@ -258,6 +418,9 @@ func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal,
 		if lead.State != "live" && !lead.lost() {
 			continue
 		}
+		if run.RunID != "" && (lead.Labels[labelRunID] != run.RunID || lead.Labels[labelAttempt] != run.Attempt || lead.Labels[labelPhase] != run.RecordedPhase) {
+			continue
+		}
 		if latest.Address == "" || lead.CreatedMS > latest.CreatedMS {
 			latest = lead
 		}
@@ -269,14 +432,39 @@ func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal,
 }
 
 func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) error {
-	children, err := s.hc.children(ctx, address)
+	lead, err := s.hc.get(ctx, address)
 	problems := []error{err}
 	var working []terminal
-	for _, child := range children {
-		if child.Status.State != "working" {
-			continue
+	if err == nil && lead.Labels[labelRunID] != "" && lead.Labels[labelAttempt] != "" {
+		scoped, listErr := s.phaseDescendants(ctx, lead)
+		problems = append(problems, listErr)
+		for _, term := range scoped {
+			if term.Status.State == "working" {
+				working = append(working, term)
+			}
 		}
-		working = append(working, child)
+	} else {
+		all, listErr := s.hc.listAll(ctx, nil)
+		problems = append(problems, listErr)
+		for _, child := range all {
+			if child.Parent != address {
+				continue
+			}
+			if child.State == "live" {
+				term, getErr := s.hc.get(ctx, child.Address)
+				problems = append(problems, getErr)
+				if getErr == nil && term.Status.State == "working" {
+					working = append(working, term)
+				}
+			}
+			grandchildren, childErr := s.hc.children(ctx, child.Address)
+			problems = append(problems, childErr)
+			for _, grandchild := range grandchildren {
+				if grandchild.Status.State == "working" {
+					working = append(working, grandchild)
+				}
+			}
+		}
 	}
 	var group sync.WaitGroup
 	failures := make([]error, len(working))
@@ -290,13 +478,50 @@ func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) er
 	if err := s.pause(ctx, 15*time.Second); err != nil {
 		return errors.Join(append(problems, err)...)
 	}
-	lead, err := s.hc.get(ctx, address)
+	lead, err = s.hc.get(ctx, address)
 	problems = append(problems, err)
 	if err == nil && lead.Status.State == "working" {
 		_, err = s.hc.interrupt(ctx, address)
 		problems = append(problems, err)
 	}
 	return errors.Join(problems...)
+}
+
+func (s phaseSupervisor) phaseDescendants(ctx context.Context, lead terminal) ([]terminal, error) {
+	items, err := s.hc.list(ctx, map[string]string{labelRunID: lead.Labels[labelRunID], labelAttempt: lead.Labels[labelAttempt]})
+	if err != nil {
+		return nil, err
+	}
+	return s.hc.getEach(ctx, slices.DeleteFunc(items, func(item listing) bool { return item.Address == lead.Address }))
+}
+
+func (s phaseSupervisor) descendants(ctx context.Context, address string) ([]terminal, error) {
+	lead, err := s.hc.get(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	if lead.Labels[labelRunID] != "" && lead.Labels[labelAttempt] != "" {
+		return s.phaseDescendants(ctx, lead)
+	}
+	items, err := s.hc.listAll(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	parents := map[string]bool{address: true}
+	var live []listing
+	for changed := true; changed; {
+		changed = false
+		for _, item := range items {
+			if !parents[item.Address] && parents[item.Parent] {
+				parents[item.Address] = true
+				changed = true
+				if item.State == "live" {
+					live = append(live, item)
+				}
+			}
+		}
+	}
+	return s.hc.getEach(ctx, live)
 }
 
 func (s phaseSupervisor) interruptSubAgent(ctx context.Context, sub terminal) error {
@@ -334,7 +559,7 @@ func stoppedError(run runInfo, phase, address string, interruptErr error) error 
 	if interruptErr != nil {
 		lines = []string{fmt.Sprintf("run #%s: stopped in phase %s, but interrupting the agents failed. Some may still be working.", run.Issue, phase), interruptErr.Error()}
 	}
-	lines = append(lines, "Open the lead agent: hc attach "+address, fmt.Sprintf("Continue the run: ./sxf %s %s --resume", run.Kind, run.Issue))
+	lines = append(lines, "Open the lead agent: hc attach "+address, fmt.Sprintf("Continue the run: sxf %s %s --resume", run.Kind, run.Issue))
 	return errors.New(strings.Join(lines, "\n"))
 }
 

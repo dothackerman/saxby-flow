@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -251,7 +252,7 @@ func TestRunPhaseInterruptedWhileWaiting(t *testing.T) {
 	err := hc.supervisor(discardOutput()).runPhase(ctx, runInfo{Kind: "ticket", Issue: "7", Worktree: t.TempDir()}, phase{Name: "implement"}, "t1")
 	want := "run #7: stopped in phase implement. The agents are interrupted and stay open in herdr.\n" +
 		"Open the lead agent: hc attach t1\n" +
-		"Continue the run: ./sxf ticket 7 --resume"
+		"Continue the run: sxf ticket 7 --resume"
 	if err == nil || err.Error() != want {
 		t.Fatal(err)
 	}
@@ -279,7 +280,7 @@ func TestRunPhaseInterruptFailureIsReported(t *testing.T) {
 		}
 	})
 	err := hc.supervisor(discardOutput()).runPhase(ctx, runInfo{Kind: "spec", Issue: "7", Worktree: t.TempDir()}, phase{Name: "review"}, "t1")
-	for _, want := range []string{"stopped in phase review, but interrupting the agents failed", "interrupt failed", "hc attach t1", "./sxf spec 7 --resume"} {
+	for _, want := range []string{"stopped in phase review, but interrupting the agents failed", "interrupt failed", "hc attach t1", "sxf spec 7 --resume"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("want %q in %v", want, err)
 		}
@@ -510,14 +511,14 @@ func TestLeadCommandPreservesExecutableArgument(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "")
 	worktree := t.TempDir()
 	gitTest(t, worktree, "init")
-	run := runInfo{Issue: "7", Worktree: worktree, Executable: "/repo with 'quote/.sxf/bin/sxf", EnvNames: []string{"JAVA_HOME"}}
+	run := runInfo{Issue: "7", Worktree: worktree, GitDir: "/repo/.git", Worktrees: "/repo-worktrees/7", Executable: "/repo with 'quote/.sxf/bin/sxf", EnvNames: []string{"JAVA_HOME"}}
 	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{"opus-5.5", "medium"}}
 	hc := newFakeHC(t)
 	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
 	if err := hc.supervisor(discardOutput()).runPhase(t.Context(), run, p, ""); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{run.Executable, "agent-env", "JAVA_HOME", "--", "claude", "--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "medium"}
+	want := []string{run.Executable, "agent-env", "JAVA_HOME", "--writable", run.GitDir, "--writable", run.Worktrees, "--", "claude", "--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "medium", "--disallowedTools", "Agent,Task,Workflow"}
 	commands := hc.runCommands()
 	if len(commands) != 1 || len(commands[0]) != len(want)+3 || commands[0][len(want)] != "--session-id" || "claude:"+commands[0][len(want)+1] != hc.term("t1").labels["transcript"] || !slices.Equal(commands[0][:len(want)], want) {
 		t.Fatalf("lead arguments = %q, want %q and a prompt", commands, want)
@@ -546,5 +547,131 @@ func TestLeadAgentStartsWithItsTranscriptLabel(t *testing.T) {
 				t.Errorf("transcript label = %q, want %s", got, tc.label)
 			}
 		})
+	}
+}
+
+func TestPhaseWaitsForSubmittedTaskAfterLeadVerdict(t *testing.T) {
+	hc := newFakeHC(t)
+	labels := map[string]string{labelRunID: "0123456789abcdef0123456789abcdef", labelAttempt: "fedcba9876543210fedcba9876543210"}
+	hc.add(fakeTerm{address: "lead", status: "working", labels: labels})
+	childLabels := map[string]string{labelRunID: labels[labelRunID], labelAttempt: labels[labelAttempt], "sxf-task": "submitted"}
+	hc.add(fakeTerm{address: "child", parent: "lead", status: "idle", labels: childLabels})
+	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
+	completed := false
+	hc.afterPause = func() {
+		hc.behave("child", "reports")
+		if err := hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported}); err != nil {
+			t.Fatal(err)
+		}
+		completed = true
+	}
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop != nil || !completed {
+		t.Fatalf("supervision ended with stop=%v, child completed=%v", stop, completed)
+	}
+}
+
+func TestTrackedTaskSurvivesAgentRevival(t *testing.T) {
+	hc := newFakeHC(t)
+	labels := map[string]string{labelRunID: "0123456789abcdef0123456789abcdef", labelAttempt: "fedcba9876543210fedcba9876543210"}
+	hc.add(fakeTerm{address: "lead", status: "working", labels: labels})
+	childLabels := map[string]string{labelRunID: labels[labelRunID], labelAttempt: labels[labelAttempt], "sxf-agent-id": "11111111111111111111111111111111", "sxf-task": "submitted"}
+	hc.add(fakeTerm{address: "old", parent: "lead", state: "finished", reason: "stopped_by_restart", labels: childLabels})
+	newLabels := maps.Clone(childLabels)
+	newLabels["sxf-task"] = taskReported
+	hc.add(fakeTerm{address: "new", parent: "lead", status: "idle", labels: newLabels})
+	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop != nil {
+		t.Fatalf("wait = %+v", stop)
+	}
+}
+
+func TestInterruptReachesWorkingGrandchildUnderIdleParent(t *testing.T) {
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", status: "idle"})
+	hc.add(fakeTerm{address: "parent", parent: "lead", status: "idle"})
+	hc.add(fakeTerm{address: "child", parent: "parent", status: "working"})
+	if err := hc.supervisor(discardOutput()).interruptAgents(t.Context(), "lead"); err != nil {
+		t.Fatal(err)
+	}
+	if hc.term("child").labels[labelInterrupted] != "ready" {
+		t.Fatalf("working grandchild was not interrupted: %v", hc.term("child").labels)
+	}
+}
+
+func TestInterruptReachesWorkingGrandchildAfterParentExit(t *testing.T) {
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", status: "idle"})
+	hc.add(fakeTerm{address: "parent", parent: "lead", state: "finished", reason: "exited"})
+	hc.add(fakeTerm{address: "child", parent: "parent", status: "working"})
+	if err := hc.supervisor(discardOutput()).interruptAgents(t.Context(), "lead"); err != nil {
+		t.Fatal(err)
+	}
+	if hc.term("child").labels[labelInterrupted] != "ready" {
+		t.Fatalf("working grandchild was not interrupted: %v", hc.term("child").labels)
+	}
+}
+
+func TestExitedParentDoesNotAbandonWorkingDescendant(t *testing.T) {
+	hc := newFakeHC(t)
+	labels := map[string]string{labelRunID: "0123456789abcdef0123456789abcdef", labelAttempt: "fedcba9876543210fedcba9876543210"}
+	hc.add(fakeTerm{address: "lead", status: "working", labels: labels})
+	parentLabels := maps.Clone(labels)
+	parentLabels["sxf-task"] = "submitted"
+	hc.add(fakeTerm{address: "parent", parent: "lead", state: "finished", reason: "exited", labels: parentLabels})
+	childLabels := maps.Clone(parentLabels)
+	hc.add(fakeTerm{address: "child", parent: "parent", status: "working", labels: childLabels})
+	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
+	completed := false
+	hc.afterPause = func() {
+		hc.behave("child", "reports")
+		if err := hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported}); err != nil {
+			t.Fatal(err)
+		}
+		completed = true
+	}
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop == nil || !completed {
+		t.Fatalf("supervision ended with stop=%v, child completed=%v", stop, completed)
+	}
+}
+
+func TestBlockedLeadWaitsForWorkingSubAgent(t *testing.T) {
+	hc := newFakeHC(t)
+	labels := map[string]string{labelRunID: "0123456789abcdef0123456789abcdef", labelAttempt: "fedcba9876543210fedcba9876543210"}
+	hc.add(fakeTerm{address: "lead", status: "working", labels: labels})
+	childLabels := maps.Clone(labels)
+	childLabels["sxf-task"] = "submitted"
+	hc.add(fakeTerm{address: "child", parent: "lead", status: "working", labels: childLabels})
+	hc.expect(turnEnds("lead", "done").label(labelVerdict, "blocked: issue"))
+	completed := false
+	hc.afterPause = func() {
+		hc.behave("child", "reports")
+		if err := hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported}); err != nil {
+			t.Fatal(err)
+		}
+		completed = true
+	}
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop == nil || !completed {
+		t.Fatalf("supervision ended with stop=%v, child completed=%v", stop, completed)
+	}
+}
+
+func TestPhaseWaitsWhenReportedSubAgentStillWorks(t *testing.T) {
+	hc := newFakeHC(t)
+	labels := map[string]string{labelRunID: "0123456789abcdef0123456789abcdef", labelAttempt: "fedcba9876543210fedcba9876543210"}
+	hc.add(fakeTerm{address: "lead", status: "working", labels: labels})
+	childLabels := maps.Clone(labels)
+	childLabels["sxf-task"] = taskReported
+	hc.add(fakeTerm{address: "child", parent: "lead", status: "working", labels: childLabels})
+	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
+	completed := false
+	hc.afterPause = func() {
+		hc.behave("child", "reports")
+		if err := hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported}); err != nil {
+			t.Fatal(err)
+		}
+		completed = true
+	}
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop != nil || !completed {
+		t.Fatalf("supervision ended with stop=%v, child completed=%v", stop, completed)
 	}
 }

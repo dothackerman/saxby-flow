@@ -22,11 +22,11 @@ const (
 
 func (m model) usesCodex() bool { return codexModel.MatchString(m.Name) }
 
-func (m model) command(roots codexRoots) []string {
+func (m model) command() []string {
 	if m.usesCodex() {
-		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", roots.option()}
+		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false"}
 	}
-	return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort}
+	return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort, "--disallowedTools", "Agent,Task,Workflow"}
 }
 
 type codexRoots []string
@@ -41,23 +41,6 @@ func (roots codexRoots) resolvesTo(dir string) bool {
 		path, err := filepath.EvalSymlinks(root)
 		return err == nil && path == dir
 	})
-}
-
-func addGitDirIfCommonGranted(command []string, common, gitDir string) {
-	for i, arg := range command {
-		if arg == "--" {
-			break
-		}
-		value, found := strings.CutPrefix(arg, codexRootsKey)
-		if i == 0 || command[i-1] != "-c" || !found {
-			continue
-		}
-		var roots codexRoots
-		if json.Unmarshal([]byte(value), &roots) == nil && roots.resolvesTo(common) {
-			command[i] = append(roots, gitDir).option()
-		}
-		return
-	}
 }
 
 func (m model) skillSigil() string {
@@ -118,6 +101,7 @@ var harnesses = []harness{
 			"--permission-mode": {words: 2, keep: true},
 			"--model":           {words: 2, keep: true},
 			"--effort":          {words: 2, keep: true},
+			"--disallowedTools": {words: 2, keep: true},
 			"--session-id":      {words: 2},
 			"--name":            {words: 2},
 			"-n":                {words: 2},
@@ -231,9 +215,6 @@ func newUUID() string {
 
 func launchCommand(ctx context.Context, hc hcClient, out *terminalOutput, address string, command, env []string) []string {
 	if isCodex(command) {
-		if common, gitDir, ok := linkedGitDirs(ctx, env); ok {
-			addGitDirIfCommonGranted(command, common, gitDir)
-		}
 		if address != "" && !isResumedCodex(command) {
 			if err := startCodexWatcher(out, address); err != nil {
 				out.plainError(fmt.Errorf("warning: this terminal gets no transcript label: %w", err))
@@ -270,7 +251,7 @@ func (t terminal) resumedTranscript() bool {
 }
 
 func (run runInfo) leadCommand(m model, prompt string, labels map[string]string) []string {
-	command := run.agentCommand(m, codexRoots{run.GitDir, run.Worktrees})
+	command := run.agentCommand(m, []string{run.GitDir, run.Worktrees})
 	if transcript := m.newTranscript(); transcript != "" {
 		labels[labelTranscript] = transcript
 		command = append(command, "--session-id", strings.TrimPrefix(transcript, claudeTranscriptPrefix))
@@ -281,6 +262,8 @@ func (run runInfo) leadCommand(m model, prompt string, labels map[string]string)
 func runAgentCommand(args []string, hc hcClient, out *terminalOutput) (bool, error) {
 	if len(args) > 0 {
 		switch args[0] {
+		case "agent":
+			return true, agentCLI(args[1:], hc, out)
 		case "agent-env":
 			return true, execAgent(args[1:], hc, out)
 		case codexWatcherCommand:

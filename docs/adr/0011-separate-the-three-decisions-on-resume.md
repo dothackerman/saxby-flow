@@ -1,6 +1,6 @@
 # Keep run settings locally to resume across upgrades
 
-After a restart, a lead may need a role that no sub-agent has used yet. Once role commands leave the prompt (ADR 0010), recorded start commands alone cannot tell us which model the user chose for that role. We will keep a local run record in the starting checkout, ignored by Git, and leave terminal state and transcript tracking with herdr (ADR 0006).
+After a restart, a lead may need a role that no sub-agent has used yet. Once role commands leave the prompt (ADR 0014), recorded start commands alone cannot tell us which model the user chose for that role. We will keep a local run record in the starting checkout, ignored by Git, and leave terminal state and transcript tracking with herdr (ADR 0013).
 
 ## Consequences
 

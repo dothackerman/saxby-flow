@@ -16,4 +16,4 @@
 
 `Setpgid` does not exist on Windows. `GOOS=windows go build ./cmd/sxf` fails, so a Windows port needs its own file for this.
 
-The detached Codex transcript helper in ADR 0006 also uses its own process group. It reads open file descriptors without terminal input and must survive a Ctrl-C sent to the agent while it waits for the transcript.
+The detached Codex transcript helper in ADR 0013 also uses its own process group. It reads open file descriptors without terminal input and must survive a Ctrl-C sent to the agent while it waits for the transcript.

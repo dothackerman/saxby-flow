@@ -32,4 +32,4 @@
 
 ## In Go tests
 
-`startRealHC` in `cmd/sxf/fakehc_test.go` builds the same sandbox and runs the same check of step 2; tests reach the real `hc` only through it. To record new `hc` answers or check the fake against `hc`, run the commands in the Consequences of `docs/adr/0002-tests-reach-hc-only-through-recorded-answers.md`.
+`startRealHC` in `cmd/sxf/fakehc_test.go` builds the same sandbox and runs the same check of step 2; tests reach the real `hc` only through it. To record new `hc` answers or check the fake against `hc`, run the commands in the Consequences of `docs/adr/0012-tests-reach-hc-only-through-recorded-answers.md`.

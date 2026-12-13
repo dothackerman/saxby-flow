@@ -203,7 +203,7 @@ func checkAdopt(ctx context.Context, root, base string, branch runBranch, inv in
 	}
 	return fmt.Errorf("run branch %s is %s. It has work that is not in %s (commits: %s), and sxf has not used it on this computer.\n"+
 		"Agents follow the instructions in a run branch. Read the commits first: git log %s\n"+
-		"Then start the run with --adopt: ./sxf %s %s --adopt",
+		"Then start the run with --adopt: sxf %s %s --adopt",
 		branch.Name, branch.Source, base, count, quoteArg(commits), inv.Kind, inv.Issue)
 }
 
