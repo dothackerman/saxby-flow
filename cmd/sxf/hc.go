@@ -231,7 +231,11 @@ func (h hcClient) label(ctx context.Context, address string, labels map[string]s
 }
 
 func (h hcClient) send(ctx context.Context, address, message string) error {
-	_, err := h.call(ctx, "send", address, message)
+	args := []string{"send", address}
+	if strings.HasPrefix(message, "-") {
+		args = append(args, "--")
+	}
+	_, err := h.call(ctx, append(args, message)...)
 	return err
 }
 

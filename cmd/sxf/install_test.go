@@ -42,11 +42,9 @@ func TestInstallPreflightWritesNothing(t *testing.T) {
 
 func TestInstallAndReinstall(t *testing.T) {
 	dir := t.TempDir()
-	executable := filepath.Join(dir, "download")
-	put(t, executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n", 0o755)
 	put(t, filepath.Join(dir, ".agents/skills/other/SKILL.md"), "user", 0o644)
 	for i := range 2 {
-		if err := installFiles(dir, executable); err != nil {
+		if err := installFiles(dir, "v1"); err != nil {
 			t.Fatal(err)
 		}
 		if i == 0 {
@@ -99,6 +97,43 @@ func TestInstallAndReinstall(t *testing.T) {
 	link, err := os.Readlink(filepath.Join(dir, ".claude/skills/sxf-pr"))
 	if err != nil || link != "../../.agents/skills/sxf-pr" {
 		t.Fatal(link, err)
+	}
+}
+
+func TestFailedSkillUpdateRestoresEarlierSkillsAndPin(t *testing.T) {
+	dir := t.TempDir()
+	pin := filepath.Join(dir, ".sxf/version")
+	first := filepath.Join(dir, ".agents/skills/sxf-code-review/SKILL.md")
+	last := filepath.Join(dir, ".agents/skills/sxf-pr")
+	put(t, pin, "v1", 0o644)
+	put(t, first, "original", 0o644)
+	put(t, filepath.Join(last, "SKILL.md"), "locked", 0o644)
+	if err := os.Chmod(last, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(last, 0o755) })
+	if err := installFiles(dir, "v2"); err == nil {
+		t.Fatal("installed over a read-only skill")
+	}
+	for path, want := range map[string]string{pin: "v1", first: "original"} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != want {
+			t.Fatalf("%s = %q, %v", path, data, err)
+		}
+	}
+}
+
+func TestFailedPinUpdateRestoresSkills(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, ".agents/skills/sxf-pr/SKILL.md")
+	put(t, old, "previous release", 0o644)
+	if err := os.MkdirAll(filepath.Join(dir, ".sxf/version"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := installFiles(dir, "v2"); err == nil {
+		t.Fatal("installed over an invalid pin")
+	}
+	if data, err := os.ReadFile(old); err != nil || string(data) != "previous release" {
+		t.Fatalf("previous skill = %q, %v", data, err)
 	}
 }
 

@@ -33,6 +33,6 @@ The installer creates a missing folder only after it showed the folder and the p
 
 Without a terminal, the installer adds nothing and still succeeds. It prints what it found and the command that adds it.
 
-The start commands of a run carry the folders. An edit of a file during a run does not reach the agents of that run, and a revived agent gets the folders of its recorded command (ADR 0006).
+The start commands of a run carry the folders. An edit of a file during a run does not reach the agents of that run, and a revived agent gets the folders of its recorded command (ADR 0013).
 
 Only a Codex agent gets the folders. sxf passes no folder list to Claude Code.

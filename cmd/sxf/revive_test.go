@@ -229,10 +229,10 @@ func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 			" -- " + strings.Join(revivedArgv(subTranscript), " "),
 		"hc label t2 issue= phase= where= lead= interrupted=",
 		"hc label t5 interrupted=resuming",
-		"hc send t5 " + mustContinueMessage("t4", nil),
+		"hc send t5 " + resumeMessage,
 		"hc label t5 interrupted=submitted",
 		"hc label t5 interrupted=",
-		"hc send t4 " + mustContinueMessage("", []move{{"t2", "t5"}}),
+		"hc send t4 " + resumeMessage,
 	}
 	if got := l.writes(); !slices.Equal(got, want) {
 		t.Errorf("writes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -245,7 +245,7 @@ func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 func TestLaterResumeRebuildsTheAddressesOfRevivedSubAgents(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("server_stop")
-	message := mustContinueMessage("", []move{{"t2", "t5"}})
+	message := resumeMessage
 	l.hc.breaks("hc send t4 "+message, l.hc.exitErr(9))
 	l.hc.expect(startsIdle("t4"), startsIdle("t5"))
 	checkResumeReport(t, l.resume(t), "Lead agent t4: Herdr rejected the continue message")
@@ -266,7 +266,7 @@ func TestLaterResumeRebuildsTheAddressesOfRevivedSubAgents(t *testing.T) {
 func TestResumeAfterASecondRestartGivesEveryOldAddress(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("stopped_by_restart")
-	send := "hc send t5 " + mustContinueMessage("t4", nil)
+	send := "hc send t5 " + resumeMessage
 	l.hc.breaks(send, l.hc.exitErr(9))
 	l.hc.expect(startsIdle("t4"), startsIdle("t5"))
 	checkResumeReport(t, l.resume(t), "Sub-agent t5: Herdr rejected the continue message")
@@ -276,7 +276,7 @@ func TestResumeAfterASecondRestartGivesEveryOldAddress(t *testing.T) {
 	if err := l.resume(t); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{mustContinueMessage("", []move{{"t2", "t7"}, {"t5", "t7"}})}
+	want := []string{resumeMessage}
 	if got := l.hc.sent("t6"); !slices.Equal(got, want) {
 		t.Errorf("messages to the revived lead = %q, want %q", got, want)
 	}
@@ -314,10 +314,10 @@ func TestResumeLeavesUnclearLostSubAgentsToTheUser(t *testing.T) {
 			if err := l.resume(t); err != nil {
 				t.Fatal(err)
 			}
-			if got := l.hc.sent("hand"); !slices.Equal(got, []string{mustContinueMessage("t4", nil)}) {
+			if got := l.hc.sent("hand"); !slices.Equal(got, []string{resumeMessage}) {
 				t.Errorf("messages to the sub-agent revived by hand = %q", got)
 			}
-			want := []string{mustContinueMessage("", []move{{"t2", "hand"}})}
+			want := []string{resumeMessage}
 			if got := l.hc.sent("t4"); !slices.Equal(got, want) {
 				t.Errorf("messages to the lead = %q, want %q", got, want)
 			}
@@ -479,10 +479,10 @@ func TestResumeRevivesALostCodexLeadAgentAndItsSubAgent(t *testing.T) {
 	if got := l.hc.runCommands(); !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("started %q, want %q", got, want)
 	}
-	if got := l.hc.sent("t4"); !slices.Equal(got, []string{mustContinueMessage("", []move{{"sub", "t5"}})}) {
+	if got := l.hc.sent("t4"); !slices.Equal(got, []string{resumeMessage}) {
 		t.Errorf("messages to the revived lead = %q", got)
 	}
-	if got := l.hc.sent("t5"); !slices.Equal(got, []string{mustContinueMessage("t4", nil)}) {
+	if got := l.hc.sent("t5"); !slices.Equal(got, []string{resumeMessage}) {
 		t.Errorf("messages to the revived sub-agent = %q", got)
 	}
 }
@@ -582,7 +582,7 @@ func TestResumeRevivesOnceWhenAReplacementWasLostBeforeItWasReady(t *testing.T) 
 	if got := l.hc.runCommands(); len(got) != 4 {
 		t.Errorf("started %d terminals, want 4: %q", len(got), got)
 	}
-	want := []string{mustContinueMessage("", []move{{"t2", "t7"}, {"t5", "t7"}})}
+	want := []string{resumeMessage}
 	if got := l.hc.sent("t6"); !slices.Equal(got, want) {
 		t.Errorf("messages to the revived lead = %q, want %q", got, want)
 	}
@@ -732,5 +732,34 @@ func TestAgentReportsAndDepthLimitAfterTreeRevival(t *testing.T) {
 	}
 	if len(l.hc.sent("t4")) != 1 || l.hc.term("t4").labels[labelVerdict] != "done" {
 		t.Fatal("grandchild reached lead or changed verdict")
+	}
+}
+
+func TestRestartRestoresReportingChainAfterEarlyVerdict(t *testing.T) {
+	for _, mark := range []string{"", "ready"} {
+		t.Run("interrupted="+mark, func(t *testing.T) {
+			l := newLostRun(t)
+			l.run.RunID, l.run.Attempt, l.run.RecordedPhase = "run", "attempt", "review"
+			for address, id := range map[string]string{"t1": "lead", "t2": "child"} {
+				labels := map[string]string{labelRunID: "run", labelAttempt: "attempt", labelPhase: "review", "sxf-agent-id": id}
+				if address == "t1" {
+					labels[labelVerdict] = "done"
+				} else {
+					labels["sxf-parent-id"], labels[labelInterrupted], labels["sxf-task"] = "lead", mark, "submitted"
+				}
+				if err := l.hc.client().label(t.Context(), address, labels); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l.hc.stopHerdr("stopped_by_restart")
+			l.hc.expect(startsIdle("t4"), startsIdle("t5"))
+			err := l.resume(t)
+			if err != nil && !strings.Contains(err.Error(), "outstanding") {
+				t.Fatal(err)
+			}
+			if l.hc.term("t5").parent != "t4" || len(l.hc.sent("t5")) != 1 || len(l.hc.sent("t4")) != 0 || l.hc.term("t4").labels[labelVerdict] != "done" {
+				t.Fatalf("recovery did not preserve the verdict and parent: %v", l.hc.calls())
+			}
+		})
 	}
 }

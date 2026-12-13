@@ -35,7 +35,7 @@ func (r *resumeReport) Unwrap() []error { return r.causes }
 
 func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase, address string, verdictDone bool) error {
 	report := &resumeReport{lines: []string{"phase " + phase + ": agent continuation incomplete"}}
-	var moved []move
+
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		report.fail("Sub-agent continuation skipped after cancellation", ctxErr)
 	} else {
@@ -53,13 +53,13 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 			}
 		}
 		if err == nil {
-			moved = s.continueSubAgents(ctx, report, address, verdictDone)
+			s.continueSubAgents(ctx, report, address, verdictDone)
 		}
 	}
 	if verdictDone {
 		report.add("Lead agent " + address + ": Phase verdict is done. Skipped the continue message.")
 	} else {
-		if message, err := continueMessage("", moved); err != nil {
+		if message, err := continueMessage(); err != nil {
 			report.fail("Lead agent "+address+": Could not write the continue message", err)
 		} else {
 			s.continueLead(ctx, report, address, message)
@@ -117,7 +117,7 @@ func (s phaseSupervisor) checkRecoveryParents(ctx context.Context, run runInfo) 
 func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeReport, sub terminal, message string, verdictDone bool) {
 	address := sub.Address
 	subject := "Sub-agent " + address
-	decision := decideResume(sub, verdictDone)
+	decision := decideResume(sub, verdictDone && sub.Labels[labelRunID] == "")
 	if decision == resumeNotInterrupted {
 		return
 	}
@@ -205,14 +205,9 @@ func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeRep
 	}
 }
 
-type move struct{ Old, New string }
-
-func continueMessage(leadNow string, moved []move) (string, error) {
+func continueMessage() (string, error) {
 	var b strings.Builder
-	err := instructions.ExecuteTemplate(&b, "continue.md", struct {
-		LeadNow string
-		Moved   []move
-	}{leadNow, moved})
+	err := instructions.ExecuteTemplate(&b, "continue.md", nil)
 	return strings.TrimSpace(b.String()), err
 }
 

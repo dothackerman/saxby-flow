@@ -14,14 +14,33 @@ import (
 
 const (
 	maxAgentMessage = 32768
+	labelTask       = "sxf-task"
+	taskPreparing   = "preparing"
+	taskSending     = "sending"
+	taskSubmitted   = "submitted"
 	taskReported    = "reported"
+	taskFailed      = "failed"
 )
+
+type taskState string
+
+func (t terminal) taskState() taskState {
+	return taskState(t.Labels[labelTask])
+}
+
+func (state taskState) needsReport() bool {
+	return state == taskSubmitted || state == taskSending
+}
 
 func agentMessage(args []string, input io.Reader, required bool) (string, error) {
 	var inline string
-	var hasInline, stdin bool
+	var hasInline, stdin, literal bool
 	for _, arg := range args {
-		if arg == "--stdin" {
+		if !literal && !stdin && !hasInline && arg == "--" {
+			literal = true
+			continue
+		}
+		if !literal && arg == "--stdin" {
 			if stdin {
 				return "", errors.New("--stdin may only be supplied once")
 			}
@@ -165,7 +184,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 			if message != "" {
 				text += "\n" + message
 			}
-			if err := hc.label(context.Background(), caller.Address, map[string]string{"sxf-task": "sending", "sxf-outcome": args[0], "sxf-report": message, "sxf-report-state": "preparing"}); err != nil {
+			if err := hc.label(context.Background(), caller.Address, map[string]string{labelTask: taskSending, "sxf-outcome": args[0], "sxf-report": message, "sxf-report-state": "preparing"}); err != nil {
 				return fmt.Errorf("report was not sent because its content could not be recorded: %w", err)
 			}
 			if err := hc.send(context.Background(), parent.Address, text); err != nil {
@@ -174,7 +193,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 				}
 				return fmt.Errorf("could not deliver report to parent: %w", err)
 			}
-			if err := hc.label(context.Background(), caller.Address, map[string]string{"sxf-task": taskReported, "sxf-report-state": ""}); err != nil {
+			if err := hc.label(context.Background(), caller.Address, map[string]string{labelTask: taskReported, "sxf-report-state": ""}); err != nil {
 				return fmt.Errorf("report was delivered but tracking could not be recorded; do not resend: %w", err)
 			}
 			out.plain("Report submitted; your parent may not have read it yet.")
@@ -189,6 +208,24 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 	default:
 		return errors.New("unknown operation; see sxf agent --help")
 	}
+}
+
+func (t terminal) matchesAttempt(record *runRecord) bool {
+	l := t.Labels
+	if l[labelRunID] != record.RunID || l[labelAttempt] != record.Attempt || l["sxf-checkout"] != record.Checkout || l["sxf-kind"] != record.Kind {
+		return false
+	}
+	if t.lost() && l[labelPhase] == "" {
+		return l[labelIssue] == "" || l[labelIssue] == record.Issue
+	}
+	return l[labelPhase] == record.Phase.Name && l[labelIssue] == record.Issue
+}
+
+func (t terminal) agentID() string {
+	if t.Labels[labelLead] == "true" {
+		return "lead"
+	}
+	return t.Labels["sxf-agent-id"]
 }
 
 func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int, terminal, error) {
@@ -244,11 +281,8 @@ func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int,
 		if err != nil {
 			return terminal{}, nil, 0, terminal{}, fmt.Errorf("cannot identify immediate parent: %w", err)
 		}
-		id := oldParent.Labels["sxf-agent-id"]
-		if oldParent.Labels[labelLead] == "true" {
-			id = "lead"
-		}
-		if (oldParent.State != "live" && !oldParent.lost()) || id != current.Labels["sxf-parent-id"] || oldParent.Labels[labelRunID] != record.RunID || oldParent.Labels[labelAttempt] != record.Attempt || (oldParent.State == "live" && oldParent.Labels[labelPhase] != record.Phase.Name) || oldParent.Labels["sxf-checkout"] != root || oldParent.Labels["sxf-kind"] != kind {
+		id := oldParent.agentID()
+		if (oldParent.State != "live" && !oldParent.lost()) || id != current.Labels["sxf-parent-id"] || !oldParent.matchesAttempt(record) {
 			return terminal{}, nil, 0, terminal{}, errors.New("missing or unrelated parent; ask for recovery")
 		}
 		candidates := leads
@@ -265,7 +299,7 @@ func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int,
 		if err != nil {
 			return terminal{}, nil, 0, terminal{}, fmt.Errorf("cannot identify current parent: %w", err)
 		}
-		if oldParent.State == "live" && oldParent.Address != parent.Address || parent.State != "live" || parent.Labels[labelRunID] != record.RunID || parent.Labels[labelAttempt] != record.Attempt || parent.Labels[labelPhase] != record.Phase.Name || parent.Labels["sxf-checkout"] != root || parent.Labels["sxf-kind"] != kind {
+		if oldParent.State == "live" && oldParent.Address != parent.Address || parent.State != "live" || parent.agentID() != id || !parent.matchesAttempt(record) {
 			return terminal{}, nil, 0, terminal{}, errors.New("missing or unrelated current parent; ask for recovery")
 		}
 		if depth == 0 {

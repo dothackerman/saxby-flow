@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-var resumeMessage = mustContinueMessage("", nil)
+var resumeMessage = mustContinueMessage()
 
 func TestInterruptReachesWorkingGrandchildOfIdleParent(t *testing.T) {
 	hc := newFakeHC(t)
@@ -57,8 +57,8 @@ func TestInterruptReachesSurvivorWhoseLeadMoved(t *testing.T) {
 	}
 }
 
-func mustContinueMessage(leadNow string, moved []move) string {
-	message, err := continueMessage(leadNow, moved)
+func mustContinueMessage() string {
+	message, err := continueMessage()
 	if err != nil {
 		panic(err)
 	}
@@ -66,33 +66,8 @@ func mustContinueMessage(leadNow string, moved []move) string {
 }
 
 func TestContinueMessage(t *testing.T) {
-	const addresses = "lead-new sub-old-a sub-new-a sub-old-b sub-new-b"
-	plain, err := continueMessage("", nil)
-	if err != nil || plain == "" {
-		t.Fatalf("message without moved addresses = %q, %v", plain, err)
-	}
-	for address := range strings.FieldsSeq(addresses) {
-		if strings.Contains(plain, address) {
-			t.Errorf("message without moved addresses names %s: %q", address, plain)
-		}
-	}
-	toSub, err := continueMessage("lead-new", nil)
-	if err != nil || strings.Contains(toSub, "lead-new") {
-		t.Errorf("message to a sub-agent exposes an address = %q, %v", toSub, err)
-	}
-	toLead, err := continueMessage("", []move{{"sub-old-a", "sub-new-a"}, {"sub-old-b", "sub-new-b"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for address := range strings.FieldsSeq(addresses) {
-		if strings.Contains(toLead, address) {
-			t.Fatalf("message to the lead agent exposes address %s: %q", address, toLead)
-		}
-	}
-	for _, message := range []string{plain, toSub, toLead} {
-		if strings.Contains(message, "{{") || strings.Contains(message, "<no value>") {
-			t.Errorf("message has template text left: %q", message)
-		}
+	if !strings.Contains(resumeMessage, "sxf agent --help") || strings.Contains(resumeMessage, "hc ") {
+		t.Fatalf("continuation instructions = %q", resumeMessage)
 	}
 }
 

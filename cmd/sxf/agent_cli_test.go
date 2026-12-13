@@ -68,24 +68,6 @@ func TestAgentLauncherPutsItsDirectoryFirstOnPath(t *testing.T) {
 	}
 }
 
-func TestInstalledReleaseProvidesSxfOnAgentPath(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
-	path, err := releasePath("v1.0.0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	put(t, path, "#!/bin/sh\nexit 0\n", 0o755)
-	if _, err := ensureRelease("v1.0.0"); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(filepath.Join(filepath.Dir(path), "sxf"))
-	if err != nil || info.Mode()&0o111 == 0 {
-		t.Fatalf("release sxf entry: %v %v", info, err)
-	}
-}
-
 func TestAgentReportMessageInput(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "sxf")
 	buildSxf(t, binary)
@@ -94,6 +76,8 @@ func TestAgentReportMessageInput(t *testing.T) {
 		args        []string
 		input, want string
 	}{
+		{"literal flag", []string{"blocked", "--", "--stdin"}, "", "no agent terminal"},
+		{"literal task", []string{"start", "--role", "reviewer", "--", "--stdin"}, "", "no agent terminal"},
 		{"empty blocked", []string{"blocked", "--stdin"}, "", "non-empty message"},
 		{"multiline stream", []string{"done", "--stdin"}, "first\nsecond\n", "no agent terminal"},
 		{"below limit", []string{"done", "--stdin"}, strings.Repeat("é", 16383) + "x", "no agent terminal"},
@@ -175,7 +159,7 @@ func TestBuiltAgentReportsThroughRecordedHerdrReplies(t *testing.T) {
 	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
 		t.Fatal(err)
 	}
-	writeAgentHC(t, dir, record, root)
+	hc, socket := serveAgentCLI(t, dir, record, root)
 	for _, tc := range []struct {
 		name    string
 		args    []string
@@ -190,7 +174,7 @@ func TestBuiltAgentReportsThroughRecordedHerdrReplies(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binary, append([]string{"agent"}, tc.args...)...)
-			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "FIXTURES=" + dir, "HC_TERMINAL_ID=t1"}
+			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "SXF_TEST_HC_SOCKET=" + socket, "GORACE=atexit_sleep_ms=0", "HC_TERMINAL_ID=lead"}
 			if tc.stream {
 				cmd.Stdin = strings.NewReader(tc.message)
 			} else {
@@ -206,29 +190,15 @@ func TestBuiltAgentReportsThroughRecordedHerdrReplies(t *testing.T) {
 			if err != nil {
 				t.Fatalf("report: %s, %v", output, err)
 			}
-			data, err := os.ReadFile(filepath.Join(dir, "label"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(data), "sxf-report="+tc.message+"\x00") {
-				t.Fatalf("report message was not preserved (%d bytes)", len(data))
+			if got := hc.term("lead").labels["sxf-report"]; got != tc.message {
+				t.Fatalf("report message was not preserved (%d bytes)", len(got))
 			}
 		})
 	}
 }
 
 func TestDelegationRejectsUnknownRoleBeforeLaunch(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-test", "high"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
-	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
-		t.Fatal(err)
-	}
-	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "lead", labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
-	t.Setenv("HC_TERMINAL_ID", "lead")
+	hc, _ := delegationFixture(t)
 	_, err := runAgentCommand([]string{"agent", "start", "--role", "unknown", "review this"}, hc.client(), discardOutput())
 	if err == nil || !strings.Contains(err.Error(), "unknown role") {
 		t.Fatalf("start = %v, want unknown role", err)
@@ -239,19 +209,8 @@ func TestDelegationRejectsUnknownRoleBeforeLaunch(t *testing.T) {
 }
 
 func TestLeadStartsReviewerWithTask(t *testing.T) {
-	root := t.TempDir()
-	gitTest(t, root, "init", "-q")
-	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-review", "medium"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
-	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
-		t.Fatal(err)
-	}
-	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "lead", cwd: root, labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
+	hc, root := delegationFixture(t)
 	hc.expect(startsIdle("t1"))
-	t.Setenv("HC_TERMINAL_ID", "lead")
 	var out bytes.Buffer
 	_, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "--name", "review-one", "Inspect the changes"}, hc.client(), newOutput(&out, &out, time.Now))
 	if err != nil {
@@ -265,25 +224,14 @@ func TestLeadStartsReviewerWithTask(t *testing.T) {
 		t.Fatalf("child parent/cwd = %q %q", child.parent, child.cwd)
 	}
 	sent := hc.sent("t1")
-	if len(sent) != 1 || !strings.Contains(sent[0], "Inspect the changes") || !strings.Contains(sent[0], "sxf agent done") || !strings.Contains(sent[0], "coverage") {
+	if len(sent) != 1 || !strings.Contains(sent[0], "Inspect the changes") || !strings.Contains(sent[0], "sxf agent done") {
 		t.Fatalf("task = %q", sent)
 	}
 }
 
 func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
-	root := t.TempDir()
-	gitTest(t, root, "init", "-q")
-	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-test", "high"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
-	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
-		t.Fatal(err)
-	}
-	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "lead", cwd: root, labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
+	hc, _ := delegationFixture(t)
 	hc.expect(startsIdle("t1"), startsIdle("t2"))
-	t.Setenv("HC_TERMINAL_ID", "lead")
 	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "first"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
@@ -341,11 +289,13 @@ func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
 	if !strings.Contains(status.String(), "reviewer-2") || !strings.Contains(status.String(), "coverage: all files") {
 		t.Fatalf("status lacks report: %s", status.String())
 	}
+	hc.behave("t2", "working")
+	hc.expect(turnEnds("t2", "done"))
 	var activity bytes.Buffer
 	if _, err := runAgentCommand([]string{"agent", "wait", "--timeout", "1"}, hc.client(), newOutput(&activity, &activity, time.Now)); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(activity.String(), "reviewer-2") || !strings.Contains(activity.String(), "coverage: all files") {
+	if strings.Contains(activity.String(), "Timed out") || !strings.Contains(activity.String(), "reviewer-2") || !strings.Contains(activity.String(), "coverage: all files") {
 		t.Fatalf("wait lacks report: %s", activity.String())
 	}
 	if _, err := runAgentCommand([]string{"agent", "read", "reviewer-2"}, hc.client(), discardOutput()); err != nil {
@@ -377,19 +327,8 @@ func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
 }
 
 func TestAmbiguousCurrentSubAgentCannotReport(t *testing.T) {
-	root := t.TempDir()
-	gitTest(t, root, "init", "-q")
-	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-test", "high"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
-	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
-		t.Fatal(err)
-	}
-	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "lead", cwd: root, labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
+	hc, _ := delegationFixture(t)
 	hc.expect(startsIdle("t1"))
-	t.Setenv("HC_TERMINAL_ID", "lead")
 	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "first"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
@@ -406,19 +345,8 @@ func TestAmbiguousCurrentSubAgentCannotReport(t *testing.T) {
 }
 
 func TestReviewerNamesRemainDistinctAfterExit(t *testing.T) {
-	root := t.TempDir()
-	gitTest(t, root, "init", "-q")
-	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-test", "high"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
-	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
-		t.Fatal(err)
-	}
-	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "lead", cwd: root, labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
+	hc, _ := delegationFixture(t)
 	hc.expect(startsIdle("t1"), startsIdle("t2"))
-	t.Setenv("HC_TERMINAL_ID", "lead")
 	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "first"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
@@ -435,19 +363,8 @@ func TestReviewerNamesRemainDistinctAfterExit(t *testing.T) {
 }
 
 func TestParallelReviewerReportsRemainAvailable(t *testing.T) {
-	root := t.TempDir()
-	gitTest(t, root, "init", "-q")
-	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-test", "high"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
-	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
-		t.Fatal(err)
-	}
-	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "lead", cwd: root, labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
+	hc, _ := delegationFixture(t)
 	hc.expect(startsIdle("t1"), startsIdle("t2"))
-	t.Setenv("HC_TERMINAL_ID", "lead")
 	for _, task := range []string{"first", "second"} {
 		if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", task}, hc.client(), discardOutput()); err != nil {
 			t.Fatal(err)

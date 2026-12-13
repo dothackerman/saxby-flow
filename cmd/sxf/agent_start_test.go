@@ -1,15 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func delegationFixture(t *testing.T) (*fakeHC, string) {
@@ -56,6 +57,18 @@ func TestDelegationRejectsInvalidInputsBeforeLaunch(t *testing.T) {
 	}
 }
 
+func checkTaskStatus(t *testing.T, hc *fakeHC, want string) {
+	t.Helper()
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	var status bytes.Buffer
+	if _, err := runAgentCommand([]string{"agent", "status"}, hc.client(), newOutput(&status, &status, time.Now)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(status.String(), want) {
+		t.Fatalf("agent status = %q, want %q", status.String(), want)
+	}
+}
+
 func TestDelegationReadinessAndUncertainDelivery(t *testing.T) {
 	t.Run("not ready", func(t *testing.T) {
 		hc, _ := delegationFixture(t)
@@ -67,9 +80,7 @@ func TestDelegationReadinessAndUncertainDelivery(t *testing.T) {
 		if len(hc.sent("t1")) != 0 {
 			t.Fatal("sent to an agent that did not become ready")
 		}
-		if hc.term("t1").labels["sxf-task"] != "preparing" {
-			t.Fatal("readiness failure lost task tracking")
-		}
+		checkTaskStatus(t, hc, "task preparing")
 	})
 	t.Run("uncertain send", func(t *testing.T) {
 		hc, _ := delegationFixture(t)
@@ -88,9 +99,7 @@ func TestDelegationReadinessAndUncertainDelivery(t *testing.T) {
 		if count != 1 {
 			t.Fatalf("sent %d times", count)
 		}
-		if hc.term("t1").labels["sxf-task"] != "sending" {
-			t.Fatal("uncertain task delivery was not retained")
-		}
+		checkTaskStatus(t, hc, "task sending")
 	})
 }
 
@@ -121,7 +130,8 @@ func TestBuiltCLIDelegatesAcrossHarnessesInTicketWorktree(t *testing.T) {
 			}
 			binary := filepath.Join(dir, "sxf")
 			buildSxf(t, binary)
-			writeDelegationHC(t, dir, record, root, runDir)
+			hc, socket := serveAgentCLI(t, dir, record, runDir)
+			hc.expect(startsIdle("t1"))
 			put(t, filepath.Join(dir, tc.program), "#!/bin/sh\nprintf '%s\\0' \"$ALLOWED\" \"${SECRET-unset}\" \"$@\"\n", 0o755)
 			callArgs := []string{"agent", "start", "--role", "reviewer", "--cwd", ticketDir}
 			if tc.program == "codex" {
@@ -134,21 +144,16 @@ func TestBuiltCLIDelegatesAcrossHarnessesInTicketWorktree(t *testing.T) {
 				cmd.Stdin = strings.NewReader("review changes\nwith coverage")
 			}
 			cmd.Dir = runDir
-			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "HOME=" + dir, "FIXTURES=" + dir, "HC_TERMINAL_ID=t1"}
+			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "HOME=" + dir, "SXF_TEST_HC_SOCKET=" + socket, "GORACE=atexit_sleep_ms=0", "HC_TERMINAL_ID=lead"}
 			output, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("delegate: %s %v", output, err)
 			}
-			raw, err := os.ReadFile(filepath.Join(dir, "run-args"))
-			if err != nil {
-				t.Fatal(err)
+			commands := hc.runCommands()
+			if len(commands) != 1 || len(commands[0]) == 0 {
+				t.Fatalf("launches = %q", commands)
 			}
-			args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-			at := slices.Index(args, "--")
-			if at < 0 || at+1 >= len(args) {
-				t.Fatalf("launch args = %q", args)
-			}
-			launcher := args[at+1:]
+			launcher := commands[0]
 			if launcher[0] != binary {
 				t.Fatalf("run executable = %q", launcher[0])
 			}
@@ -176,9 +181,8 @@ func TestBuiltCLIDelegatesAcrossHarnessesInTicketWorktree(t *testing.T) {
 			} else if !strings.Contains(joined, "claude-opus-5-5") || !strings.Contains(joined, "medium") || !strings.Contains(joined, "--disallowedTools\x00Agent,Task,Workflow") {
 				t.Fatalf("claude args = %q", got)
 			}
-			sent, err := os.ReadFile(filepath.Join(dir, "send-args"))
-			if err != nil || !strings.Contains(string(sent), "review changes") {
-				t.Fatalf("task = %q, %v", sent, err)
+			if sent := hc.sent("t1"); len(sent) != 1 || !strings.Contains(sent[0], "review changes") {
+				t.Fatalf("task = %q", sent)
 			}
 		})
 	}
@@ -242,16 +246,12 @@ func TestTaskTrackingFollowsDeliveryAndReport(t *testing.T) {
 	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "review"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
-	if state := hc.term("t1").labels["sxf-task"]; state != "submitted" {
-		t.Fatalf("task state = %q, want submitted", state)
-	}
+	checkTaskStatus(t, hc, "task submitted")
 	t.Setenv("HC_TERMINAL_ID", "t1")
 	if _, err := runAgentCommand([]string{"agent", "done", "coverage: all files"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
-	if state := hc.term("t1").labels["sxf-task"]; state != taskReported {
-		t.Fatalf("task state = %q, want reported", state)
-	}
+	checkTaskStatus(t, hc, "task reported")
 }
 
 func TestDelegationRejectsPhaseRestartDuringPreparation(t *testing.T) {
@@ -286,9 +286,7 @@ func TestRejectedDeliveryIsRecordedAsFailed(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not delivered") {
 		t.Fatalf("error = %v", err)
 	}
-	if state := hc.term("t1").labels["sxf-task"]; state != "failed" {
-		t.Fatalf("task state = %q", state)
-	}
+	checkTaskStatus(t, hc, "task failed")
 }
 
 func TestReportFindsTheCurrentImmediateParent(t *testing.T) {

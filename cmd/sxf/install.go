@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dothackerman/saxby-flow/assets"
@@ -93,7 +94,7 @@ func install(ctx context.Context, dir string) error {
 	return installProject(dir, executable)
 }
 
-func installFiles(dir, executable string) error {
+func installFiles(dir, pin string) (result error) {
 	for _, parent := range []string{".sxf", ".sxf/config", ".agents", ".agents/skills", ".claude", ".claude/skills"} {
 		info, err := os.Lstat(filepath.Join(dir, parent))
 		if err == nil && !info.IsDir() {
@@ -124,6 +125,39 @@ func installFiles(dir, executable string) error {
 	if err != nil {
 		return err
 	}
+	backup, err := os.MkdirTemp(filepath.Join(dir, ".sxf"), "upgrade-")
+	if err != nil {
+		return err
+	}
+	type change struct{ path, original string }
+	var changes []change
+	defer func() {
+		if result != nil {
+			var failures []error
+			for _, change := range slices.Backward(changes) {
+				err := os.RemoveAll(change.path)
+				if err == nil && change.original != "" {
+					err = os.Rename(change.original, change.path)
+				}
+				failures = append(failures, err)
+			}
+			if err := errors.Join(failures...); err != nil {
+				result = errors.Join(result, fmt.Errorf("restore the remaining files from %s: %w", backup, err))
+				return
+			}
+		}
+		result = errors.Join(result, os.RemoveAll(backup))
+	}()
+	preserve := func(path string) error {
+		original := filepath.Join(backup, fmt.Sprintf("%d-%s", len(changes), filepath.Base(path)))
+		if err := os.Rename(path, original); errors.Is(err, fs.ErrNotExist) {
+			original = ""
+		} else if err != nil {
+			return err
+		}
+		changes = append(changes, change{path, original})
+		return nil
+	}
 	for _, entry := range skills {
 		name := entry.Name()
 		source, err := fs.Sub(assets.Files, "skills/"+name)
@@ -132,23 +166,39 @@ func installFiles(dir, executable string) error {
 		}
 		dest := filepath.Join(dir, ".agents/skills", name)
 		link := filepath.Join(dir, ".claude/skills", name)
-		if err := os.RemoveAll(dest); err != nil {
+		if err := filepath.WalkDir(dest, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || !entry.IsDir() {
+				return err
+			}
+			info, err := entry.Info()
+			if err == nil && info.Mode().Perm()&0o222 == 0 {
+				return fmt.Errorf("cannot replace read-only skill directory %s", path)
+			}
+			return err
+		}); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := preserve(dest); err != nil {
 			return err
 		}
 		if err := os.CopyFS(dest, source); err != nil {
 			return err
 		}
-		if err := os.RemoveAll(link); err != nil {
+		if err := preserve(link); err != nil {
 			return err
 		}
 		if err := os.Symlink("../../.agents/skills/"+name, link); err != nil {
 			return err
 		}
 	}
-	if err := installAsset("ignore", filepath.Join(dir, ".sxf/.gitignore"), 0o644); err != nil {
+	ignore := filepath.Join(dir, ".sxf/.gitignore")
+	if err := preserve(ignore); err != nil {
 		return err
 	}
-	return nil
+	if err := installAsset("ignore", ignore, 0o644); err != nil {
+		return err
+	}
+	return replaceFile(filepath.Join(dir, ".sxf/version"), strings.NewReader(pin+"\n"), 0o644)
 }
 
 func installAsset(name, path string, mode fs.FileMode) error {
@@ -189,10 +239,7 @@ func installProject(dir, executable string) error {
 	if !validRelease(pin) || resolved != expected {
 		return errors.New("install a published sxf release with the shared installer before setting up this repository")
 	}
-	if err := installFiles(dir, executable); err != nil {
-		return err
-	}
-	if err := replaceFile(filepath.Join(dir, ".sxf/version"), strings.NewReader(pin+"\n"), 0o644); err != nil {
+	if err := installFiles(dir, pin); err != nil {
 		return err
 	}
 	launcher := filepath.Join(dir, "sxf")

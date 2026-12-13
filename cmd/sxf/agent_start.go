@@ -44,7 +44,7 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		case "--stdin":
 			messageArgs = append(messageArgs, args[i])
 		case "--":
-			messageArgs = append(messageArgs, args[i+1:]...)
+			messageArgs = append(messageArgs, args[i:]...)
 			i = len(args)
 		default:
 			if strings.HasPrefix(args[i], "--") {
@@ -154,11 +154,8 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
-	parentID := parent.Labels["sxf-agent-id"]
-	if depth == 0 {
-		parentID = "lead"
-	}
-	labels := map[string]string{"sxf-agent-id": id, "sxf-parent-id": parentID, "sxf-name": name, "sxf-task": "preparing", labelIssue: record.Issue, labelPhase: record.Phase.Name, labelWhere: "#" + record.Issue + " " + record.Phase.Name, labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": record.Checkout, "sxf-kind": record.Kind}
+	parentID := parent.agentID()
+	labels := map[string]string{"sxf-agent-id": id, "sxf-parent-id": parentID, "sxf-name": name, labelTask: taskPreparing, labelIssue: record.Issue, labelPhase: record.Phase.Name, labelWhere: "#" + record.Issue + " " + record.Phase.Name, labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": record.Checkout, "sxf-kind": record.Kind}
 	run := runInfo{Executable: executable, EnvNames: record.EnvNames, GitDir: gitDir}
 	m := model{modelName, effort}
 	command := run.roleCommand(m)
@@ -192,10 +189,10 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		return err
 	}
 	defer func() { _ = taskLock.Close() }()
-	if err := hc.label(ctx, address, map[string]string{"sxf-task": "sending"}); err != nil {
+	if err := hc.label(ctx, address, map[string]string{labelTask: taskSending}); err != nil {
 		return fmt.Errorf("could not record task delivery attempt: %w", err)
 	}
-	message := task + "\n\nReport your outcome with `sxf agent done [findings]` or `sxf agent blocked '<reason>'`. If reviewing, include findings and a complete coverage list in your report. Run `sxf agent --help` for coordination."
+	message := task + "\n\nReport your outcome with `sxf agent done [findings]` or `sxf agent blocked '<reason>'`. Run `sxf agent --help` for coordination."
 	if depth == 0 {
 		message += " Delegate focused work with `sxf agent start` when needed."
 	}
@@ -203,12 +200,12 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		if classifySend(err) == sendUncertain {
 			return fmt.Errorf("task delivery to %s is uncertain; inspect it before retrying: %w", name, err)
 		}
-		if labelErr := hc.label(ctx, address, map[string]string{"sxf-task": "failed"}); labelErr != nil {
+		if labelErr := hc.label(ctx, address, map[string]string{labelTask: taskFailed}); labelErr != nil {
 			return errors.Join(fmt.Errorf("task was not delivered to %s: %w", name, err), labelErr)
 		}
 		return fmt.Errorf("task was not delivered to %s: %w", name, err)
 	}
-	if err := hc.label(ctx, address, map[string]string{"sxf-task": "submitted"}); err != nil {
+	if err := hc.label(ctx, address, map[string]string{labelTask: taskSubmitted}); err != nil {
 		return fmt.Errorf("task was delivered to %s but tracking could not be recorded; do not resend: %w", name, err)
 	}
 	return nil

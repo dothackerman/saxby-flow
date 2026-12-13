@@ -557,22 +557,16 @@ func TestPhaseWaitsForSubmittedTaskAfterLeadVerdict(t *testing.T) {
 	childLabels := map[string]string{labelRunID: labels[labelRunID], labelAttempt: labels[labelAttempt], "sxf-task": "submitted"}
 	hc.add(fakeTerm{address: "child", parent: "lead", status: "idle", labels: childLabels})
 	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
-	checks := 0
-	hc.onCall(func(call string) {
-		if call == "hc get child --json" {
-			checks++
-			if checks == 2 {
-				if err := hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported}); err != nil {
-					t.Error(err)
-				}
-			}
+	completed := false
+	hc.afterPause = func() {
+		hc.behave("child", "reports")
+		if err := hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported}); err != nil {
+			t.Fatal(err)
 		}
-	})
-	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop != nil {
-		t.Fatalf("wait = %+v", stop)
+		completed = true
 	}
-	if checks < 2 {
-		t.Fatal("phase completed while a task was still pending")
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop != nil || !completed {
+		t.Fatalf("supervision ended with stop=%v, child completed=%v", stop, completed)
 	}
 }
 
@@ -627,17 +621,16 @@ func TestExitedParentDoesNotAbandonWorkingDescendant(t *testing.T) {
 	childLabels := maps.Clone(parentLabels)
 	hc.add(fakeTerm{address: "child", parent: "parent", status: "working", labels: childLabels})
 	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
-	checks := 0
-	hc.onCall(func(call string) {
-		if call == "hc get child --json" {
-			checks++
-			if checks == 2 {
-				_ = hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported})
-			}
+	completed := false
+	hc.afterPause = func() {
+		hc.behave("child", "reports")
+		if err := hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported}); err != nil {
+			t.Fatal(err)
 		}
-	})
-	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop == nil || checks < 2 {
-		t.Fatalf("wait ended before descendant completed: stop=%v checks=%d", stop, checks)
+		completed = true
+	}
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop == nil || !completed {
+		t.Fatalf("supervision ended with stop=%v, child completed=%v", stop, completed)
 	}
 }
 
@@ -649,17 +642,16 @@ func TestBlockedLeadWaitsForWorkingSubAgent(t *testing.T) {
 	childLabels["sxf-task"] = "submitted"
 	hc.add(fakeTerm{address: "child", parent: "lead", status: "working", labels: childLabels})
 	hc.expect(turnEnds("lead", "done").label(labelVerdict, "blocked: issue"))
-	checks := 0
-	hc.onCall(func(call string) {
-		if call == "hc get child --json" {
-			checks++
-			if checks == 2 {
-				_ = hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported})
-			}
+	completed := false
+	hc.afterPause = func() {
+		hc.behave("child", "reports")
+		if err := hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported}); err != nil {
+			t.Fatal(err)
 		}
-	})
-	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop == nil || checks < 2 {
-		t.Fatalf("wait ended before sub-agent completed: stop=%v checks=%d", stop, checks)
+		completed = true
+	}
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop == nil || !completed {
+		t.Fatalf("supervision ended with stop=%v, child completed=%v", stop, completed)
 	}
 }
 
@@ -671,16 +663,15 @@ func TestPhaseWaitsWhenReportedSubAgentStillWorks(t *testing.T) {
 	childLabels["sxf-task"] = taskReported
 	hc.add(fakeTerm{address: "child", parent: "lead", status: "working", labels: childLabels})
 	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
-	checks := 0
-	hc.onCall(func(call string) {
-		if call == "hc get child --json" {
-			checks++
-			if checks == 2 {
-				hc.behave("child", "reports")
-			}
+	completed := false
+	hc.afterPause = func() {
+		hc.behave("child", "reports")
+		if err := hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported}); err != nil {
+			t.Fatal(err)
 		}
-	})
-	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop != nil || checks < 2 {
-		t.Fatalf("phase completed while reported agent worked: stop=%v checks=%d", stop, checks)
+		completed = true
+	}
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop != nil || !completed {
+		t.Fatalf("supervision ended with stop=%v, child completed=%v", stop, completed)
 	}
 }

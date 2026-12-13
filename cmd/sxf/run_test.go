@@ -376,6 +376,16 @@ esac
 			t.Fatalf("started %d leads", got)
 		}
 	})
+	t.Run("a remaining agent in a ticket worktree blocks adoption without a record", func(t *testing.T) {
+		hc := newFakeHC(t)
+		hc.add(fakeTerm{address: "child", cwd: filepath.Join(tmp, "ticket"), labels: map[string]string{labelIssue: "7", "sxf-checkout": root, "sxf-kind": "ticket"}})
+		if err := runTicket(hc, "--resume", "implement"); err == nil || !strings.Contains(err.Error(), "record") {
+			t.Fatalf("missing record: %v", err)
+		}
+		if len(leadLaunches(hc.calls())) != 0 {
+			t.Fatal("started another lead")
+		}
+	})
 	t.Run("failed preparation preserves the completed record", func(t *testing.T) {
 		hc := newFakeHC(t)
 		hc.expect(finishes("t1"), finishes("t2"))

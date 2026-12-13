@@ -92,8 +92,15 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 			return err
 		}
 		for _, term := range terms {
-			if term.Cwd == run.Worktree && term.liveOrLost() {
-				return fmt.Errorf("local run record is missing, but agents for %s #%s remain in %s; inspect them before recovery", inv.Kind, inv.Issue, run.Worktree)
+			if !term.liveOrLost() {
+				continue
+			}
+			agent, err := hc.get(ctx, term.Address)
+			if err != nil {
+				return err
+			}
+			if agent.Labels["sxf-checkout"] == root && agent.Labels["sxf-kind"] == inv.Kind || agent.Labels["sxf-checkout"] == "" && term.Cwd == run.Worktree {
+				return fmt.Errorf("local run record is missing, but agents for %s #%s remain in %s; inspect them before recovery", inv.Kind, inv.Issue, term.Cwd)
 			}
 		}
 	}

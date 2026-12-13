@@ -762,6 +762,7 @@ type fakeHC struct {
 	log        []string
 	commands   [][]string
 	slept      []time.Duration
+	afterPause func()
 	hook       func(string)
 	broken     map[string]error
 	answered   []rawAnswer
@@ -806,7 +807,12 @@ func (r *realHC) supervisor(out *terminalOutput) phaseSupervisor {
 func (f *fakeHC) pause(ctx context.Context, d time.Duration) error {
 	f.mu.Lock()
 	f.slept = append(f.slept, d)
+	after := f.afterPause
+	f.afterPause = nil
 	f.mu.Unlock()
+	if after != nil {
+		after()
+	}
 	return ctx.Err()
 }
 
@@ -1019,7 +1025,7 @@ func (f *fakeHC) answer(args []string) (string, error) {
 		}
 		return f.render(f.terminalDocument(command, e))
 	case "send":
-		e.sent = append(e.sent, strings.Join(args[2:], " "))
+		e.sent = append(e.sent, args[len(args)-1])
 		return f.render(f.sendDocument(e))
 	case "interrupt":
 		return f.interrupt(e)
@@ -1577,85 +1583,11 @@ func TestStandInGuardCatchesStandIns(t *testing.T) {
 	}
 }
 
-func writeAgentHC(t *testing.T, dir string, record *runRecord, root string) {
+func serveAgentCLI(t *testing.T, dir string, record *runRecord, cwd string) (*fakeHC, string) {
 	t.Helper()
-	var getSamples, listSamples []struct {
-		Stdout map[string]any `json:"stdout"`
-	}
-	for _, item := range []struct {
-		path   string
-		result any
-	}{{"testdata/hc/get.json", &getSamples}, {"testdata/hc/ls.json", &listSamples}} {
-		data, err := os.ReadFile(item.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(data, item.result); err != nil {
-			t.Fatal(err)
-		}
-	}
-	get := getSamples[0].Stdout
-	get["labels"] = map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}
-	list := listSamples[0].Stdout
-	list["terminals"] = []any{list["terminals"].([]any)[0]}
-	for name, value := range map[string]any{"get.json": get, "ls.json": list} {
-		data, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		put(t, filepath.Join(dir, name), string(data), 0o600)
-	}
-	put(t, filepath.Join(dir, "hc"), "#!/bin/sh\ncase \"$1\" in\nget) cat \"$FIXTURES/get.json\" ;;\nls) cat \"$FIXTURES/ls.json\" ;;\nlabel) printf '%s\\0' \"$@\" > \"$FIXTURES/label\" ;;\n*) exit 1 ;;\nesac\n", 0o755)
-}
-
-func writeDelegationHC(t *testing.T, dir string, record *runRecord, root, runDir string) {
-	t.Helper()
-	writeAgentHC(t, dir, record, root)
-	for _, filename := range []string{"get.json", "ls.json"} {
-		path := filepath.Join(dir, filename)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var doc map[string]any
-		if err := json.Unmarshal(data, &doc); err != nil {
-			t.Fatal(err)
-		}
-		if filename == "get.json" {
-			doc["cwd"] = runDir
-			if foreground, ok := doc["foreground"].(map[string]any); ok {
-				foreground["cwd"] = runDir
-			}
-		} else {
-			doc["terminals"].([]any)[0].(map[string]any)["cwd"] = runDir
-		}
-		data, err = json.Marshal(doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		put(t, path, string(data), 0o600)
-	}
-	for _, filename := range []string{"run", "wait"} {
-		data, err := os.ReadFile(filepath.Join("testdata", "hc", filename+".json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var samples []struct {
-			Stdout map[string]any `json:"stdout"`
-		}
-		if err := json.Unmarshal(data, &samples); err != nil {
-			t.Fatal(err)
-		}
-		if filename == "run" {
-			samples[0].Stdout["address"] = "t2"
-		}
-		data, err = json.Marshal(samples[0].Stdout)
-		if err != nil {
-			t.Fatal(err)
-		}
-		put(t, filepath.Join(dir, filename+".json"), string(data), 0o600)
-	}
-	put(t, filepath.Join(dir, "hc"), "#!/bin/sh\ncase \"$1\" in\nget) cat \"$FIXTURES/get.json\" ;;\nls) cat \"$FIXTURES/ls.json\" ;;\nrun) printf '%s\\0' \"$@\" > \"$FIXTURES/run-args\"; cat \"$FIXTURES/run.json\" ;;\nwait) cat \"$FIXTURES/wait.json\" ;;\nlabel) : ;;\nsend) printf '%s\\0' \"$@\" > \"$FIXTURES/send-args\" ;;\n*) exit 1 ;;\nesac\n", 0o755)
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", cwd: cwd, labels: map[string]string{labelLead: "true", labelIssue: record.Issue, labelPhase: record.Phase.Name, labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": record.Checkout, "sxf-kind": record.Kind}})
+	return hc, hc.serveCLI(t, dir)
 }
 
 func (f *fakeHC) setForegroundDir(address, dir string) {
