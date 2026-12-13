@@ -64,6 +64,13 @@ func TestHelpOutsideCheckout(t *testing.T) {
 	}
 }
 
+func releaseData(home string) string {
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "Application Support")
+	}
+	return filepath.Join(home, "data")
+}
+
 func TestCheckoutSelectsNearestPinnedRelease(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, "project")
@@ -79,7 +86,7 @@ func TestCheckoutSelectsNearestPinnedRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, v := range []string{"v1.0.0", "v2.0.0"} {
-		put(t, filepath.Join(home, "data/sxf/releases", v, "sxf_"+runtime.GOOS+"_"+runtime.GOARCH), "#!/bin/sh\necho "+v+"\n", 0o755)
+		put(t, filepath.Join(releaseData(home), "sxf/releases", v, "sxf_"+runtime.GOOS+"_"+runtime.GOARCH), "#!/bin/sh\necho "+v+"\n", 0o755)
 	}
 	bin := filepath.Join(home, "sxf")
 	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
@@ -195,7 +202,14 @@ func TestProjectInstallMigratesAndRepairs(t *testing.T) {
 	for _, tool := range []string{"gh", "hc", "claude", "codex"} {
 		put(t, filepath.Join(tools, tool), "#!/bin/sh\nexit 0\n", 0o755)
 	}
-	program := filepath.Join(home, "data/sxf/releases/v1.0.0/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+	data := releaseData(home)
+	if err := os.MkdirAll(filepath.Dir(data), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), data); err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(releaseData(home), "sxf/releases/v1.0.0/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
 	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +266,7 @@ func TestProjectInstallMigratesAndRepairs(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(repo, ".sxf/version")); err != nil || string(got) != "v1.0.0\n" {
 		t.Fatalf("failed upgrade changed pin: %q %v", got, err)
 	}
-	newer := filepath.Join(home, "data/sxf/releases/v2.0.0/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+	newer := filepath.Join(releaseData(home), "sxf/releases/v2.0.0/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
 	if err := os.MkdirAll(filepath.Dir(newer), 0o755); err != nil {
 		t.Fatal(err)
 	}
