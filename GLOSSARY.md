@@ -64,6 +64,14 @@ _Avoid_: CLI, provider, agent program
 The record a **Harness** keeps of one **Agent**, from which the harness can bring that agent back.
 _Avoid_: Session, conversation, rollout, history
 
+**Agent access scope**:
+The environment variable names and the writable folders outside the **Run worktree** that a **Run** gives to each of its **Agents**.
+_Avoid_: Grant, permissions, sandbox config
+
+**Known dev-tool**:
+A development tool that sxf can find in a repository and whose folders sxf can find on a machine, so that it can propose them for the **Agent access scope**.
+_Avoid_: Preset, tool profile, supported tool
+
 ### Stopping and coming back
 
 **Resume**:
