@@ -1,5 +1,6 @@
 name: CI
 on:
+  workflow_call:
   schedule:
     - cron: "0 6 * * 1"
   pull_request:
@@ -23,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -31,12 +32,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: latest
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -48,22 +43,60 @@ jobs:
           path: .git/custom-gcl-*
           key: custom-gcl-${{ steps.go.outputs.version }}-${{ hashFiles('.custom-gcl.yml', 'lint/**') }}
       - run: go vet ./...
-      - run: go test -race ./...
+      - run: GORACE=atexit_sleep_ms=0 go test -race -skip '^TestRealDevTools$' ./...
       - run: ./lint.sh --check
 
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: latest
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      - run: go test -race ./...
+      - run: GORACE=atexit_sleep_ms=0 go test -race -skip '^TestRealDevTools$' ./...
       - run: sh -n install.sh
+
+  devtools:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        tools:
+          - go: oldstable
+            dotnet: '10.0.x'
+            yarn: yarn@latest
+          - go: stable
+            dotnet: '11.0.x'
+            yarn: '@yarnpkg/cli-dist@latest'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ matrix.tools.go }}
+          check-latest: true
+          cache: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: latest
+          enable-cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 'lts/*'
+          check-latest: true
+          package-manager-cache: false
+      - name: Install package managers
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" npm@latest pnpm@latest '${{ matrix.tools.yarn }}'
+          echo "$RUNNER_TEMP/tools/node_modules/.bin" >> "$GITHUB_PATH"
+          python -m pip install --upgrade pip
+      - uses: actions/setup-dotnet@v5
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: ${{ matrix.tools.dotnet }}
+      - run: go test -v -count=1 -run '^TestRealDevTools$' ./cmd/sxf
