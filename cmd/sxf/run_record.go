@@ -74,7 +74,7 @@ func loadRunRecord(root string, inv invocation) (*runRecord, error) {
 			return nil, fmt.Errorf("incomplete phase in run record %s: missing %s", path, name)
 		}
 	}
-	if record.Schema != 1 || record.Checkout != root || record.Kind != inv.Kind || record.Issue != inv.Issue || !filepath.IsLocal(record.Branch) || !validIdentity(record.RunID) || record.Version == "" || !validIdentity(record.Attempt) || !validRecordedPhase(record.Phase) {
+	if record.Schema != 1 || record.Checkout != root || record.Kind != inv.Kind || record.Issue != inv.Issue || !filepath.IsLocal(record.Branch) || !validIdentity(record.RunID) || (record.Version != "dev" && !validRelease(record.Version)) || !validIdentity(record.Attempt) || !validRecordedPhase(record.Phase) {
 		return nil, fmt.Errorf("unsupported or inconsistent run record %s", path)
 	}
 	for _, name := range record.EnvNames {

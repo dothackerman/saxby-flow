@@ -339,6 +339,27 @@ esac
 			t.Fatal(err)
 		}
 	})
+	t.Run("a record with an invalid version is rejected", func(t *testing.T) {
+		if err := runTicket(newFakeHC(t)); err == nil {
+			t.Fatal("expected unfinished run")
+		}
+		path := filepath.Join(root, ".sxf/runs/ticket-7.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		damaged := strings.Replace(string(data), `"version": "dev"`, `"version": "../other"`, 1)
+		if damaged == string(data) {
+			t.Fatal("record lacks version")
+		}
+		put(t, path, damaged, 0o600)
+		if err := runTicket(newFakeHC(t)); err == nil || !strings.Contains(err.Error(), "record") {
+			t.Fatalf("invalid version: %v", err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("missing local record with remaining agents blocks a named restart", func(t *testing.T) {
 		hc := newFakeHC(t)
 		if err := runTicket(hc); err == nil {
