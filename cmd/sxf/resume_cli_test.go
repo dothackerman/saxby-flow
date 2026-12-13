@@ -174,6 +174,31 @@ func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
 			}
 		}
 	})
+	t.Run("revived lead discovers its recorded roles from another directory", func(t *testing.T) {
+		r := newResumeCLI(t, releases)
+		if out, err := r.run(); err == nil {
+			t.Fatalf("expected unfinished phase: %s", out)
+		}
+		r.upgrade()
+		r.hc.stopHerdr("stopped_by_restart")
+		r.hc.expect(startsIdle("t2"))
+		r.hc.breaks("hc send", errors.New("send unavailable"))
+		if out, err := r.run("--resume"); err == nil {
+			t.Fatalf("expected recovery guidance: %s", out)
+		}
+		r.hc.breaks("hc send", nil)
+		cmd := exec.Command(r.v1, "agent", "--help")
+		cmd.Dir = r.home
+		cmd.Env = append(os.Environ(), "HOME="+r.home, "XDG_DATA_HOME="+filepath.Join(r.home, "data"), "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID=t2", "SXF_TEST_HC_SOCKET="+r.socket)
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "reviewer") {
+			t.Fatalf("revived lead help: %s %v", out, err)
+		}
+		r.hc.expect(turnEnds("t2", "done").label("verdict", "done"), turnEnds("t3", "done").label("verdict", "done"))
+		if out, err := r.run("--resume"); err != nil {
+			t.Fatalf("continue after recovery: %s %v", out, err)
+		}
+	})
 	t.Run("failed restart cannot select the old lead", func(t *testing.T) {
 		r := newResumeCLI(t, releases)
 		if out, err := r.run(); err == nil {

@@ -12,4 +12,4 @@ A sub-agent is finished when it reports done or goes idle. Never use `hc kill` a
 {{template "roles.md" $}}
 {{- end}}
 
-Commit all your work. Your last command is `{{.Verdict.Done}}` when the phase is complete, or `{{.Verdict.Blocked}}` if you cannot complete it. Then say the same in your final message.
+Run `sxf agent --help` to discover operations and configured roles. Commit all your work. Your last command is `{{.Verdict.Done}}` when the phase is complete, or `{{.Verdict.Blocked}}` if you cannot complete it. Then say the same in your final message.

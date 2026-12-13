@@ -75,7 +75,9 @@ Each phase names a skill and the models to use. Edit the two files to change mod
 
 ## What a phase does
 
-The skill of a phase says what its lead agent does. sxf calls the skill with no argument and adds only the text that every lead agent gets: the issue, the run branch, the base ref, the worktrees folder, the rules for herdr terminals and sub-agents, the sub-agent commands of the phase's roles, and the request for a phase verdict. To change what a phase does, edit its skill or name another one.
+A lead can run `sxf agent --help` to see its reporting operations and configured roles. Use `sxf agent done` when the phase is complete, or `sxf agent blocked 'reason'` when it cannot continue. Either accepts a single literal message or `--stdin` for multiline text; blocked requires a reason. Messages are limited to 32,768 UTF-8 bytes. Shorten a longer report or refer to a shared artifact. The supervisor still checks the worktree after a done report.
+
+The skill of a phase says what its lead agent does. sxf calls the skill with no argument and adds only the text that every lead agent gets: the issue, the run branch, the base ref, the worktrees folder, the rules for herdr terminals and sub-agents, the sub-agent commands of the phase's roles, and the request for a phase verdict through `sxf agent`. To change what a phase does, edit its skill or name another one.
 
 The shipped skills follow your repository's verification instructions for each phase, such as when to run tests or typechecking. sxf adds no verification rule of its own, so a repository without such instructions gets no test run from sxf. Write the instructions where the agents read them, such as `AGENTS.md`.
 
