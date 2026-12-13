@@ -4,8 +4,8 @@ Today a lead agent has to understand herdr to delegate work and find its sub-age
 
 ## Consequences
 
-The supervisor can interrupt and revive only the lead agent and its direct sub-agents. Only the lead can delegate or inspect their work. We will disable native delegation for each harness invocation that sxf starts or revives, leaving the user's other sessions unchanged.
+An implementer can ask an investigator to check a detail in its own worktree. To support that handoff, the lead at depth 0 and its direct sub-agents at depth 1 can delegate. At depth 2, sxf rejects delegation before starting a terminal. We disable native delegation for each harness invocation that sxf starts or revives, leaving the user's other sessions unchanged.
 
-A lead addresses a sub-agent by the same name after a revive, even when its terminal address changes (ADR 0006). A sub-agent reports to its lead. The lead receives the outcome and any findings together. The lead's own report is the phase verdict.
+Each parent can address and inspect only its direct sub-agents. Their names survive a revive even when terminal addresses change (ADR 0006). Each sub-agent reports its outcome and findings to its immediate parent. Only the lead's report sets the phase verdict.
 
-The initial instructions explain how to report and where to find help. Help shows what the caller can do. This keeps instructions for occasional operations out of every prompt.
+The supervisor tracks both levels, including work under an idle parent. On recovery it restores parent links from the lead down and resolves interrupted work from the deepest agents up. A missing parent requires operator intervention.
