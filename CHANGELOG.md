@@ -21,6 +21,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Interruption and transcript recovery now include both levels of sub-agents, preserving names and immediate parent relationships as terminals move. Continue messages no longer ask agents to track terminal addresses.
 - New and revived lead agents open in the herdr space running sxf without taking focus. Previously, each lead opened in whichever space you were using and selected its tab.
 - When herdr reports no space for the terminal running sxf, for example when sxf runs outside herdr, the lead agent no longer gets a tab. Use the printed `hc attach` command to open it.
 

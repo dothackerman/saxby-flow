@@ -13,4 +13,4 @@ Each agent terminal carries a `transcript=<harness>:<id>` label that points at i
 
 ## Consequences
 
-A revived agent has a new address. sxf tells revived sub-agents the lead agent's new address, and tells the lead agent where its sub-agents moved. The run labels move to the new terminal, and the old terminal stays readable. The launcher of ADR 0004 now also writes this label.
+A revived agent has a new address. sxf retains its logical identity and parent relationship and resolves current addresses internally; continue messages need no address mapping. The run labels move to the new terminal, and the old terminal stays readable. The launcher of ADR 0004 now also writes this label.

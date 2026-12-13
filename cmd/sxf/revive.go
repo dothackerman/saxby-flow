@@ -96,9 +96,15 @@ func (s phaseSupervisor) reviveLead(ctx context.Context, run runInfo, p phase, a
 		if !old.resumedTranscript() {
 			return address, nil
 		}
-		previous, err = s.lostAddresses(ctx, map[string]string{
+		labels := map[string]string{
 			labelLead: "true", labelIssue: run.Issue, labelTranscript: old.Labels[labelTranscript],
-		})
+		}
+		for _, key := range []string{labelRunID, labelAttempt} {
+			if old.Labels[key] != "" {
+				labels[key] = old.Labels[key]
+			}
+		}
+		previous, err = s.lostAddresses(ctx, labels)
 		if err != nil || len(previous) == 0 {
 			return address, err
 		}
@@ -189,7 +195,13 @@ func (s phaseSupervisor) subAgents(ctx context.Context, address string) (found [
 		return nil, false, err
 	}
 	if lead.resumedTranscript() {
-		earlier, err := s.lostAddresses(ctx, map[string]string{labelTranscript: lead.Labels[labelTranscript]})
+		labels := map[string]string{labelTranscript: lead.Labels[labelTranscript]}
+		for _, key := range []string{labelRunID, labelAttempt} {
+			if lead.Labels[key] != "" {
+				labels[key] = lead.Labels[key]
+			}
+		}
+		earlier, err := s.lostAddresses(ctx, labels)
 		if err != nil {
 			return nil, false, err
 		}
@@ -237,6 +249,10 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 	var moved []move
 	for _, sub := range s.reviveSubAgents(ctx, report, lead, subs, verdictDone) {
 		address := sub.now.Address
+		failures := report.failures
+		if ctx.Err() == nil {
+			s.continueSubAgents(ctx, report, address, verdictDone)
+		}
 		for _, old := range sub.before {
 			moved = append(moved, move{old.Address, address})
 		}
@@ -249,7 +265,9 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 			report.fail("Sub-agent "+address+": Could not write the continue message", err)
 			continue
 		}
-		s.continueSubAgent(ctx, report, sub.now, message, verdictDone)
+		if report.failures == failures {
+			s.continueSubAgent(ctx, report, sub.now, message, verdictDone)
+		}
 	}
 	return moved
 }
@@ -269,10 +287,20 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 		}
 		mark := old.Labels[labelInterrupted]
 		if mark == "" || mark == "false" {
-			for _, stale := range sub.unreleased() {
-				s.releaseRunLabels(ctx, stale)
+			children, _, err := s.subAgents(ctx, old.Address)
+			if err != nil {
+				report.fail("Sub-agent "+old.Address+": Could not check its descendants", err)
+				continue
 			}
-			continue
+			needsParent := slices.ContainsFunc(children, func(child agent) bool {
+				return child.now.State == "live" || (child.now.Labels[labelInterrupted] != "" && child.now.Labels[labelInterrupted] != "false")
+			})
+			if !needsParent {
+				for _, stale := range sub.unreleased() {
+					s.releaseRunLabels(ctx, stale)
+				}
+				continue
+			}
 		}
 		subject := "Sub-agent " + old.Address
 		if err := ctx.Err(); err != nil {
@@ -295,7 +323,7 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 			continue
 		}
 		revival.parent = lead
-		if mark != continuationReady {
+		if mark != continuationReady && mark != "" && mark != "false" {
 			report.fail(subject+": Lost with an unclear interruption label ("+mark+"). Did not revive it", nil)
 			report.add("Revive it with: " + reviveByHand(revival))
 			report.add("Then inspect the new terminal. If it needs no continuation, clear its label with hc label <new address> interrupted=. If it still needs a continue message, use " + markSubAgentReady("<new address>") + " and retry --resume.")

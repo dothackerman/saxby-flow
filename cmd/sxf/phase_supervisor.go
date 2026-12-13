@@ -345,14 +345,45 @@ func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal,
 }
 
 func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) error {
-	children, err := s.hc.children(ctx, address)
+	lead, err := s.hc.get(ctx, address)
 	problems := []error{err}
 	var working []terminal
-	for _, child := range children {
-		if child.Status.State != "working" {
-			continue
+	if err == nil && lead.Labels[labelRunID] != "" && lead.Labels[labelAttempt] != "" {
+		scoped, listErr := s.hc.list(ctx, map[string]string{labelRunID: lead.Labels[labelRunID], labelAttempt: lead.Labels[labelAttempt]})
+		problems = append(problems, listErr)
+		for _, item := range scoped {
+			if item.Address == address {
+				continue
+			}
+			term, getErr := s.hc.get(ctx, item.Address)
+			if getErr != nil {
+				problems = append(problems, getErr)
+			} else if term.Status.State == "working" {
+				working = append(working, term)
+			}
 		}
-		working = append(working, child)
+	} else {
+		all, listErr := s.hc.listAll(ctx, nil)
+		problems = append(problems, listErr)
+		for _, child := range all {
+			if child.Parent != address {
+				continue
+			}
+			if child.State == "live" {
+				term, getErr := s.hc.get(ctx, child.Address)
+				problems = append(problems, getErr)
+				if getErr == nil && term.Status.State == "working" {
+					working = append(working, term)
+				}
+			}
+			grandchildren, childErr := s.hc.children(ctx, child.Address)
+			problems = append(problems, childErr)
+			for _, grandchild := range grandchildren {
+				if grandchild.Status.State == "working" {
+					working = append(working, grandchild)
+				}
+			}
+		}
 	}
 	var group sync.WaitGroup
 	failures := make([]error, len(working))
@@ -366,7 +397,7 @@ func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) er
 	if err := s.pause(ctx, 15*time.Second); err != nil {
 		return errors.Join(append(problems, err)...)
 	}
-	lead, err := s.hc.get(ctx, address)
+	lead, err = s.hc.get(ctx, address)
 	problems = append(problems, err)
 	if err == nil && lead.Status.State == "working" {
 		_, err = s.hc.interrupt(ctx, address)
