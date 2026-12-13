@@ -16,7 +16,11 @@ type knownDevTool struct {
 	command      []string
 }
 
-var knownDevTools = []knownDevTool{{"uv", "uv.lock", []string{"cache", "dir"}}}
+var knownDevTools = []knownDevTool{
+	{"uv", "uv.lock", []string{"cache", "dir"}},
+	{"npm", "package-lock.json", []string{"config", "get", "cache"}},
+	{"go", "go.mod", []string{"env", "GOCACHE", "GOMODCACHE", "GOPATH"}},
+}
 
 func installDevTools(ctx context.Context, dir string, accept, noInput bool, out *terminalOutput) error {
 	tracked, err := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "-z").Output()
@@ -40,7 +44,7 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 	for _, tool := range knownDevTools {
 		marker := ""
 		for file := range strings.SplitSeq(string(tracked), "\x00") {
-			if filepath.Base(file) == tool.marker {
+			if filepath.Base(file) == tool.marker || (tool.name == "npm" && filepath.Base(file) == "npm-shrinkwrap.json") {
 				marker = file
 				break
 			}
@@ -59,34 +63,47 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 			return fmt.Errorf("%s cache folder: %w", tool.name, err)
 		}
 		folder := strings.TrimSpace(string(result))
-		if !filepath.IsAbs(folder) || folder == "/" || folder == home || strings.ContainsAny(folder, "\r\n") {
-			return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
+		folders := []string{folder}
+		if tool.name == "go" {
+			lines := strings.Split(folder, "\n")
+			if len(lines) != 3 {
+				return fmt.Errorf("go returned invalid cache folders %q", folder)
+			}
+			folders = []string{lines[0], lines[1], filepath.Join(strings.Split(lines[2], string(os.PathListSeparator))[0], "pkg", "sumdb")}
 		}
-		folder = filepath.Clean(folder)
-		if folder == "/" || folder == filepath.Clean(home) {
-			return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
+		if tool.name == "npm" {
+			folders = []string{filepath.Join(folder, "_cacache"), filepath.Join(folder, "_logs")}
 		}
-		entry := folder
-		if relative, ok := strings.CutPrefix(folder, home+string(filepath.Separator)); ok {
-			entry = "~/" + relative
+		for _, folder := range folders {
+			if !filepath.IsAbs(folder) || folder == "/" || folder == home || strings.ContainsAny(folder, "\r\n") {
+				return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
+			}
+			folder = filepath.Clean(folder)
+			if folder == "/" || folder == filepath.Clean(home) {
+				return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
+			}
+			entry := folder
+			if relative, ok := strings.CutPrefix(folder, home+string(filepath.Separator)); ok {
+				entry = "~/" + relative
+			}
+			if localHas(string(data), "folders", entry) || localHas(string(data), "folders", folder) {
+				continue
+			}
+			info, err := os.Stat(folder)
+			missing := errors.Is(err, os.ErrNotExist)
+			if err != nil && !missing {
+				return err
+			}
+			if err == nil && !info.IsDir() {
+				return fmt.Errorf("%s is not a directory", folder)
+			}
+			description := fmt.Sprintf("%s (%s): %s", tool.name, marker, entry)
+			if missing {
+				description += " (will create)"
+			}
+			out.plain(description)
+			proposals = append(proposals, proposal{tool.name, folder, entry, missing})
 		}
-		if localHas(string(data), "folders", entry) || localHas(string(data), "folders", folder) {
-			continue
-		}
-		info, err := os.Stat(folder)
-		missing := errors.Is(err, os.ErrNotExist)
-		if err != nil && !missing {
-			return err
-		}
-		if err == nil && !info.IsDir() {
-			return fmt.Errorf("%s is not a directory", folder)
-		}
-		description := fmt.Sprintf("%s (%s): %s", tool.name, marker, entry)
-		if missing {
-			description += " (will create)"
-		}
-		out.plain(description)
-		proposals = append(proposals, proposal{tool.name, folder, entry, missing})
 	}
 	if len(proposals) == 0 {
 		return nil
@@ -131,26 +148,32 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 			break
 		}
 	}
+	decisions := make(map[string]bool)
 	for _, p := range proposals {
 		add := choice == "all"
 		if choice == "choose" {
-			for {
-				if _, err := fmt.Fprintf(tty, "Add folders for %s? [y/n]: ", p.name); err != nil {
-					return err
+			if previous, ok := decisions[p.name]; ok {
+				add = previous
+			} else {
+				for {
+					if _, err := fmt.Fprintf(tty, "Add folders for %s? [y/n]: ", p.name); err != nil {
+						return err
+					}
+					answer, err := reader.ReadString('\n')
+					if err != nil {
+						return fmt.Errorf("read %s choice: %w", p.name, err)
+					}
+					switch strings.ToLower(strings.TrimSpace(answer)) {
+					case "y", "yes":
+						add = true
+					case "n", "no":
+						add = false
+					default:
+						continue
+					}
+					break
 				}
-				answer, err := reader.ReadString('\n')
-				if err != nil {
-					return fmt.Errorf("read %s choice: %w", p.name, err)
-				}
-				switch strings.ToLower(strings.TrimSpace(answer)) {
-				case "y", "yes":
-					add = true
-				case "n", "no":
-					add = false
-				default:
-					continue
-				}
-				break
+				decisions[p.name] = add
 			}
 		}
 		if add {
@@ -161,7 +184,7 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 				out.plain("Created " + p.folder)
 			}
 			data = addLocalLine(data, "folders", p.entry)
-		} else {
+		} else if !localHas(string(data), "declined", p.name) {
 			data = addLocalLine(data, "declined", p.name)
 		}
 		if err := os.WriteFile(path, data, 0o644); err != nil {

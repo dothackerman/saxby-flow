@@ -6,7 +6,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Added
 
-- Repository install finds tracked `uv.lock` files and asks before adding uv’s cache folder. Press Enter to add all proposals, choose per dev-tool, or decline all. For scripts, `--yes` accepts and creates missing folders; `--no-input` or the absence of a terminal prints proposals without adding or declining them.
+- Repository install finds tracked markers for uv, npm, and Go and asks before adding their cache folders. Press Enter to add all proposals, choose per dev-tool, or decline all. For scripts, `--yes` accepts and creates missing folders; `--no-input` or the absence of a terminal prints proposals without adding or declining them.
 
 - Leads and first-level sub-agents can delegate with `sxf agent start`, using a configured role or an explicit model and effort. Sub-agents report findings or blockers to their immediate parent; second-level agents cannot delegate.
 - Parents can send follow-ups to direct sub-agents and wait for, list, or read their activity. Sub-agents can send progress updates without reporting completion. Reports retain findings separately for each sub-agent, and submission does not imply the recipient acted on a message.

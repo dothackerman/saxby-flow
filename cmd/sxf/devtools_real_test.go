@@ -61,7 +61,7 @@ func testRealDevTool(t *testing.T, tool knownDevTool) {
 	var env []string
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		if key == "HOME" || key == "PATH" || strings.HasPrefix(key, "XDG_") || strings.HasPrefix(key, "UV_") || strings.HasPrefix(key, "PYTHON") || key == "VIRTUAL_ENV" {
+		if key == "HOME" || key == "PATH" || strings.HasPrefix(key, "XDG_") || strings.HasPrefix(key, "UV_") || strings.HasPrefix(key, "PYTHON") || key == "VIRTUAL_ENV" || key == "GOCACHE" || key == "GOMODCACHE" || key == "GOPATH" {
 			continue
 		}
 		env = append(env, entry)
@@ -141,7 +141,26 @@ func testRealDevTool(t *testing.T, tool knownDevTool) {
 	if err := os.RemoveAll(filepath.Join(repo, ".venv")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.RemoveAll(filepath.Join(repo, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	if tool.name == "go" {
+		if err := os.Remove(filepath.Join(repo, "go.sum")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, folder := range folders {
+		if err := filepath.Walk(folder, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return os.Chmod(path, 0o755)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		entries, err := os.ReadDir(folder)
 		if err != nil {
 			t.Fatal(err)
@@ -155,7 +174,7 @@ func testRealDevTool(t *testing.T, tool knownDevTool) {
 			t.Fatal(err)
 		}
 	}
-	if out, err := sync(); err == nil || !strings.Contains(strings.ToLower(string(out)), "permission denied") {
+	if out, err := sync(); err == nil || (!strings.Contains(strings.ToLower(string(out)), "permission denied") && !strings.Contains(string(out), "EACCES")) {
 		t.Fatalf("cold sync without writable folders should fail with permission denied: %s: %v", out, err)
 	}
 }

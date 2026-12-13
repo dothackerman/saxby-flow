@@ -9,6 +9,68 @@ import (
 	"testing"
 )
 
+func TestInstallFindsNestedNPMCache(t *testing.T) {
+	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
+	gitTest(t, repo, "init", "-q")
+	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
+	put(t, filepath.Join(repo, "web/npm-shrinkwrap.json"), "{}", 0o644)
+	gitTest(t, repo, "add", "web/npm-shrinkwrap.json")
+	for _, name := range []string{"gh", "hc", "claude", "codex"} {
+		put(t, filepath.Join(tools, name), "#!/bin/sh\nexit 0\n", 0o755)
+	}
+	put(t, filepath.Join(tools, "npm"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/npm-cache\"\n", 0o755)
+	program := filepath.Join(releaseData(home), "sxf/releases/v1/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", program, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatal(string(out), err)
+	}
+	cmd := exec.Command(program, "install", "--yes")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v", out, err)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, ".sxf/config/access.local"))
+	if err != nil || !strings.Contains(string(data), "~/npm-cache/_cacache\n") || !strings.Contains(string(data), "~/npm-cache/_logs\n") {
+		t.Fatalf("access.local: %s: %v", data, err)
+	}
+}
+
+func TestInstallFindsGoCaches(t *testing.T) {
+	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
+	gitTest(t, repo, "init", "-q")
+	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
+	put(t, filepath.Join(repo, "nested/go.mod"), "module example.org/test\n", 0o644)
+	gitTest(t, repo, "add", "nested/go.mod")
+	for _, name := range []string{"gh", "hc", "claude", "codex"} {
+		put(t, filepath.Join(tools, name), "#!/bin/sh\nexit 0\n", 0o755)
+	}
+	put(t, filepath.Join(tools, "go"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/build\" \"$HOME/modules\" \"$HOME/gopath\"\n", 0o755)
+	program := filepath.Join(releaseData(home), "sxf/releases/v1/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", program, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatal(string(out), err)
+	}
+	cmd := exec.Command(program, "install", "--yes")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v", out, err)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, ".sxf/config/access.local"))
+	for _, want := range []string{"~/build\n", "~/modules\n", "~/gopath/pkg/sumdb\n"} {
+		if err != nil || !strings.Contains(string(data), want) {
+			t.Fatalf("access.local: %s: %v", data, err)
+		}
+	}
+}
+
 func TestInstallAcceptsTrackedUVCache(t *testing.T) {
 	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
 	gitTest(t, repo, "init", "-q")

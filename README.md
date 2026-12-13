@@ -21,7 +21,7 @@ Set up each repository separately, from its root:
 sxf install
 ```
 
-Repository setup finds known dev-tools from files tracked by Git at any depth. Currently, uv is the only known dev-tool: a tracked `uv.lock` makes the installer ask `uv cache dir` for its cache folder. If uv is missing, install skips it. An ignored marker does not count. The installer shows each new proposal and its marker, and marks folders it will create. With a terminal it asks:
+Repository setup finds known dev-tools from files tracked by Git at any depth. Known dev-tools are uv (`uv.lock`), npm (`package-lock.json` or `npm-shrinkwrap.json`), and Go (`go.mod`). The installer asks each installed tool for its cache folders; it skips a tool that is missing. An ignored marker does not count. The installer shows each new proposal and its marker, and marks folders it will create. With a terminal it asks:
 
 ```text
 uv (uv.lock): ~/.cache/uv (will create)
