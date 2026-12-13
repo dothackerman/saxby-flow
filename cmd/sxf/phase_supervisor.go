@@ -47,10 +47,40 @@ func (s phaseSupervisor) resumePoint(ctx context.Context, run runInfo, phases []
 	if err := s.continueAgents(ctx, run, phases[start].Name, latest.Address, true); err != nil {
 		return 0, "", err
 	}
+	if err := s.waitForOutstandingAgents(ctx, latest); err != nil {
+		if ctx.Err() != nil {
+			return 0, "", errors.Join(err, s.interruptAgents(context.WithoutCancel(ctx), latest.Address))
+		}
+		return 0, "", err
+	}
 	if stop := checkClean(ctx, run.Worktree); stop != nil {
 		return 0, "", stop.report(run, phases[start].Name, latest.Address)
 	}
 	return start + 1, "", nil
+}
+
+func (s phaseSupervisor) waitForOutstandingAgents(ctx context.Context, lead terminal) error {
+	for {
+		pending, err := s.pendingPhaseTasks(ctx, lead)
+		if err != nil || !pending {
+			return err
+		}
+		agents, err := s.descendants(ctx, lead.Address)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(agents, func(agent terminal) bool { return agent.Status.State == "working" })
+		if i < 0 {
+			pending, err = s.pendingPhaseTasks(ctx, lead)
+			if err != nil || !pending {
+				return err
+			}
+			return fmt.Errorf("phase %s has outstanding sub-agent work after the lead reported done; inspect the agents in herdr and retry --resume after they report", lead.Labels[labelPhase])
+		}
+		if _, err := s.hc.wait(ctx, agents[i].Address, 120*time.Second, false); err != nil {
+			return err
+		}
+	}
 }
 
 func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, address string) (err error) {

@@ -669,3 +669,68 @@ func TestResumeRejectsMismatchedParentBeforeContinuingChild(t *testing.T) {
 		t.Fatalf("continued a child with an unrelated parent: %q", got)
 	}
 }
+
+func TestResumingEarlyVerdictWaitsForOutstandingWork(t *testing.T) {
+	l := newLostRun(t)
+	l.run.RunID, l.run.Attempt, l.run.RecordedPhase = "run-id", "attempt-id", "review"
+	for address, id := range map[string]string{"t1": "lead", "t2": "fixer"} {
+		labels := map[string]string{labelRunID: l.run.RunID, labelAttempt: l.run.Attempt, labelPhase: "review", "sxf-agent-id": id}
+		if address == "t2" {
+			labels["sxf-parent-id"], labels[labelInterrupted], labels["sxf-task"] = "lead", "", "submitted"
+		} else {
+			labels[labelVerdict] = "done"
+		}
+		if err := l.hc.client().label(t.Context(), address, labels); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.hc.add(fakeTerm{address: "child", parent: "t2", status: "working", labels: map[string]string{labelRunID: l.run.RunID, labelAttempt: l.run.Attempt, labelPhase: "review", "sxf-parent-id": "fixer", "sxf-agent-id": "child", "sxf-task": "submitted"}})
+	l.hc.expect(turnEnds("child", "done").label("sxf-task", "reported"))
+	if err := l.resume(t); err == nil || !strings.Contains(err.Error(), "outstanding") {
+		t.Fatalf("advanced past outstanding work or missing guidance: %v", err)
+	}
+}
+
+func TestAgentReportsAndDepthLimitAfterTreeRevival(t *testing.T) {
+	l := newLostRun(t)
+	_, checkout := delegationFixture(t)
+	record, err := loadRunRecord(checkout, invocation{Kind: "ticket", Issue: "7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.run.RunID, l.run.Attempt, l.run.RecordedPhase = record.RunID, record.Attempt, "review"
+	l.hc.add(fakeTerm{address: "investigator", parent: "t2", cwd: l.run.Worktree, argv: claudeArgv(oddTranscript), labels: map[string]string{labelInterrupted: "ready", labelTranscript: oddTranscript}})
+	parentID := ""
+	for _, address := range []string{"t1", "t2", "investigator"} {
+		id := "lead"
+		if parentID != "" {
+			id, err = newIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		labels := map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt, labelIssue: "7", labelPhase: "review", "sxf-agent-id": id, "sxf-name": address, "sxf-parent-id": parentID, "sxf-checkout": checkout, "sxf-kind": "ticket"}
+		if err := l.hc.client().label(t.Context(), address, labels); err != nil {
+			t.Fatal(err)
+		}
+		parentID = id
+	}
+	l.hc.stopHerdr("stopped_by_restart")
+	l.hc.expect(startsIdle("t4"), startsIdle("t5"), startsIdle("t6"), turnEnds("t4", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HC_TERMINAL_ID", "t6")
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "third"}, l.hc.client(), discardOutput()); err == nil || !strings.Contains(err.Error(), "parent") {
+		t.Fatalf("depth 3: %v", err)
+	}
+	if _, err := runAgentCommand([]string{"agent", "blocked", "investigation needs input"}, l.hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.hc.sent("t5"); len(got) != 2 || !strings.Contains(got[1], "investigation needs input") {
+		t.Fatalf("direct parent messages: %q", got)
+	}
+	if len(l.hc.sent("t4")) != 1 || l.hc.term("t4").labels[labelVerdict] != "done" {
+		t.Fatal("grandchild reached lead or changed verdict")
+	}
+}

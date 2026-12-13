@@ -120,13 +120,13 @@ JAVA_HOME
 
 Use ASCII letters, digits, and underscores. Start each name with a letter or underscore. Blank lines, lines indented by four spaces, and lines starting with `#` after trimming are ignored. Each clone shares the file through Git. The file holds only names. Each agent gets the value from its herdr terminal, including an empty value if set. An unset name has no effect.
 
-sxf reads the file once at startup from the checkout where you start the run. When the file lists names, sxf prints them after the run summary. An existing lead agent continued with `--resume` keeps the role commands from its original prompt.
+sxf reads the file once at startup from the checkout where you start the run. When the file lists names, sxf prints them after the run summary. Both forms of resume keep the original list of variable names. Each new terminal supplies its own values.
 
 Claude Code and Codex use their normal login files. Login variables such as `ANTHROPIC_API_KEY` are filtered out unless `env.md` lists them.
 
 Read `env.md` before starting a run in a cloned repo. Review each change to the file in a pull request, including changes an agent wrote. A name can restore behavior the allow list avoids. For example, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` prevents Claude Code from reporting status to herdr. sxf checks only the name's syntax.
 
-A missing variable may first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name to `env.md` and start sxf again.
+A missing variable may first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name to `env.md` before starting a new run. Editing the file cannot extend an existing run’s access.
 
 ## Stop and resume
 
@@ -142,7 +142,7 @@ A phase can also stop by itself. sxf reports what it saw, whether the agents may
 
 sxf keeps a local, Git-ignored record in `.sxf/runs/` in the checkout where you started the run. It records the run and phase settings, including role choices and environment variable names, but not environment values or transcripts. Keep this record to resume on this machine. Only one supervisor can run for a work item at a time. If an unfinished run already exists, a plain start asks you to choose how to recover it.
 
-Both resume forms use the run's recorded sxf release, even when the checkout has since been upgraded. sxf reports a different checkout pin and downloads the recorded release with checksum verification if needed. An ordinary resume continues with the saved phase settings and run access scope. A named phase restart uses the current workflow settings and the run's saved access scope. A completed record remains available for a named restart; starting the same work item without `--resume` after completion starts a new run with current settings. If the record is missing or damaged, sxf stops rather than guessing. On another machine with no local agents or record, choose a phase explicitly and follow the branch adoption guidance.
+Both resume forms use the run's recorded sxf release, even when the checkout has since been upgraded. sxf reports a different checkout pin and downloads the recorded release with checksum verification if needed. An ordinary resume continues with the saved phase settings and run access scope. Later phases use the workflow read on resume, including any changes to configured roles. A named phase restart uses the current workflow settings and the run's saved access scope. A completed record remains available for a named restart; starting the same work item without `--resume` after completion starts a new run with current settings. If the record is missing or damaged, sxf stops rather than guessing. On another machine with no local agents or record, choose a phase explicitly and follow the branch adoption guidance.
 
 Use `--resume` to continue with a lead agent that is still open in herdr, or that herdr lost in a restart. Use `--resume <phase>` to restart the phase with a fresh lead agent if its lead exited or never started. If sxf cannot tell, check herdr before choosing a command.
 
