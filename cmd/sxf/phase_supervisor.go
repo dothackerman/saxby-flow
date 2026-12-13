@@ -207,6 +207,20 @@ func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phase
 			if err != nil {
 				return &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
+			if verdict := lead.Labels[labelVerdict]; verdict != "" && verdict != doneVerdict {
+				return &phaseStop{reason: verdictNotDone, detail: verdict}
+			}
+			pending, err := s.pendingPhaseTasks(ctx, lead)
+			if err != nil {
+				return &phaseStop{reason: verdictWatchFailed, cause: err}
+			}
+			if pending {
+				quiet = 0
+				if err := s.pause(ctx, 2*time.Second); err != nil {
+					return &phaseStop{reason: verdictWatchFailed, cause: err}
+				}
+				continue
+			}
 			switch verdict := lead.Labels[labelVerdict]; verdict {
 			case doneVerdict:
 				return nil
@@ -242,6 +256,58 @@ func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phase
 		}
 	}
 	return &phaseStop{reason: verdictWatchFailed, cause: ctx.Err()}
+}
+
+func (s phaseSupervisor) pendingPhaseTasks(ctx context.Context, lead terminal) (bool, error) {
+	runID, attempt := lead.Labels[labelRunID], lead.Labels[labelAttempt]
+	if runID == "" || attempt == "" {
+		return false, nil
+	}
+	terms, err := s.hc.listAll(ctx, map[string]string{labelRunID: runID, labelAttempt: attempt})
+	if err != nil {
+		return false, err
+	}
+	agents := map[string]terminal{}
+	for _, item := range terms {
+		if item.Address == lead.Address {
+			continue
+		}
+		term, err := s.hc.get(ctx, item.Address)
+		if err != nil {
+			return false, err
+		}
+		if term.Labels["sxf-task"] == "" {
+			continue
+		}
+		id := term.Labels["sxf-agent-id"]
+		if id == "" {
+			id = term.Address
+		}
+		previous, exists := agents[id]
+		if exists && previous.State == "live" && term.State == "live" {
+			return false, fmt.Errorf("sub-agent %s has ambiguous live terminals", term.Name)
+		}
+		if !exists || term.State == "live" || (previous.State != "live" && term.CreatedMS > previous.CreatedMS) {
+			agents[id] = term
+		}
+	}
+	pending := false
+	for _, term := range agents {
+		state := term.Labels["sxf-task"]
+		switch state {
+		case taskReported:
+		case "preparing", "sending", "submitted":
+			if term.State != "live" {
+				return false, fmt.Errorf("sub-agent %s ended before its task was reported", term.Name)
+			}
+			pending = true
+		case "failed":
+			return false, fmt.Errorf("sub-agent %s did not receive its task", term.Name)
+		default:
+			return false, fmt.Errorf("sub-agent %s has an unknown task state %q", term.Name, state)
+		}
+	}
+	return pending, nil
 }
 
 func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal, error) {

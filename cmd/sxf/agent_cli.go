@@ -12,7 +12,10 @@ import (
 	"unicode/utf8"
 )
 
-const maxAgentMessage = 32768
+const (
+	maxAgentMessage = 32768
+	taskReported    = "reported"
+)
 
 func agentMessage(args []string, input io.Reader, required bool) (string, error) {
 	var inline string
@@ -95,11 +98,23 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		if err != nil {
 			return err
 		}
-		caller, _, depth, parent, err := resolveCaller(context.Background(), hc)
+		caller, record, depth, parent, err := resolveCaller(context.Background(), hc)
 		if err != nil {
 			return err
 		}
 		if depth > 0 {
+			taskLock, err := lockAgentTask(record, caller.Labels["sxf-agent-id"])
+			if err != nil {
+				return err
+			}
+			defer func() { _ = taskLock.Close() }()
+			caller, _, depth, parent, err = resolveCaller(context.Background(), hc)
+			if err != nil {
+				return err
+			}
+			if depth == 0 {
+				return errors.New("agent relationship changed; retry after recovery")
+			}
 			text := fmt.Sprintf("Sub-agent %s: %s", caller.Labels["sxf-name"], args[0])
 			if message != "" {
 				text += "\n" + message
@@ -109,6 +124,9 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 					return fmt.Errorf("report delivery is uncertain; ask your parent to inspect before retrying: %w", err)
 				}
 				return fmt.Errorf("could not deliver report to parent: %w", err)
+			}
+			if err := hc.label(context.Background(), caller.Address, map[string]string{"sxf-task": taskReported}); err != nil {
+				return fmt.Errorf("report was delivered but tracking could not be recorded; do not resend: %w", err)
 			}
 			return nil
 		}
@@ -159,16 +177,33 @@ func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int,
 		if depth >= 2 || current.Parent == "" || current.Labels["sxf-agent-id"] == "" || current.Labels["sxf-parent-id"] == "" {
 			return terminal{}, nil, 0, terminal{}, errors.New("invalid agent relationship; ask your parent for help")
 		}
-		parent, err := hc.get(ctx, current.Parent)
+		oldParent, err := hc.get(ctx, current.Parent)
 		if err != nil {
 			return terminal{}, nil, 0, terminal{}, fmt.Errorf("cannot identify immediate parent: %w", err)
 		}
-		id := parent.Labels["sxf-agent-id"]
-		if parent.Labels[labelLead] == "true" {
+		id := oldParent.Labels["sxf-agent-id"]
+		if oldParent.Labels[labelLead] == "true" {
 			id = "lead"
 		}
-		if parent.State != "live" || id != current.Labels["sxf-parent-id"] || parent.Labels[labelRunID] != record.RunID || parent.Labels[labelAttempt] != record.Attempt || parent.Labels[labelPhase] != record.Phase.Name || parent.Labels["sxf-checkout"] != root || parent.Labels["sxf-kind"] != kind {
+		if (oldParent.State != "live" && !oldParent.lost()) || id != current.Labels["sxf-parent-id"] || oldParent.Labels[labelRunID] != record.RunID || oldParent.Labels[labelAttempt] != record.Attempt || oldParent.Labels[labelPhase] != record.Phase.Name || oldParent.Labels["sxf-checkout"] != root || oldParent.Labels["sxf-kind"] != kind {
 			return terminal{}, nil, 0, terminal{}, errors.New("missing or unrelated parent; ask for recovery")
+		}
+		candidates := leads
+		if id != "lead" {
+			candidates, err = hc.list(ctx, map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-agent-id": id})
+			if err != nil {
+				return terminal{}, nil, 0, terminal{}, err
+			}
+		}
+		if len(candidates) != 1 {
+			return terminal{}, nil, 0, terminal{}, errors.New("missing or ambiguous current parent; ask for recovery")
+		}
+		parent, err := hc.get(ctx, candidates[0].Address)
+		if err != nil {
+			return terminal{}, nil, 0, terminal{}, fmt.Errorf("cannot identify current parent: %w", err)
+		}
+		if oldParent.State == "live" && oldParent.Address != parent.Address || parent.State != "live" || parent.Labels[labelRunID] != record.RunID || parent.Labels[labelAttempt] != record.Attempt || parent.Labels[labelPhase] != record.Phase.Name || parent.Labels["sxf-checkout"] != root || parent.Labels["sxf-kind"] != kind {
+			return terminal{}, nil, 0, terminal{}, errors.New("missing or unrelated current parent; ask for recovery")
 		}
 		if depth == 0 {
 			immediate = parent

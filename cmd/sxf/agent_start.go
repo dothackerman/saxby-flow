@@ -85,7 +85,10 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		return errors.New("name must contain 1–32 lowercase letters, digits, hyphens or underscores")
 	}
 	if cwd == "" {
-		cwd = parent.Cwd
+		cwd = parent.Foreground.Cwd
+		if cwd == "" {
+			cwd = parent.Cwd
+		}
 	} else if cwd, err = filepath.Abs(cwd); err != nil {
 		return err
 	}
@@ -104,7 +107,11 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(record.Checkout, ".sxf", "runs", record.Kind+"-"+record.Issue+"-agents.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lockDir, err := agentLockDir(gitDir)
+	if err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(lockDir, record.RunID+"-"+record.Attempt+"-agents.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
@@ -151,7 +158,7 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if depth == 0 {
 		parentID = "lead"
 	}
-	labels := map[string]string{"sxf-agent-id": id, "sxf-parent-id": parentID, "sxf-name": name, labelIssue: record.Issue, labelPhase: record.Phase.Name, labelWhere: "#" + record.Issue + " " + record.Phase.Name, labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": record.Checkout, "sxf-kind": record.Kind}
+	labels := map[string]string{"sxf-agent-id": id, "sxf-parent-id": parentID, "sxf-name": name, "sxf-task": "preparing", labelIssue: record.Issue, labelPhase: record.Phase.Name, labelWhere: "#" + record.Issue + " " + record.Phase.Name, labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": record.Checkout, "sxf-kind": record.Kind}
 	run := runInfo{Executable: executable, EnvNames: record.EnvNames}
 	roots := append([]string{gitDir}, record.WritableFolders...)
 	m := model{modelName, effort}
@@ -159,6 +166,9 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if transcript := m.newTranscript(); transcript != "" {
 		labels[labelTranscript] = transcript
 		command = append(command, "--session-id", strings.TrimPrefix(transcript, claudeTranscriptPrefix))
+	}
+	if _, _, _, _, err := resolveCaller(ctx, hc); err != nil {
+		return err
 	}
 	address, err := hc.run(ctx, launch{name: name, cwd: cwd, parent: parent.Address, labels: labels, command: command})
 	if err != nil {
@@ -175,12 +185,61 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if err := supervisor.awaitReady(ctx, address); err != nil {
 		return fmt.Errorf("sub-agent %s did not become ready: %w", name, err)
 	}
+	if _, _, _, _, err := resolveCaller(ctx, hc); err != nil {
+		return fmt.Errorf("task was not delivered: %w", err)
+	}
+	taskLock, err := lockAgentTask(record, id)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = taskLock.Close() }()
+	if err := hc.label(ctx, address, map[string]string{"sxf-task": "sending"}); err != nil {
+		return fmt.Errorf("could not record task delivery attempt: %w", err)
+	}
 	message := task + "\n\nReport your outcome with `sxf agent done [findings]` or `sxf agent blocked '<reason>'`. If reviewing, include findings and a complete coverage list in your report. Run `sxf agent --help` for coordination."
 	if err := hc.send(ctx, address, message); err != nil {
 		if classifySend(err) == sendUncertain {
 			return fmt.Errorf("task delivery to %s is uncertain; inspect it before retrying: %w", name, err)
 		}
+		if labelErr := hc.label(ctx, address, map[string]string{"sxf-task": "failed"}); labelErr != nil {
+			return errors.Join(fmt.Errorf("task was not delivered to %s: %w", name, err), labelErr)
+		}
 		return fmt.Errorf("task was not delivered to %s: %w", name, err)
 	}
+	if err := hc.label(ctx, address, map[string]string{"sxf-task": "submitted"}); err != nil {
+		return fmt.Errorf("task was delivered to %s but tracking could not be recorded; do not resend: %w", name, err)
+	}
 	return nil
+}
+
+func lockAgentTask(record *runRecord, id string) (*os.File, error) {
+	if !validIdentity(id) {
+		return nil, errors.New("invalid agent identity; ask your parent for help")
+	}
+	gitDir, err := command(context.Background(), record.Checkout, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return nil, err
+	}
+	dir, err := agentLockDir(gitDir)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, record.Attempt+"-"+id+".lock")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func agentLockDir(gitDir string) (string, error) {
+	dir := filepath.Join(gitDir, "sxf-agent-locks")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
 }

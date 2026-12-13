@@ -613,12 +613,12 @@ func (b *builder) elements(key string) []map[string]any {
 }
 
 type fakeTerm struct {
-	address, name, parent, cwd, state, status string
-	interruptOutcome, reason                  string
-	argv                                      []string
-	labels                                    map[string]string
-	createdMS                                 int64
-	keep                                      bool
+	address, name, parent, cwd, foregroundDir, state, status string
+	interruptOutcome, reason                                 string
+	argv                                                     []string
+	labels                                                   map[string]string
+	createdMS                                                int64
+	keep                                                     bool
 }
 
 type fakeEntry struct {
@@ -1100,6 +1100,16 @@ func (f *fakeHC) terminalDocument(command string, e *fakeEntry) (map[string]any,
 	if e.cwd != "" {
 		b.set(m, "", "cwd", e.cwd)
 	}
+	foregroundDir := e.foregroundDir
+	if foregroundDir == "" {
+		foregroundDir = e.cwd
+	}
+	if foregroundDir != "" {
+		foreground, ok := m["foreground"].(map[string]any)
+		if ok {
+			b.set(foreground, "foreground", "cwd", foregroundDir)
+		}
+	}
 	if e.parent == "" {
 		b.set(m, "", "parent", nil)
 	} else {
@@ -1527,6 +1537,9 @@ func writeDelegationHC(t *testing.T, dir string, record *runRecord, root, runDir
 		}
 		if filename == "get.json" {
 			doc["cwd"] = runDir
+			if foreground, ok := doc["foreground"].(map[string]any); ok {
+				foreground["cwd"] = runDir
+			}
 		} else {
 			doc["terminals"].([]any)[0].(map[string]any)["cwd"] = runDir
 		}
@@ -1556,5 +1569,11 @@ func writeDelegationHC(t *testing.T, dir string, record *runRecord, root, runDir
 		}
 		put(t, filepath.Join(dir, filename+".json"), string(data), 0o600)
 	}
-	put(t, filepath.Join(dir, "hc"), "#!/bin/sh\ncase \"$1\" in\nget) cat \"$FIXTURES/get.json\" ;;\nls) cat \"$FIXTURES/ls.json\" ;;\nrun) printf '%s\\0' \"$@\" > \"$FIXTURES/run-args\"; cat \"$FIXTURES/run.json\" ;;\nwait) cat \"$FIXTURES/wait.json\" ;;\nsend) printf '%s\\0' \"$@\" > \"$FIXTURES/send-args\" ;;\n*) exit 1 ;;\nesac\n", 0o755)
+	put(t, filepath.Join(dir, "hc"), "#!/bin/sh\ncase \"$1\" in\nget) cat \"$FIXTURES/get.json\" ;;\nls) cat \"$FIXTURES/ls.json\" ;;\nrun) printf '%s\\0' \"$@\" > \"$FIXTURES/run-args\"; cat \"$FIXTURES/run.json\" ;;\nwait) cat \"$FIXTURES/wait.json\" ;;\nlabel) : ;;\nsend) printf '%s\\0' \"$@\" > \"$FIXTURES/send-args\" ;;\n*) exit 1 ;;\nesac\n", 0o755)
+}
+
+func (f *fakeHC) setForegroundDir(address, dir string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.terms[address].foregroundDir = dir
 }

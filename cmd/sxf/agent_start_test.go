@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,6 +67,9 @@ func TestDelegationReadinessAndUncertainDelivery(t *testing.T) {
 		if len(hc.sent("t1")) != 0 {
 			t.Fatal("sent to an agent that did not become ready")
 		}
+		if hc.term("t1").labels["sxf-task"] != "preparing" {
+			t.Fatal("readiness failure lost task tracking")
+		}
 	})
 	t.Run("uncertain send", func(t *testing.T) {
 		hc, _ := delegationFixture(t)
@@ -83,6 +87,9 @@ func TestDelegationReadinessAndUncertainDelivery(t *testing.T) {
 		}
 		if count != 1 {
 			t.Fatalf("sent %d times", count)
+		}
+		if hc.term("t1").labels["sxf-task"] != "sending" {
+			t.Fatal("uncertain task delivery was not retained")
 		}
 	})
 }
@@ -116,7 +123,16 @@ func TestBuiltCLIDelegatesAcrossHarnessesInTicketWorktree(t *testing.T) {
 			buildSxf(t, binary)
 			writeDelegationHC(t, dir, record, root, runDir)
 			put(t, filepath.Join(dir, tc.program), "#!/bin/sh\nprintf '%s\\0' \"$ALLOWED\" \"${SECRET-unset}\" \"$@\"\n", 0o755)
-			cmd := exec.CommandContext(t.Context(), binary, "agent", "start", "--role", "reviewer", "--cwd", ticketDir, "review changes")
+			callArgs := []string{"agent", "start", "--role", "reviewer", "--cwd", ticketDir}
+			if tc.program == "codex" {
+				callArgs = append(callArgs, "--stdin")
+			} else {
+				callArgs = append(callArgs, "review changes")
+			}
+			cmd := exec.CommandContext(t.Context(), binary, callArgs...)
+			if tc.program == "codex" {
+				cmd.Stdin = strings.NewReader("review changes\nwith coverage")
+			}
 			cmd.Dir = runDir
 			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "HOME=" + dir, "FIXTURES=" + dir, "HC_TERMINAL_ID=t1"}
 			output, err := cmd.CombinedOutput()
@@ -211,5 +227,188 @@ func TestFirstLevelCanDelegateWithAnExplicitModel(t *testing.T) {
 	}
 	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "--effort", "high", "override"}, hc.client(), discardOutput()); err == nil {
 		t.Fatal("first-level agent overrode a role")
+	}
+}
+
+func TestTaskTrackingFollowsDeliveryAndReport(t *testing.T) {
+	hc, _ := delegationFixture(t)
+	hc.expect(startsIdle("t1"))
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "review"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	if state := hc.term("t1").labels["sxf-task"]; state != "submitted" {
+		t.Fatalf("task state = %q, want submitted", state)
+	}
+	t.Setenv("HC_TERMINAL_ID", "t1")
+	if _, err := runAgentCommand([]string{"agent", "done", "coverage: all files"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	if state := hc.term("t1").labels["sxf-task"]; state != taskReported {
+		t.Fatalf("task state = %q, want reported", state)
+	}
+}
+
+func TestDelegationRejectsPhaseRestartDuringPreparation(t *testing.T) {
+	hc, root := delegationFixture(t)
+	hc.onCall(func(call string) {
+		if !strings.HasPrefix(call, "hc ls --all") {
+			return
+		}
+		record, err := loadRunRecord(root, invocation{Kind: "ticket", Issue: "7"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.Attempt = "00000000000000000000000000000000"
+		if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+			t.Fatal(err)
+		}
+	})
+	_, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "review"}, hc.client(), discardOutput())
+	if err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("error = %v", err)
+	}
+	if len(hc.runCommands()) != 0 {
+		t.Fatal("started after the phase restarted")
+	}
+}
+
+func TestRejectedDeliveryIsRecordedAsFailed(t *testing.T) {
+	hc, _ := delegationFixture(t)
+	hc.expect(startsIdle("t1"))
+	hc.breaks("hc send", hc.exitErr(9))
+	_, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "review"}, hc.client(), discardOutput())
+	if err == nil || !strings.Contains(err.Error(), "not delivered") {
+		t.Fatalf("error = %v", err)
+	}
+	if state := hc.term("t1").labels["sxf-task"]; state != "failed" {
+		t.Fatalf("task state = %q", state)
+	}
+}
+
+func TestReportFindsTheCurrentImmediateParent(t *testing.T) {
+	hc, root := delegationFixture(t)
+	parentLabels := maps.Clone(hc.term("lead").labels)
+	delete(parentLabels, labelLead)
+	parentLabels["sxf-agent-id"] = "11111111111111111111111111111111"
+	parentLabels["sxf-parent-id"] = "lead"
+	parentLabels["sxf-name"] = "implementer"
+	hc.add(fakeTerm{address: "old-parent", name: "implementer", cwd: root, parent: "lead", state: "finished", reason: "stopped_by_restart", labels: parentLabels})
+	hc.add(fakeTerm{address: "new-parent", name: "implementer-2", cwd: root, parent: "lead", labels: parentLabels})
+	childLabels := maps.Clone(parentLabels)
+	childLabels["sxf-agent-id"] = "22222222222222222222222222222222"
+	childLabels["sxf-parent-id"] = parentLabels["sxf-agent-id"]
+	childLabels["sxf-name"] = "investigator"
+	hc.add(fakeTerm{address: "child", name: "investigator", cwd: root, parent: "old-parent", labels: childLabels})
+	t.Setenv("HC_TERMINAL_ID", "child")
+	if _, err := runAgentCommand([]string{"agent", "done", "finding"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	if messages := hc.sent("new-parent"); len(messages) != 1 || !strings.Contains(messages[0], "finding") {
+		t.Fatalf("current parent messages = %q", messages)
+	}
+	if len(hc.sent("lead")) != 0 {
+		t.Fatal("report skipped the immediate parent")
+	}
+}
+
+func TestPhaseWithoutRolesAcceptsAnExplicitModel(t *testing.T) {
+	hc, root := delegationFixture(t)
+	record, err := loadRunRecord(root, invocation{Kind: "ticket", Issue: "7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Phase.Roles = nil
+	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runAgentCommand([]string{"agent", "start", "task"}, hc.client(), discardOutput()); err == nil {
+		t.Fatal("accepted task with no model or effort")
+	}
+	hc.expect(startsIdle("t1"))
+	if _, err := runAgentCommand([]string{"agent", "start", "--model", "gpt-test", "--effort", "high", "task"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBlockedReportGoesOnlyToImmediateParent(t *testing.T) {
+	hc, _ := delegationFixture(t)
+	hc.expect(startsIdle("t1"), startsIdle("t2"))
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "one"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HC_TERMINAL_ID", "t1")
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "two"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HC_TERMINAL_ID", "t2")
+	if _, err := runAgentCommand([]string{"agent", "blocked"}, hc.client(), discardOutput()); err == nil {
+		t.Fatal("accepted an empty blocker")
+	}
+	if _, err := runAgentCommand([]string{"agent", "blocked", "need a decision"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	messages := hc.sent("t1")
+	if len(messages) != 2 || !strings.Contains(messages[1], "blocked") || !strings.Contains(messages[1], "need a decision") {
+		t.Fatalf("messages = %q", messages)
+	}
+	if len(hc.sent("lead")) != 0 || hc.term("lead").labels[labelVerdict] != "" {
+		t.Fatal("grandchild changed lead verdict")
+	}
+}
+
+func TestTwoRolesCanShareAModel(t *testing.T) {
+	hc, root := delegationFixture(t)
+	record, err := loadRunRecord(root, invocation{Kind: "ticket", Issue: "7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Phase.Roles = append(record.Phase.Roles, role{"auditor", model{"gpt-test", "high"}})
+	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+		t.Fatal(err)
+	}
+	hc.expect(startsIdle("t1"), startsIdle("t2"))
+	for _, roleName := range []string{"reviewer", "auditor"} {
+		if _, err := runAgentCommand([]string{"agent", "start", "--role", roleName, "inspect"}, hc.client(), discardOutput()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if hc.term("t1").name != "reviewer" || hc.term("t2").name != "auditor" {
+		t.Fatalf("names = %q, %q", hc.term("t1").name, hc.term("t2").name)
+	}
+}
+
+func TestReportDoesNotFallBackWhenParentIsMissing(t *testing.T) {
+	hc, _ := delegationFixture(t)
+	hc.expect(startsIdle("t1"), startsIdle("t2"))
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "one"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HC_TERMINAL_ID", "t1")
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "two"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	hc.finish("t1")
+	t.Setenv("HC_TERMINAL_ID", "t2")
+	if _, err := runAgentCommand([]string{"agent", "done", "finding"}, hc.client(), discardOutput()); err == nil {
+		t.Fatal("accepted report with a missing parent")
+	}
+	if len(hc.sent("lead")) != 0 {
+		t.Fatal("report was rerouted to the lead")
+	}
+}
+
+func TestDelegationUsesParentsCurrentDirectory(t *testing.T) {
+	hc, root := delegationFixture(t)
+	current := filepath.Join(root, "nested worktree")
+	if err := os.Mkdir(current, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hc.setForegroundDir("lead", current)
+	hc.expect(startsIdle("t1"))
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "inspect"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	if got := hc.term("t1").cwd; got != current {
+		t.Fatalf("cwd = %q, want %q", got, current)
 	}
 }

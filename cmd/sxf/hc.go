@@ -79,6 +79,7 @@ type terminal struct {
 	Reason        string
 	Argv          []string
 	Status        struct{ State, Msg, Kind string }
+	Foreground    struct{ Cwd string }
 	Labels        map[string]string
 	CreatedMS     int64 `json:"created_ms"`
 	DieWithParent bool  `json:"die_with_parent"`
