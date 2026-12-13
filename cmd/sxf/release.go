@@ -9,8 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func checkoutPin(dir string) (string, string, error) {
@@ -142,7 +144,7 @@ func ensureReleaseEntry(path string) error {
 }
 
 func selectRelease(args []string) error {
-	if len(args) == 0 || args[0] == "agent" || args[0] == "agent-env" || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+	if len(args) == 0 || args[0] == "agent" || args[0] == "agent-env" || args[0] == codexWatcherCommand || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		return nil
 	}
 	dir, err := os.Getwd()
@@ -188,6 +190,36 @@ func selectRelease(args []string) error {
 		}
 		return nil
 	}
+	if inv, e := parseArgs(args); e == nil && inv.Resume {
+		root, err = filepath.EvalSymlinks(root)
+		if err != nil {
+			return err
+		}
+		inherited, e := inheritedRunLock(root, inv)
+		if e != nil {
+			return e
+		}
+		if !inherited {
+			lock, e := lockWorkItem(root, inv)
+			if e != nil {
+				return e
+			}
+			selectedRunLock = lock
+		}
+		record, e := loadRunRecord(root, inv)
+		if e != nil {
+			return e
+		}
+		if record != nil && record.Version != pin {
+			if !inherited {
+				newTerminalOutput(time.Now).plainError(fmt.Errorf("run uses recorded sxf version %s; checkout pins %s", record.Version, pin))
+			}
+			if record.Version == "dev" {
+				return fmt.Errorf("run requires unpublished sxf version dev; restore the executable that started it")
+			}
+			pin = record.Version
+		}
+	}
 	path, err := ensureRelease(pin)
 	if err != nil {
 		return err
@@ -211,6 +243,16 @@ func selectRelease(args []string) error {
 	}
 	if current == selected {
 		return nil
+	}
+	if selectedRunLock != nil {
+		fd := int(selectedRunLock.Fd())
+		_, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, 0)
+		if e != 0 {
+			return e
+		}
+		if err := os.Setenv(inheritedLockEnv, strconv.Itoa(fd)); err != nil {
+			return err
+		}
 	}
 	return syscall.Exec(selected, append([]string{selected}, args...), os.Environ())
 }

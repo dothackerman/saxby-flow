@@ -11,6 +11,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,87 @@ const recordingsDir = "testdata/hc"
 
 //go:embed testdata/hc
 var recordedFiles embed.FS
+
+type hcBridgeReply struct {
+	Output string
+	Error  string
+	Exit   int
+}
+
+func TestMain(m *testing.M) {
+	if socket := os.Getenv("SXF_TEST_HC_SOCKET"); socket != "" && filepath.Base(os.Args[0]) == "hc" {
+		out := newTerminalOutput(time.Now)
+		conn, err := net.Dial("unix", socket)
+		if err != nil {
+			out.plainError(err)
+			os.Exit(1)
+		}
+		if err := json.NewEncoder(conn).Encode(os.Args[1:]); err != nil {
+			out.plainError(err)
+			os.Exit(1)
+		}
+		var reply hcBridgeReply
+		if err := json.NewDecoder(conn).Decode(&reply); err != nil {
+			out.plainError(err)
+			os.Exit(1)
+		}
+		_ = conn.Close()
+		if reply.Exit != 0 {
+			out.plainError(errors.New(reply.Error))
+			os.Exit(reply.Exit)
+		}
+		out.plain(reply.Output)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func (f *fakeHC) serveCLI(t *testing.T, binDir string) string {
+	t.Helper()
+	socketDir, err := os.MkdirTemp("", "sxf-hc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(socketDir, "socket")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(program, filepath.Join(binDir, "hc")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			var args []string
+			if err := json.NewDecoder(conn).Decode(&args); err != nil {
+				_ = conn.Close()
+				continue
+			}
+			out, callErr := f.exec(context.Background(), "", "hc", args...)
+			reply := hcBridgeReply{Output: out}
+			if callErr != nil {
+				reply.Exit, reply.Error = 1, callErr.Error()
+				if exit, ok := errors.AsType[*exec.ExitError](callErr); ok {
+					reply.Exit = exit.ExitCode()
+				}
+			}
+			_ = json.NewEncoder(conn).Encode(reply)
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = listener.Close(); <-done; _ = os.RemoveAll(socketDir) })
+	return socket
+}
 
 type sample struct {
 	Args   []string        `json:"args"`

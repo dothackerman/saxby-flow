@@ -12,6 +12,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 - Install a shared `sxf` command in `~/.local/bin` with verified releases kept side by side in user application data. Run `sxf --version` outside a checkout to check the default. Run `sxf install` in each repository to pin the release and install its skills.
 - Runs keep a local, Git-ignored record of their identity, phase settings and access scope. An exclusive work-item lock prevents simultaneous supervisors, and unfinished runs require an explicit resume or phase restart. Completed records remain available for a phase restart.
+- Resuming or restarting a phase uses the run's recorded release, even after the checkout is upgraded. A missing release is restored with checksum verification, and a differing checkout pin is reported.
 
 ### Changed
 
