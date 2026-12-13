@@ -146,8 +146,8 @@ func TestMixedAgentRoleCommand(t *testing.T) {
 		}
 		script := "set -- " + command + "; printf '%s\\0' \"$@\""
 		out, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output()
-		want := append([]string{run.Executable, "agent-env", "JAVA_HOME", "GOPRIVATE", "--"}, tc.sub.command(codexRoots{run.GitDir})...)
-		if err != nil || want[5] != tc.program || string(out) != strings.Join(want, "\x00")+"\x00" {
+		want := append([]string{run.Executable, "agent-env", "JAVA_HOME", "GOPRIVATE", "--writable", run.GitDir, "--"}, tc.sub.command()...)
+		if err != nil || want[7] != tc.program || string(out) != strings.Join(want, "\x00")+"\x00" {
 			t.Fatalf("role command = %q, %v, want %q", out, err, want)
 		}
 	}
