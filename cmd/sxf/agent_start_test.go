@@ -179,7 +179,7 @@ func TestBuiltCLIDelegatesAcrossHarnessesInTicketWorktree(t *testing.T) {
 				if !strings.Contains(joined, "sandbox_workspace_write.writable_roots="+string(roots)) || !strings.Contains(joined, "gpt-review") {
 					t.Fatalf("codex args = %q", got)
 				}
-			} else if !strings.Contains(joined, "claude-opus-5-5") || !strings.Contains(joined, "medium") || !strings.Contains(joined, "--disallowedTools\x00Agent,Task,Workflow") {
+			} else if strings.Contains(joined, cache) || strings.Contains(joined, "writable_roots") || !strings.Contains(joined, "claude-opus-5-5") || !strings.Contains(joined, "medium") || !strings.Contains(joined, "--disallowedTools\x00Agent,Task,Workflow") {
 				t.Fatalf("claude args = %q", got)
 			}
 			if sent := hc.sent("t1"); len(sent) != 1 || !strings.Contains(sent[0], "review changes") {

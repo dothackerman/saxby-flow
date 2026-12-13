@@ -224,9 +224,9 @@ printf '#!/bin/sh\necho v1\n' > "$dir/sxf_linux_amd64"
 (cd "$dir" && if command -v sha256sum >/dev/null; then sha256sum sxf_linux_amd64; else shasum -a 256 sxf_linux_amd64; fi > checksums.txt)
 `, 0o755)
 	scriptPath, _ := filepath.Abs("../../install.sh")
-	run := func(answer string) string {
+	run := func(answer string, flags ...string) string {
 		t.Helper()
-		cmd := exec.Command("script", "-q", "-c", `cat "$INSTALLER" | sh`, "/dev/null")
+		cmd := exec.Command("script", "-q", "-e", "-c", `cat "$INSTALLER" | sh -s -- `+strings.Join(flags, " "), "/dev/null")
 		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+bin+":"+os.Getenv("PATH"), "SHELL=/bin/bash", "INSTALLER="+scriptPath)
 		cmd.Stdin = strings.NewReader(answer + "\n")
 		out, err := cmd.CombinedOutput()
@@ -234,6 +234,11 @@ printf '#!/bin/sh\necho v1\n' > "$dir/sxf_linux_amd64"
 			t.Fatal(string(out), err)
 		}
 		return string(out)
+	}
+	for _, flag := range []string{"--yes", "--no-input"} {
+		if out := run("y", flag); strings.Contains(out, "[y/N]") || !strings.Contains(out, "Add this to your shell profile") {
+			t.Fatalf("%s should skip the profile question: %s", flag, out)
+		}
 	}
 	if out := run("n"); !strings.Contains(out, "Add this to your shell profile") {
 		t.Fatal(out)

@@ -154,6 +154,48 @@ func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
 			}
 		}
 	})
+	t.Run("both delegation levels retain folders after revival", func(t *testing.T) {
+		r := newResumeCLI(t, releases)
+		shared, local, changed := realTempDir(t), realTempDir(t), realTempDir(t)
+		access := filepath.Join(r.root, ".sxf/config/access")
+		put(t, access, "[variables]\nORIGINAL_SCOPE\n[folders]\n"+shared+"\n", 0o644)
+		put(t, access+".local", "[folders]\n"+local+"\n", 0o644)
+		if out, err := r.run(); err == nil {
+			t.Fatalf("expected unfinished phase: %s", out)
+		}
+		put(t, access, "[folders]\n"+changed+"\n", 0o644)
+		put(t, access+".local", "", 0o644)
+		r.hc.stopHerdr("stopped_by_restart")
+		r.hc.expect(startsIdle("t2"))
+		r.hc.breaks("hc send", errors.New("send unavailable"))
+		if out, err := r.run("--resume"); err == nil {
+			t.Fatalf("expected interrupted delivery: %s", out)
+		}
+		r.hc.breaks("hc send", nil)
+		put(t, filepath.Join(r.bin, "codex"), `#!/bin/sh
+printf '%s\n' "$ORIGINAL_SCOPE" "$@"
+`, 0o755)
+		ticket := filepath.Join(filepath.Dir(r.worktree), "ticket")
+		gitTest(t, r.root, "worktree", "add", "--detach", ticket)
+		for i, parent := range []string{"t2", "t3"} {
+			r.hc.expect(startsIdle([]string{"t3", "t4"}[i]))
+			cmd := exec.Command(r.v1, "agent", "start", "--role", "reviewer", "--cwd", ticket, "review changes")
+			cmd.Dir = r.worktree
+			cmd.Env = append(os.Environ(), "HOME="+r.home, "XDG_DATA_HOME="+filepath.Join(r.home, "data"), "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID="+parent, "SXF_TEST_HC_SOCKET="+r.socket)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("delegate from %s: %s %v", parent, out, err)
+			}
+			commands := r.hc.runCommands()
+			sub := commands[len(commands)-1]
+			launch := exec.Command(sub[0], sub[1:]...)
+			launch.Dir = ticket
+			launch.Env = []string{"PATH=" + r.bin + ":" + os.Getenv("PATH"), "ORIGINAL_SCOPE=" + parent}
+			out, err := launch.CombinedOutput()
+			if err != nil || !strings.HasPrefix(string(out), parent+"\n") || !strings.Contains(string(out), shared) || !strings.Contains(string(out), local) || strings.Contains(string(out), changed) {
+				t.Fatalf("Codex launched by %s: %s %v", parent, out, err)
+			}
+		}
+	})
 	t.Run("revived lead discovers its recorded roles from another directory", func(t *testing.T) {
 		r := newResumeCLI(t, releases)
 		if out, err := r.run(); err == nil {
