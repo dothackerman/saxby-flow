@@ -20,14 +20,19 @@ const launchTimeout = 10 * time.Second
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func readAccessConfig(path string, local bool) ([]string, error) {
+	names, _, err := readAccessScope(path, local, nil)
+	return names, err
+}
+
+func readAccessScope(path string, local bool, warn func(string)) ([]string, []string, error) {
 	source, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
-	var names []string
+	var names, folders []string
 	var problems []error
 	section := ""
 	for i, line := range strings.Split(string(source), "\n") {
@@ -46,6 +51,20 @@ func readAccessConfig(path string, local bool) ([]string, error) {
 			problems = append(problems, fmt.Errorf("line %d: entry before first section", i+1))
 			continue
 		}
+		if section == "[folders]" && warn != nil {
+			folder, reason, err := resolveAccessFolder(line)
+			if err != nil {
+				problems = append(problems, fmt.Errorf("line %d: %w", i+1, err))
+				continue
+			}
+			if reason != "" {
+				warn(fmt.Sprintf("WARNING: skipping folder %q in %s line %d: %s", line, path, i+1, reason))
+				continue
+			}
+			if !slices.Contains(folders, folder) {
+				folders = append(folders, folder)
+			}
+		}
 		if section == "[variables]" {
 			if !envName.MatchString(line) {
 				problems = append(problems, fmt.Errorf("line %d: expected a name", i+1))
@@ -57,9 +76,92 @@ func readAccessConfig(path string, local bool) ([]string, error) {
 		}
 	}
 	if err := errors.Join(problems...); err != nil {
-		return nil, fmt.Errorf("%s:\n%w", path, err)
+		return nil, nil, fmt.Errorf("%s:\n%w", path, err)
 	}
-	return names, nil
+	return names, folders, nil
+}
+
+func resolvedPath(path string) string {
+	path = filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path
+	}
+	return filepath.Join(resolvedPath(parent), filepath.Base(path))
+}
+
+func containsPath(parent, child string) bool {
+	rel, err := filepath.Rel(resolvedPath(parent), resolvedPath(child))
+	return err == nil && (rel == "." || filepath.IsLocal(rel))
+}
+
+func resolveAccessFolder(entry string) (string, string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", "", err
+	}
+	if !filepath.IsAbs(entry) && !strings.HasPrefix(entry, "~/") {
+		return "", "", fmt.Errorf("folder %q must be absolute or start with ~/", entry)
+	}
+	if slices.Contains(strings.Split(entry, "/"), "..") {
+		return "", "", fmt.Errorf("folder %q contains a .. component", entry)
+	}
+	folder := entry
+	if suffix, ok := strings.CutPrefix(entry, "~/"); ok {
+		folder = filepath.Join(home, suffix)
+	}
+	folder = filepath.Clean(folder)
+	if containsPath(folder, home) && containsPath(home, folder) || containsPath(folder, "/") {
+		return "", "", fmt.Errorf("folder %q must not be home or /", entry)
+	}
+	protected := filepath.SplitList(os.Getenv("PATH"))
+	protected = append(protected, filepath.Join(home, ".local", "bin"))
+	release, err := releasePath("placeholder")
+	if err != nil {
+		return "", "", err
+	}
+	protected = append(protected, filepath.Dir(filepath.Dir(release)))
+	releases := filepath.Dir(filepath.Dir(release))
+	entries, readErr := os.ReadDir(releases)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return "", "", readErr
+	}
+	for _, version := range entries {
+		if version.IsDir() || version.Type()&os.ModeSymlink != 0 {
+			protected = append(protected, filepath.Join(releases, version.Name()))
+		}
+	}
+	if executable, e := os.Executable(); e == nil {
+		protected = append(protected, filepath.Dir(executable))
+	}
+	for _, dir := range protected {
+		if dir == "" {
+			dir = "."
+		}
+		if !filepath.IsAbs(dir) {
+			dir, err = filepath.Abs(dir)
+			if err != nil {
+				return "", "", err
+			}
+		}
+		if containsPath(folder, dir) {
+			return "", "contains an executable directory", nil
+		}
+	}
+	info, err := os.Stat(folder)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "folder does not exist", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if !info.IsDir() {
+		return "", "not a folder", nil
+	}
+	return folder, "", nil
 }
 
 func readEnvConfig(path string) ([]string, error) {
