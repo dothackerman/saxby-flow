@@ -29,6 +29,10 @@ func main() {
 }
 
 func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+		out.plain("usage: sxf ticket|spec <number> [--adopt] [--resume [<phase>]] | sxf install | sxf --version")
+		return nil
+	}
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
 		out.plain(version)
 		return nil
