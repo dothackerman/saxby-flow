@@ -19,6 +19,49 @@ const launchTimeout = 10 * time.Second
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+func readAccessConfig(path string, local bool) ([]string, error) {
+	source, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	var names []string
+	var problems []error
+	section := ""
+	for i, line := range strings.Split(string(source), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			section = line
+			if section != "[variables]" && section != "[folders]" && (!local || section != "[declined]") {
+				problems = append(problems, fmt.Errorf("line %d: unknown section %q", i+1, line))
+			}
+			continue
+		}
+		if section == "" {
+			problems = append(problems, fmt.Errorf("line %d: entry before first section", i+1))
+			continue
+		}
+		if section == "[variables]" {
+			if !envName.MatchString(line) {
+				problems = append(problems, fmt.Errorf("line %d: expected a name", i+1))
+				continue
+			}
+			if !slices.Contains(names, line) {
+				names = append(names, line)
+			}
+		}
+	}
+	if err := errors.Join(problems...); err != nil {
+		return nil, fmt.Errorf("%s:\n%w", path, err)
+	}
+	return names, nil
+}
+
 func readEnvConfig(path string) ([]string, error) {
 	source, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {

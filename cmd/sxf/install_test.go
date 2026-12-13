@@ -40,6 +40,46 @@ func TestInstallPreflightWritesNothing(t *testing.T) {
 	}
 }
 
+func TestInstallConvertsLegacyEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, ".sxf/config/env.md")
+	put(t, legacy, "# Environment\n\n    A note about names.\nGOPRIVATE\nGOPRIVATE\n", 0o644)
+	if err := installFiles(dir, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	access := filepath.Join(dir, ".sxf/config/access")
+	content, err := os.ReadFile(access)
+	if err != nil || !strings.Contains(string(content), "# A note about names.") {
+		t.Fatalf("notes: %s %v", content, err)
+	}
+	names, err := readAccessConfig(access, false)
+	if err != nil || len(names) != 1 || names[0] != "GOPRIVATE" {
+		t.Fatalf("names: %q %v", names, err)
+	}
+	if _, err := os.Stat(legacy); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("legacy remains: %v", err)
+	}
+}
+
+func TestInstallKeepsExistingAccessAndIgnoresLocalAccess(t *testing.T) {
+	dir := t.TempDir()
+	gitTest(t, dir, "init", "-q")
+	access := filepath.Join(dir, ".sxf/config/access")
+	legacy := filepath.Join(dir, ".sxf/config/env.md")
+	put(t, access, "[variables]\nKEPT\n", 0o644)
+	put(t, legacy, "LEGACY\n", 0o644)
+	if err := installFiles(dir, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{access: "[variables]\nKEPT\n", legacy: "LEGACY\n"} {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != want {
+			t.Fatalf("%s: %q %v", path, got, err)
+		}
+	}
+	gitTest(t, dir, "check-ignore", ".sxf/config/access.local")
+}
+
 func TestInstallAndReinstall(t *testing.T) {
 	dir := t.TempDir()
 	put(t, filepath.Join(dir, ".agents/skills/other/SKILL.md"), "user", 0o644)
@@ -48,22 +88,22 @@ func TestInstallAndReinstall(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == 0 {
-			path := filepath.Join(dir, ".sxf/config/env.md")
-			want, err := assets.Files.ReadFile("config/env.md")
+			path := filepath.Join(dir, ".sxf/config/access")
+			want, err := assets.Files.ReadFile("config/access")
 			if err != nil {
 				t.Fatal(err)
 			}
 			got, err := os.ReadFile(path)
-			names, configErr := readEnvConfig(path)
+			names, configErr := readAccessConfig(path, false)
 			if err != nil || configErr != nil || string(got) != string(want) || len(names) != 0 {
 				t.Fatalf("installed env.md: %q, %v, names %q, %v", got, err, names, configErr)
 			}
-			put(t, path, "JAVA_HOME\n", 0o644)
+			put(t, path, "[variables]\nJAVA_HOME\n", 0o644)
 			put(t, filepath.Join(dir, ".sxf/config/spec.md"), "custom", 0o644)
 			put(t, filepath.Join(dir, ".agents/skills/sxf-pr/obsolete"), "old", 0o644)
 		}
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, ".sxf/config/env.md")); err != nil || string(b) != "JAVA_HOME\n" {
+	if b, err := os.ReadFile(filepath.Join(dir, ".sxf/config/access")); err != nil || string(b) != "[variables]\nJAVA_HOME\n" {
 		t.Fatalf("reinstalled env.md: %q %v", b, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, ".sxf/config/spec.md")); err != nil || string(b) != "custom" {

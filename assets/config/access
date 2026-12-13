@@ -1,0 +1,5 @@
+# Names in [variables] pass through to agents from each terminal.
+# Folder entries are reserved for agent access scope.
+[folders]
+
+[variables]

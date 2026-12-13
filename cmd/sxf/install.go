@@ -109,7 +109,7 @@ func installFiles(dir, pin string) (result error) {
 			return err
 		}
 	}
-	for _, kind := range []string{"spec", "ticket", "env"} {
+	for _, kind := range []string{"spec", "ticket"} {
 		name := "config/" + kind + ".md"
 		path := filepath.Join(dir, ".sxf", name)
 		if _, err := os.Lstat(path); err == nil {
@@ -198,7 +198,53 @@ func installFiles(dir, pin string) (result error) {
 	if err := installAsset("ignore", ignore, 0o644); err != nil {
 		return err
 	}
-	return replaceFile(filepath.Join(dir, ".sxf/version"), strings.NewReader(pin+"\n"), 0o644)
+	if err := replaceFile(filepath.Join(dir, ".sxf/version"), strings.NewReader(pin+"\n"), 0o644); err != nil {
+		return err
+	}
+	return installAccess(dir)
+}
+
+func installAccess(dir string) error {
+	access := filepath.Join(dir, ".sxf/config/access")
+	if _, err := os.Lstat(access); err == nil {
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	legacy := filepath.Join(dir, ".sxf/config/env.md")
+	source, err := os.ReadFile(legacy)
+	if errors.Is(err, fs.ErrNotExist) {
+		return installAsset("config/access", access, 0o644)
+	}
+	if err != nil {
+		return err
+	}
+	names, err := readEnvConfig(legacy)
+	if err != nil {
+		return err
+	}
+	var content strings.Builder
+	content.WriteString("# Names in [variables] pass through to agents from each terminal.\n")
+	for line := range strings.SplitSeq(string(source), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") {
+			content.WriteString(trimmed + "\n")
+		} else if strings.HasPrefix(line, "    ") && trimmed != "" {
+			content.WriteString("# " + trimmed + "\n")
+		}
+	}
+	content.WriteString("[folders]\n\n[variables]\n")
+	for _, name := range names {
+		content.WriteString(name + "\n")
+	}
+	if err := replaceFile(access, strings.NewReader(content.String()), 0o644); err != nil {
+		return err
+	}
+	if err := os.Remove(legacy); err != nil {
+		_ = os.Remove(access)
+		return err
+	}
+	return nil
 }
 
 func installAsset(name, path string, mode fs.FileMode) error {

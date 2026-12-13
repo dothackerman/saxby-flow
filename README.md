@@ -25,7 +25,7 @@ Repository setup writes:
 
 - `.sxf/version`, the release used by this checkout.
 - `.sxf/config/spec.md` and `.sxf/config/ticket.md`, the phases of a run.
-- `.sxf/config/env.md`, the extra environment variable names to pass to agents. Install leaves an existing file in place.
+- `.sxf/config/access`, the shared agent access scope. Install leaves an existing file in place.
 - The `sxf-*` skills in `.agents/skills/`, with relative symlinks in `.claude/skills/`.
 - `.sxf/.gitignore`, which keeps local state out of git.
 
@@ -35,7 +35,7 @@ Commit and push what repository setup wrote. A run works on a fresh copy of the 
 
 Finish runs started before migrating; they cannot be resumed after this upgrade. Run the shared installer again to select the latest release. In each repository, run `sxf install --upgrade` from the root to update its pin and shipped `sxf-*` skills. `sxf install` repairs using the existing pin. Existing config files in `.sxf/config/` stay in place. To keep your own edits of a shipped skill, apply them again after the upgrade.
 
-The installer removes the old committed `sxf` launcher and checkout-local executable during migration. Review the changes, including that deletion, then commit and push them. A checkout selects its nearest `.sxf/version` from any subdirectory, including in linked worktrees; missing releases are downloaded and verified automatically. To recover a damaged pin, restore a valid release tag from Git before running `sxf install`.
+The installer converts `.sxf/config/env.md` to `.sxf/config/access` when `access` does not already exist, preserving variable names and notes as comments. Commit the new `access` and the deletion of `env.md`. If both files exist, install leaves them alone; a run uses `access` and warns that it ignores `env.md`. The installer removes the old committed `sxf` launcher and checkout-local executable during migration. Review the changes, including that deletion, then commit and push them. A checkout selects its nearest `.sxf/version` from any subdirectory, including in linked worktrees; missing releases are downloaded and verified automatically. To recover a damaged pin, restore a valid release tag from Git before running `sxf install`.
 
 Commit and push what repository setup wrote before the next run. A run uses the skills that are on GitHub, so a run that starts before you push uses the old skills.
 
@@ -108,25 +108,23 @@ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy
 SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS
 ```
 
-To pass more variables, add one name per line to `.sxf/config/env.md`.
+To pass more variables, add one name per line under `[variables]` in `.sxf/config/access` or `.sxf/config/access.local`:
 
 ```text
-# Environment
-
+# Shared variable names
+[variables]
 GOPRIVATE
 GOFLAGS
 JAVA_HOME
 ```
 
-Use ASCII letters, digits, and underscores. Start each name with a letter or underscore. Blank lines, lines indented by four spaces, and lines starting with `#` after trimming are ignored. Each clone shares the file through Git. The file holds only names. Each agent gets the value from its herdr terminal, including an empty value if set. An unset name has no effect.
+`access` is committed; `access.local` is Git-ignored and holds machine-specific entries. Both accept `[folders]` and `[variables]` sections; `access.local` also accepts `[declined]`. Folder and declined entries have no effect yet. Blank lines and lines starting with `#` after trimming are ignored. Variable names use ASCII letters, digits, and underscores and start with a letter or underscore. The files hold only names. Each agent gets the value from its herdr terminal, including an empty value if set. An unset name has no effect.
 
-sxf reads the file once at startup from the checkout where you start the run. When the file lists names, sxf prints them after the run summary. Both forms of resume keep the original list of variable names. Each new terminal supplies its own values.
+At the start of a new run, sxf reads both files from the starting checkout and prints the union of variable names after the run summary. Both forms of resume keep the original list, including for later delegated agents. Each new terminal supplies its own values. A new run picks up edits. If `access` is missing, sxf reads the legacy `env.md` instead, alongside `access.local`.
 
-Claude Code and Codex use their normal login files. Login variables such as `ANTHROPIC_API_KEY` are filtered out unless `env.md` lists them.
+Claude Code and Codex use their normal login files. Login variables such as `ANTHROPIC_API_KEY` are filtered out unless listed. Review `access` before starting a run in a cloned repo and review changes to it in pull requests. A name can restore behavior the allow list avoids. For example, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` prevents Claude Code from reporting status to herdr. sxf checks only the name's syntax.
 
-Read `env.md` before starting a run in a cloned repo. Review each change to the file in a pull request, including changes an agent wrote. A name can restore behavior the allow list avoids. For example, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` prevents Claude Code from reporting status to herdr. sxf checks only the name's syntax.
-
-A missing variable may first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name to `env.md` before starting a new run. Editing the file cannot extend an existing run’s access.
+A missing variable may first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add its name before starting a new run. Editing the files cannot extend an existing run’s access.
 
 ## Stop and resume
 

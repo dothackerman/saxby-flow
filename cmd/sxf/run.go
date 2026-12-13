@@ -62,9 +62,32 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if inv.Resume && record != nil {
 		envNames = record.EnvNames
 	} else {
-		envNames, err = readEnvConfig(filepath.Join(filepath.Dir(config), "env.md"))
+		dir := filepath.Dir(config)
+		access := filepath.Join(dir, "access")
+		_, statErr := os.Stat(access)
+		if errors.Is(statErr, os.ErrNotExist) {
+			envNames, err = readEnvConfig(filepath.Join(dir, "env.md"))
+		} else if statErr != nil {
+			return statErr
+		} else {
+			envNames, err = readAccessConfig(access, false)
+			if _, e := os.Stat(filepath.Join(dir, "env.md")); e == nil {
+				out.plainError(fmt.Errorf("warning: %s exists; access is used and env.md is not read", filepath.Join(dir, "env.md")))
+			} else if !errors.Is(e, os.ErrNotExist) {
+				return e
+			}
+		}
 		if err != nil {
 			return err
+		}
+		local, err := readAccessConfig(filepath.Join(dir, "access.local"), true)
+		if err != nil {
+			return err
+		}
+		for _, name := range local {
+			if !slices.Contains(envNames, name) {
+				envNames = append(envNames, name)
+			}
 		}
 	}
 	start := 0
@@ -123,7 +146,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	}
 	out.say("run #%s: branch %s, worktree %s, base ref %s", inv.Issue, run.Branch, run.Worktree, run.BaseRef)
 	if len(run.EnvNames) > 0 {
-		out.say("run #%s: env.md passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
+		out.say("run #%s: environment passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
 	}
 	for _, p := range phases {
 		settings := []string{"skill=" + p.Skill, labelLead + "=" + p.Lead.Name + ":" + p.Lead.Effort}

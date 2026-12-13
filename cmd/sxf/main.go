@@ -50,7 +50,7 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 			return err
 		}
 		out.plain("git add .sxf/.gitignore .sxf/version .sxf/config .agents/skills/sxf-* .claude/skills/sxf-*\n" +
-			"Review git status and stage the removal of the old sxf launcher if tracked.\n" +
+			"Review git status and stage the removal of the old sxf launcher and .sxf/config/env.md if tracked.\n" +
 			"git commit -m 'Install saxby-flow'\n" +
 			"git push")
 		return nil
