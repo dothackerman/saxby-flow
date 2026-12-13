@@ -64,7 +64,7 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 		if err := install(ctx, dir); err != nil {
 			return err
 		}
-		if err := installDevTools(ctx, dir, yes, out); err != nil {
+		if err := installDevTools(ctx, dir, yes, noInput, out); err != nil {
 			return err
 		}
 		out.plain("git add .sxf/.gitignore .sxf/version .sxf/config .agents/skills/sxf-* .claude/skills/sxf-*\n" +

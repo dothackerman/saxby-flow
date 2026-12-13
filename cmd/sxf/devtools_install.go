@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,7 @@ type knownDevTool struct {
 
 var knownDevTools = []knownDevTool{{"uv", "uv.lock", []string{"cache", "dir"}}}
 
-func installDevTools(ctx context.Context, dir string, accept bool, out *terminalOutput) error {
+func installDevTools(ctx context.Context, dir string, accept, noInput bool, out *terminalOutput) error {
 	tracked, err := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "-z").Output()
 	if err != nil {
 		return fmt.Errorf("list tracked files: %w", err)
@@ -31,6 +32,11 @@ func installDevTools(ctx context.Context, dir string, accept bool, out *terminal
 	if err != nil {
 		return err
 	}
+	type proposal struct {
+		name, folder, entry string
+		missing             bool
+	}
+	var proposals []proposal
 	for _, tool := range knownDevTools {
 		marker := ""
 		for file := range strings.SplitSeq(string(tracked), "\x00") {
@@ -67,24 +73,105 @@ func installDevTools(ctx context.Context, dir string, accept bool, out *terminal
 		if localHas(string(data), "folders", entry) || localHas(string(data), "folders", folder) {
 			continue
 		}
-		out.plain(fmt.Sprintf("%s (%s): %s", tool.name, marker, entry))
-		if !accept {
-			out.plain("To add these folders, run: sxf install --yes")
-			continue
-		}
-		if _, err := os.Stat(folder); errors.Is(err, os.ErrNotExist) {
-			if err := os.MkdirAll(folder, 0o755); err != nil {
-				return err
-			}
-			out.plain("Created " + folder)
-		} else if err != nil {
+		info, err := os.Stat(folder)
+		missing := errors.Is(err, os.ErrNotExist)
+		if err != nil && !missing {
 			return err
 		}
-		data = addFolderLine(data, entry)
+		if err == nil && !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", folder)
+		}
+		description := fmt.Sprintf("%s (%s): %s", tool.name, marker, entry)
+		if missing {
+			description += " (will create)"
+		}
+		out.plain(description)
+		proposals = append(proposals, proposal{tool.name, folder, entry, missing})
+	}
+	if len(proposals) == 0 {
+		return nil
+	}
+	choice := "all"
+	var tty *os.File
+	var reader *bufio.Reader
+	if !accept && !noInput {
+		tty, _ = os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		if tty != nil && !isTerminal(tty) {
+			_ = tty.Close()
+			tty = nil
+		}
+		if tty != nil {
+			defer func() { _ = tty.Close() }()
+			reader = bufio.NewReader(tty)
+		}
+	}
+	if !accept && tty == nil {
+		out.plain("To add these folders, run: sxf install --yes")
+		return nil
+	}
+	if tty != nil {
+		for {
+			if _, err := fmt.Fprint(tty, "Add dev-tool folders? [all/choose/none] (default: all): "); err != nil {
+				return err
+			}
+			answer, err := reader.ReadString('\n')
+			if err != nil {
+				return fmt.Errorf("read dev-tool choice: %w", err)
+			}
+			switch strings.ToLower(strings.TrimSpace(answer)) {
+			case "", "all", "a":
+				choice = "all"
+			case "choose", "c":
+				choice = "choose"
+			case "none", "n":
+				choice = "none"
+			default:
+				continue
+			}
+			break
+		}
+	}
+	for _, p := range proposals {
+		add := choice == "all"
+		if choice == "choose" {
+			for {
+				if _, err := fmt.Fprintf(tty, "Add folders for %s? [y/n]: ", p.name); err != nil {
+					return err
+				}
+				answer, err := reader.ReadString('\n')
+				if err != nil {
+					return fmt.Errorf("read %s choice: %w", p.name, err)
+				}
+				switch strings.ToLower(strings.TrimSpace(answer)) {
+				case "y", "yes":
+					add = true
+				case "n", "no":
+					add = false
+				default:
+					continue
+				}
+				break
+			}
+		}
+		if add {
+			if p.missing {
+				if err := os.MkdirAll(p.folder, 0o755); err != nil {
+					return err
+				}
+				out.plain("Created " + p.folder)
+			}
+			data = addLocalLine(data, "folders", p.entry)
+		} else {
+			data = addLocalLine(data, "declined", p.name)
+		}
 		if err := os.WriteFile(path, data, 0o644); err != nil {
 			return err
 		}
-		out.plain(fmt.Sprintf("Added %s to %s; edit this file to change it", entry, path))
+		if add {
+			out.plain(fmt.Sprintf("Added %s to %s; edit this file to change it", p.entry, path))
+		} else {
+			out.plain(fmt.Sprintf("Declined %s in %s; edit this file to change it", p.name, path))
+		}
 	}
 	return nil
 }
@@ -104,7 +191,7 @@ func localHas(data, section, value string) bool {
 	return false
 }
 
-func addFolderLine(data []byte, entry string) []byte {
+func addLocalLine(data []byte, name, entry string) []byte {
 	text := string(data)
 	pos, section := 0, false
 	for pos < len(text) {
@@ -118,7 +205,7 @@ func addFolderLine(data []byte, entry string) []byte {
 		if section && strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			break
 		}
-		if line == "[folders]" {
+		if line == "["+name+"]" {
 			section = true
 		}
 		pos = end
@@ -129,7 +216,7 @@ func addFolderLine(data []byte, entry string) []byte {
 		prefix += "\n"
 	}
 	if !section {
-		prefix += "[folders]\n"
+		prefix += "[" + name + "]\n"
 	}
 	return []byte(prefix + entry + "\n" + suffix)
 }
