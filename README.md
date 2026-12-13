@@ -4,15 +4,24 @@ Turns a GitHub issue into a pull request that is ready for review, by running co
 
 ## Install
 
-Run this in the root of the repo you want to use it in:
+Install the user-wide command on Linux or macOS:
 
 ```sh
 gh release download -R dothackerman/saxby-flow -p install.sh -O - | sh
+sxf --version
 ```
 
-The script downloads the `sxf` program for your system from this repo's GitHub releases, checks it against the published checksum, and runs its install. To see what it does first, download `install.sh` from the latest release and read it before running it.
+The installer selects the latest release, verifies its platform checksum, and keeps it alongside earlier releases in `$XDG_DATA_HOME/sxf/releases` (or `~/.local/share/sxf/releases`) on Linux and `~/Library/Application Support/sxf/releases` on macOS. The command at `~/.local/bin/sxf` selects the default release. Earlier installed executables are not replaced. Run `sxf --version` outside a checkout to see the selected default.
 
-The install writes into your repo:
+If `~/.local/bin` is not on PATH, the installer offers to add it to your shell profile when a terminal is available. To decline, answer no, or download the script and run `sh install.sh --no-modify-path`. Without a terminal it prints the line to add yourself. To inspect the installer before running it, download `install.sh` from the latest release and read it.
+
+Set up each repository separately, from its root:
+
+```sh
+sxf install
+```
+
+Repository setup writes:
 
 - `sxf`, a small launcher in the repo root.
 - `.sxf/config/spec.md` and `.sxf/config/ticket.md`, the phases of a run.
@@ -20,13 +29,13 @@ The install writes into your repo:
 - The `sxf-*` skills in `.agents/skills/`, with relative symlinks in `.claude/skills/`.
 - `.sxf/bin/`, the program itself, and `.sxf/.gitignore`, which keeps it out of git.
 
-Commit and push what it wrote. A run works on a fresh copy of the repo from GitHub and only sees what is there.
+Commit and push what repository setup wrote. A run works on a fresh copy of the repo from GitHub and only sees what is there.
 
 ## Upgrade
 
-An upgrade is a new run of the installer. The installer replaces the shipped `sxf-*` skills and leaves existing config files in `.sxf/config/` in place. To keep your own edits of a shipped skill, apply them again after the upgrade.
+Run the shared installer again to select the latest release. In each repository, run `sxf install` from the root to update its launcher and shipped `sxf-*` skills. Existing config files in `.sxf/config/` stay in place. To keep your own edits of a shipped skill, apply them again after the upgrade.
 
-Commit and push what the installer wrote before the next run. A run uses the skills that are on GitHub, so a run that starts before you push uses the old skills.
+Commit and push what repository setup wrote before the next run. A run uses the skills that are on GitHub, so a run that starts before you push uses the old skills.
 
 ## Prerequisites
 
