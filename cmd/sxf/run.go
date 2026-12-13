@@ -133,6 +133,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 			return err
 		}
 		labels[labelRunID], labels[labelAttempt] = record.RunID, attempt
+		labels["sxf-checkout"], labels["sxf-kind"] = root, inv.Kind
 		return nil
 	}
 	lead := ""
