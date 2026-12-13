@@ -12,6 +12,10 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 - Finish old runs before migrating. Repository setup removes the legacy launcher and local executable; commit and push the deletion, pin, and shipped skills. `sxf install` repairs the pinned version; `sxf install --upgrade` deliberately selects the shared default and refreshes the skills. Different checkouts can use different verified releases.
 
+### Changed
+
+- **Breaking change.** Finish active runs before upgrading. Agent start commands now carry writable folders separately from harness options, so runs started before this change cannot safely be revived after upgrading.
+
 ### Fixed
 
 - New and revived lead agents open in the herdr space running sxf without taking focus. Previously, each lead opened in whichever space you were using and selected its tab.
