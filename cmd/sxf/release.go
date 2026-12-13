@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -159,7 +160,7 @@ func selectRelease(args []string) error {
 		if e != nil && !errors.Is(e, os.ErrNotExist) {
 			return e
 		}
-		if len(args) == 2 && args[1] == "--upgrade" || errors.Is(e, os.ErrNotExist) {
+		if slices.Contains(args[1:], "--upgrade") || errors.Is(e, os.ErrNotExist) {
 			return nil
 		}
 		pin := strings.TrimSpace(string(data))

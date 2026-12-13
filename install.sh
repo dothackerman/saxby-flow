@@ -4,13 +4,18 @@ set -eu
 tmp=
 staging=
 modify_path=ask
-case "${1-}" in
-  --no-modify-path) modify_path=no; shift ;;
+repo_options=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-modify-path) modify_path=no ;;
+    --yes|--no-input|--upgrade) repo_options="$repo_options $1" ;;
+    *) echo 'Usage: install.sh [--no-modify-path] [--upgrade] [--yes | --no-input]' >&2; exit 1 ;;
+  esac
+  shift
+done
+case " $repo_options " in
+  *' --no-input '*) modify_path=no ;;
 esac
-if [ "$#" -ne 0 ]; then
-  echo 'Usage: install.sh [--no-modify-path]' >&2
-  exit 1
-fi
 system=$(uname -s)
 machine=$(uname -m)
 case "$system/$machine" in
@@ -64,6 +69,11 @@ trap 'rm -f -- "$link" ${staging:+"$staging"}; if [ -n "${tmp-}" ]; then rm -rf 
 ln -s "$program" "$link"
 mv -f "$link" "$bin_dir/sxf"
 echo "Installed $version at $bin_dir/sxf"
+if [ -n "$repo_options" ]; then
+  # Options are fixed strings accepted above and contain no shell metacharacters.
+  # shellcheck disable=SC2086
+  "$program" install $repo_options
+fi
 case ":$PATH:" in
   *":$bin_dir:"*) exit 0 ;;
 esac

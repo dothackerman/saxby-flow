@@ -21,6 +21,12 @@ Set up each repository separately, from its root:
 sxf install
 ```
 
+Repository setup finds known dev-tools from files tracked by Git at any depth. Currently, uv is the only known dev-tool: a tracked `uv.lock` makes the installer ask `uv cache dir` for its cache folder. If uv is missing, install skips it. An ignored marker does not count. The installer prints each new proposal and its marker; it does not add folders without explicit acceptance yet, even in a terminal.
+
+Run `sxf install --yes` to accept the proposed cache folders and create any that are missing. Run `sxf install --no-input` to print proposals without adding them. Both flags also work with `--upgrade`. For a piped shared install and repository setup in one command, run `gh release download -R dothackerman/saxby-flow -p install.sh -O - | sh -s -- --yes` from the repository root (add `--upgrade` to select the latest release for an existing checkout). These flags decide cache proposals only; `--yes` does not accept a shell profile change. `--no-input` also skips the PATH prompt.
+
+Accepted folders are added to Git-ignored `.sxf/config/access.local` under `[folders]`, without changing existing entries or comments. Edit that file to change them; a tool listed under `[declined]` is skipped. Cargo is not a known dev-tool because concurrent builds need locks in its home directory, which also holds credentials and programs. For one agent at a time, a Rust repository can list `~/.cargo/registry` and `~/.cargo/git` by hand (see ADR 0009).
+
 Repository setup writes:
 
 - `.sxf/version`, the release used by this checkout.
