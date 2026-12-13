@@ -590,3 +590,97 @@ func TestTrackedTaskSurvivesAgentRevival(t *testing.T) {
 		t.Fatalf("wait = %+v", stop)
 	}
 }
+
+func TestInterruptReachesWorkingGrandchildUnderIdleParent(t *testing.T) {
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", status: "idle"})
+	hc.add(fakeTerm{address: "parent", parent: "lead", status: "idle"})
+	hc.add(fakeTerm{address: "child", parent: "parent", status: "working"})
+	if err := hc.supervisor(discardOutput()).interruptAgents(t.Context(), "lead"); err != nil {
+		t.Fatal(err)
+	}
+	if hc.term("child").labels[labelInterrupted] != "ready" {
+		t.Fatalf("working grandchild was not interrupted: %v", hc.term("child").labels)
+	}
+}
+
+func TestInterruptReachesWorkingGrandchildAfterParentExit(t *testing.T) {
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", status: "idle"})
+	hc.add(fakeTerm{address: "parent", parent: "lead", state: "finished", reason: "exited"})
+	hc.add(fakeTerm{address: "child", parent: "parent", status: "working"})
+	if err := hc.supervisor(discardOutput()).interruptAgents(t.Context(), "lead"); err != nil {
+		t.Fatal(err)
+	}
+	if hc.term("child").labels[labelInterrupted] != "ready" {
+		t.Fatalf("working grandchild was not interrupted: %v", hc.term("child").labels)
+	}
+}
+
+func TestExitedParentDoesNotAbandonWorkingDescendant(t *testing.T) {
+	hc := newFakeHC(t)
+	labels := map[string]string{labelRunID: "0123456789abcdef0123456789abcdef", labelAttempt: "fedcba9876543210fedcba9876543210"}
+	hc.add(fakeTerm{address: "lead", status: "working", labels: labels})
+	parentLabels := maps.Clone(labels)
+	parentLabels["sxf-task"] = "submitted"
+	hc.add(fakeTerm{address: "parent", parent: "lead", state: "finished", reason: "exited", labels: parentLabels})
+	childLabels := maps.Clone(parentLabels)
+	hc.add(fakeTerm{address: "child", parent: "parent", status: "working", labels: childLabels})
+	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
+	checks := 0
+	hc.onCall(func(call string) {
+		if call == "hc get child --json" {
+			checks++
+			if checks == 2 {
+				_ = hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported})
+			}
+		}
+	})
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop == nil || checks < 2 {
+		t.Fatalf("wait ended before descendant completed: stop=%v checks=%d", stop, checks)
+	}
+}
+
+func TestBlockedLeadWaitsForWorkingSubAgent(t *testing.T) {
+	hc := newFakeHC(t)
+	labels := map[string]string{labelRunID: "0123456789abcdef0123456789abcdef", labelAttempt: "fedcba9876543210fedcba9876543210"}
+	hc.add(fakeTerm{address: "lead", status: "working", labels: labels})
+	childLabels := maps.Clone(labels)
+	childLabels["sxf-task"] = "submitted"
+	hc.add(fakeTerm{address: "child", parent: "lead", status: "working", labels: childLabels})
+	hc.expect(turnEnds("lead", "done").label(labelVerdict, "blocked: issue"))
+	checks := 0
+	hc.onCall(func(call string) {
+		if call == "hc get child --json" {
+			checks++
+			if checks == 2 {
+				_ = hc.client().label(t.Context(), "child", map[string]string{"sxf-task": taskReported})
+			}
+		}
+	})
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop == nil || checks < 2 {
+		t.Fatalf("wait ended before sub-agent completed: stop=%v checks=%d", stop, checks)
+	}
+}
+
+func TestPhaseWaitsWhenReportedSubAgentStillWorks(t *testing.T) {
+	hc := newFakeHC(t)
+	labels := map[string]string{labelRunID: "0123456789abcdef0123456789abcdef", labelAttempt: "fedcba9876543210fedcba9876543210"}
+	hc.add(fakeTerm{address: "lead", status: "working", labels: labels})
+	childLabels := maps.Clone(labels)
+	childLabels["sxf-task"] = taskReported
+	hc.add(fakeTerm{address: "child", parent: "lead", status: "working", labels: childLabels})
+	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
+	checks := 0
+	hc.onCall(func(call string) {
+		if call == "hc get child --json" {
+			checks++
+			if checks == 2 {
+				hc.behave("child", "reports")
+			}
+		}
+	})
+	if stop := hc.supervisor(discardOutput()).waitVerdict(t.Context(), "lead"); stop != nil || checks < 2 {
+		t.Fatalf("phase completed while reported agent worked: stop=%v checks=%d", stop, checks)
+	}
+}

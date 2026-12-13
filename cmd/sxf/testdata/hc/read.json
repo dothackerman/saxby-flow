@@ -1,0 +1,18 @@
+[
+  {
+    "args": [
+      "read",
+      "t1",
+      "--lines",
+      "200",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "complete": true,
+      "how": "history",
+      "text": ""
+    },
+    "stderr": ""
+  }
+]

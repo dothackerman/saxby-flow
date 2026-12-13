@@ -64,13 +64,13 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		if depth == 0 {
 			out.plain("Report the phase verdict with sxf agent done or sxf agent blocked.")
 		} else {
-			out.plain("Report to your parent with sxf agent done or sxf agent blocked.")
+			out.plain("Report to your parent with sxf agent done or sxf agent blocked; send a progress update with sxf agent message.")
 		}
 		if depth == 2 {
 			out.plain("Ask your parent for help with additional delegation. Use sxf agent <operation> --help for usage.")
 			return nil
 		}
-		out.plain("Delegate with sxf agent start. Use sxf agent <operation> --help for usage.")
+		out.plain("Delegate with sxf agent start; follow up with sxf agent send NAME. Use sxf agent wait, status and read to inspect direct sub-agents. Use sxf agent <operation> --help for usage.")
 		var roles []string
 		for _, role := range record.Phase.Roles {
 			roles = append(roles, role.Name)
@@ -90,9 +90,55 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		out.plain("usage: sxf agent " + args[0] + " [message | --stdin]\nUse --stdin to read multiline text. Messages are limited to 32,768 UTF-8 bytes; shorten a longer message or refer to a shared artifact. Blocked requires a reason.")
 		return nil
 	}
+	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+		switch args[0] {
+		case "send":
+			out.plain("usage: sxf agent send NAME (message | --stdin)\nSend a follow-up to a direct sub-agent. Submission does not mean it has acted.")
+		case "message":
+			out.plain("usage: sxf agent message (message | --stdin)\nSend a progress update to your immediate parent without reporting completion.")
+		case "wait":
+			out.plain("usage: sxf agent wait [--timeout SECONDS]\nWait for direct sub-agent activity and show current status and reports.")
+		case "status":
+			out.plain("usage: sxf agent status\nList direct sub-agent status and reports.")
+		case "read":
+			out.plain("usage: sxf agent read NAME\nRead recent activity of a direct sub-agent.")
+		default:
+			return errors.New("unknown operation; see sxf agent --help")
+		}
+		return nil
+	}
 	switch args[0] {
 	case "start":
 		return startAgent(args[1:], hc, out)
+	case "send":
+		return sendAgentFollowup(args[1:], hc, out)
+	case "status":
+		return agentStatus(args[1:], hc, out)
+	case "wait":
+		return agentWait(args[1:], hc, out)
+	case "read":
+		return agentRead(args[1:], hc, out)
+	case "message":
+		message, err := agentMessage(args[1:], os.Stdin, true)
+		if err != nil {
+			return err
+		}
+		caller, _, depth, parent, err := resolveCaller(context.Background(), hc)
+		if err != nil {
+			return err
+		}
+		if depth == 0 {
+			return errors.New("the lead has no parent; address a direct sub-agent instead")
+		}
+		text := fmt.Sprintf("Sub-agent %s update:\n%s", caller.Labels["sxf-name"], message)
+		if err := hc.send(context.Background(), parent.Address, text); err != nil {
+			if classifySend(err) == sendUncertain {
+				return fmt.Errorf("update delivery is uncertain; ask your parent to inspect before retrying: %w", err)
+			}
+			return fmt.Errorf("could not deliver update to parent: %w", err)
+		}
+		out.plain("Update submitted; your parent may not have read it yet.")
+		return nil
 	case "done", "blocked":
 		message, err := agentMessage(args[1:], os.Stdin, args[0] == "blocked")
 		if err != nil {
@@ -119,15 +165,19 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 			if message != "" {
 				text += "\n" + message
 			}
+			if err := hc.label(context.Background(), caller.Address, map[string]string{"sxf-task": "sending", "sxf-outcome": args[0], "sxf-report": message, "sxf-report-state": "preparing"}); err != nil {
+				return fmt.Errorf("report was not sent because its content could not be recorded: %w", err)
+			}
 			if err := hc.send(context.Background(), parent.Address, text); err != nil {
 				if classifySend(err) == sendUncertain {
 					return fmt.Errorf("report delivery is uncertain; ask your parent to inspect before retrying: %w", err)
 				}
 				return fmt.Errorf("could not deliver report to parent: %w", err)
 			}
-			if err := hc.label(context.Background(), caller.Address, map[string]string{"sxf-task": taskReported}); err != nil {
+			if err := hc.label(context.Background(), caller.Address, map[string]string{"sxf-task": taskReported, "sxf-report-state": ""}); err != nil {
 				return fmt.Errorf("report was delivered but tracking could not be recorded; do not resend: %w", err)
 			}
+			out.plain("Report submitted; your parent may not have read it yet.")
 			return nil
 		}
 		lead := caller
@@ -137,7 +187,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		}
 		return hc.label(context.Background(), lead.Address, map[string]string{labelVerdict: verdict, "sxf-report": message})
 	default:
-		return errors.New("usage: sxf agent start|done|blocked (see sxf agent --help)")
+		return errors.New("unknown operation; see sxf agent --help")
 	}
 }
 

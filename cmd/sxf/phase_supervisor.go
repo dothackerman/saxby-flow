@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -91,6 +92,21 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 		return err
 	}
 	if stop := s.waitVerdict(ctx, address); stop != nil {
+		descendants, err := s.descendants(ctx, address)
+		if err != nil {
+			stop.cause = errors.Join(stop.cause, fmt.Errorf("could not check descendant agents: %w", err))
+			return stop.report(run, p.Name, address)
+		}
+		var problems []error
+		for _, child := range descendants {
+			if child.Status.State == "working" {
+				problems = append(problems, s.interruptSubAgent(ctx, child))
+			}
+		}
+		if len(problems) > 0 {
+			stop.descendantsInterrupted = true
+			return errors.Join(stop.report(run, p.Name, address), errors.Join(problems...))
+		}
 		return stop.report(run, p.Name, address)
 	}
 	if stop := checkClean(ctx, run.Worktree); stop != nil {
@@ -208,9 +224,6 @@ func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phase
 			if err != nil {
 				return &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
-			if verdict := lead.Labels[labelVerdict]; verdict != "" && verdict != doneVerdict {
-				return &phaseStop{reason: verdictNotDone, detail: verdict}
-			}
 			pending, err := s.pendingPhaseTasks(ctx, lead)
 			if err != nil {
 				return &phaseStop{reason: verdictWatchFailed, cause: err}
@@ -293,22 +306,30 @@ func (s phaseSupervisor) pendingPhaseTasks(ctx context.Context, lead terminal) (
 		}
 	}
 	pending := false
+	var failure error
 	for _, term := range agents {
 		state := term.Labels["sxf-task"]
 		switch state {
 		case taskReported:
+			if term.State == "live" && term.Status.State == "working" {
+				pending = true
+			}
 		case "preparing", "sending", "submitted":
 			if term.State != "live" {
-				return false, fmt.Errorf("sub-agent %s ended before its task was reported", term.Name)
+				failure = errors.Join(failure, fmt.Errorf("sub-agent %s ended before its task was reported", term.Name))
+				continue
 			}
 			pending = true
 		case "failed":
-			return false, fmt.Errorf("sub-agent %s did not receive its task", term.Name)
+			failure = errors.Join(failure, fmt.Errorf("sub-agent %s did not receive its task", term.Name))
 		default:
-			return false, fmt.Errorf("sub-agent %s has an unknown task state %q", term.Name, state)
+			failure = errors.Join(failure, fmt.Errorf("sub-agent %s has an unknown task state %q", term.Name, state))
 		}
 	}
-	return pending, nil
+	if pending {
+		return true, nil
+	}
+	return false, failure
 }
 
 func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal, error) {
@@ -404,6 +425,39 @@ func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) er
 		problems = append(problems, err)
 	}
 	return errors.Join(problems...)
+}
+
+func (s phaseSupervisor) descendants(ctx context.Context, address string) ([]terminal, error) {
+	lead, err := s.hc.get(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	if lead.Labels[labelRunID] != "" && lead.Labels[labelAttempt] != "" {
+		items, err := s.hc.list(ctx, map[string]string{labelRunID: lead.Labels[labelRunID], labelAttempt: lead.Labels[labelAttempt]})
+		if err != nil {
+			return nil, err
+		}
+		return s.hc.getEach(ctx, slices.DeleteFunc(items, func(item listing) bool { return item.Address == address }))
+	}
+	items, err := s.hc.listAll(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	parents := map[string]bool{address: true}
+	var live []listing
+	for changed := true; changed; {
+		changed = false
+		for _, item := range items {
+			if !parents[item.Address] && parents[item.Parent] {
+				parents[item.Address] = true
+				changed = true
+				if item.State == "live" {
+					live = append(live, item)
+				}
+			}
+		}
+	}
+	return s.hc.getEach(ctx, live)
 }
 
 func (s phaseSupervisor) interruptSubAgent(ctx context.Context, sub terminal) error {

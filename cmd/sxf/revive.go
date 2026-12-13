@@ -13,7 +13,7 @@ const reviveTimeout = 120 * time.Second
 
 func runLabels(t terminal) map[string]string {
 	labels := map[string]string{}
-	for _, key := range []string{labelIssue, labelPhase, labelWhere, labelLead, labelInterrupted, labelTranscript, labelRunID, labelAttempt, "sxf-checkout", "sxf-kind", "sxf-agent-id", "sxf-parent-id", "sxf-name", "sxf-task"} {
+	for _, key := range []string{labelIssue, labelPhase, labelWhere, labelLead, labelInterrupted, labelTranscript, labelRunID, labelAttempt, "sxf-checkout", "sxf-kind", "sxf-agent-id", "sxf-parent-id", "sxf-name", "sxf-task", "sxf-outcome", "sxf-report", "sxf-report-state"} {
 		if value := t.Labels[key]; value != "" {
 			labels[key] = value
 		}
@@ -247,11 +247,34 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 		report.fail("Some or all sub-agent continuation attempts skipped because sxf could not check their state", err)
 	}
 	var moved []move
-	for _, sub := range s.reviveSubAgents(ctx, report, lead, subs, verdictDone) {
+	type branch struct {
+		parent   agent
+		children []agent
+		failed   bool
+	}
+	var branches []branch
+	for _, parent := range s.reviveSubAgents(ctx, report, lead, subs, verdictDone) {
+		failures := report.failures
+		children, _, err := s.subAgents(ctx, parent.now.Address)
+		if err != nil {
+			report.fail("Could not check the sub-agents of "+parent.now.Address, err)
+		}
+		ready := s.reviveSubAgents(ctx, report, parent.now.Address, children, verdictDone)
+		branches = append(branches, branch{parent: parent, children: ready, failed: report.failures != failures})
+	}
+	for _, group := range branches {
+		sub := group.parent
 		address := sub.now.Address
 		failures := report.failures
-		if ctx.Err() == nil {
-			s.continueSubAgents(ctx, report, address, verdictDone)
+		if !group.failed {
+			for _, child := range group.children {
+				message, err := continueMessage("", nil)
+				if err != nil {
+					report.fail("Sub-agent "+child.now.Address+": Could not write the continue message", err)
+					continue
+				}
+				s.continueSubAgent(ctx, report, child.now, message, verdictDone)
+			}
 		}
 		for _, old := range sub.before {
 			moved = append(moved, move{old.Address, address})
@@ -265,7 +288,7 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 			report.fail("Sub-agent "+address+": Could not write the continue message", err)
 			continue
 		}
-		if report.failures == failures {
+		if !group.failed && report.failures == failures {
 			s.continueSubAgent(ctx, report, sub.now, message, verdictDone)
 		}
 	}
