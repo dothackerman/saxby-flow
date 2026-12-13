@@ -82,7 +82,7 @@ func TestInstallFindsNestedNPMCache(t *testing.T) {
 	f := newDevToolInstall(t)
 	put(t, filepath.Join(f.repo, "web/npm-shrinkwrap.json"), "{}", 0o644)
 	gitTest(t, f.repo, "add", "web/npm-shrinkwrap.json")
-	put(t, filepath.Join(f.tools, "npm"), "#!/bin/sh\n[ \"${PWD##*/}\" = web ] || exit 1\nprintf '%s\\n' \"$HOME/npm-cache\"\n", 0o755)
+	put(t, filepath.Join(f.tools, "npm"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/npm-cache\"\n", 0o755)
 	f.run(t, "--yes")
 	data, err := os.ReadFile(filepath.Join(f.repo, ".sxf/config/access.local"))
 	if err != nil || !strings.Contains(string(data), "~/npm-cache/_cacache\n") || !strings.Contains(string(data), "~/npm-cache/_logs\n") {
@@ -276,21 +276,34 @@ echo "$HOME/go"
 	}
 }
 
-func TestInstallQueriesEveryProjectOfATool(t *testing.T) {
+func TestInstallQueriesToolsOutsideTheRepository(t *testing.T) {
 	f := newDevToolInstall(t)
-	for _, marker := range []string{"api/package-lock.json", "web/package-lock.json", "web/nested/package-lock.json"} {
+	for _, marker := range []string{"api/package-lock.json", "web/package-lock.json", "go.mod"} {
 		put(t, filepath.Join(f.repo, marker), "{}", 0o644)
 		gitTest(t, f.repo, "add", marker)
 	}
-	put(t, filepath.Join(f.tools, "npm"), "#!/bin/sh\ncase \"$PWD\" in */api) printf '%s\\n' \"$HOME/api-cache\";; *) printf '%s\\n' \"$HOME/web-cache\";; esac\n", 0o755)
+	log := filepath.Join(f.home, "queries")
+	put(t, filepath.Join(f.tools, "npm"), "#!/bin/sh\necho \"npm $PWD\" >> \"$HOME/queries\"\nprintf '%s\\n' \"$HOME/npm-cache\"\n", 0o755)
+	put(t, filepath.Join(f.tools, "go"), "#!/bin/sh\necho \"go $PWD $GOTOOLCHAIN\" >> \"$HOME/queries\"\nprintf '%s\\n' \"$HOME/build\" \"$HOME/modules\" \"$HOME/gopath\"\n", 0o755)
 	out := f.run(t, "--yes")
-	data, err := os.ReadFile(filepath.Join(f.repo, ".sxf/config/access.local"))
-	for _, want := range []string{"~/api-cache/_cacache\n", "~/web-cache/_cacache\n"} {
-		if err != nil || strings.Count(string(data), want) != 1 {
-			t.Fatalf("access.local: %s: %v", data, err)
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(queries) != 2 || !strings.HasPrefix(queries[0], "npm ") || !strings.HasSuffix(queries[1], " local") {
+		t.Fatalf("queries: %q", queries)
+	}
+	for _, query := range queries {
+		dir := strings.Fields(query)[1]
+		if strings.HasPrefix(dir, f.repo) || filepath.Dir(dir) != f.home {
+			t.Fatalf("tool ran in %s, want an empty folder in home", dir)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("probe folder %s left behind: %v", dir, err)
 		}
 	}
-	if !strings.Contains(out, "web/nested/package-lock.json, web/package-lock.json): ~/web-cache/_cacache") {
+	if !strings.Contains(out, "npm (api/package-lock.json and 1 more): ~/npm-cache/_cacache") {
 		t.Fatal(out)
 	}
 }

@@ -127,9 +127,12 @@ var knownDevTools = []knownDevTool{
 	}},
 }
 
-func toolOutput(ctx context.Context, dir, name string, args ...string) (string, error) {
+const keepInstalledGoToolchain = "GOTOOLCHAIN=local"
+
+func toolOutput(ctx context.Context, emptyFolderOutsideRepository, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
+	cmd.Dir = emptyFolderOutsideRepository
+	cmd.Env = append(os.Environ(), keepInstalledGoToolchain)
 	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
 }
@@ -148,10 +151,15 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 	if err != nil {
 		return err
 	}
+	probe := ""
+	defer func() {
+		if probe != "" {
+			_ = os.RemoveAll(probe)
+		}
+	}()
 	var proposals []toolProposal
 	for _, tool := range knownDevTools {
-		projects := make(map[string][]string)
-		var order []string
+		var markers []string
 		for file := range strings.SplitSeq(string(tracked), "\x00") {
 			for _, pattern := range tool.markers {
 				matched, err := filepath.Match(pattern, filepath.Base(file))
@@ -159,80 +167,76 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 					return fmt.Errorf("invalid marker pattern: %w", err)
 				}
 				if matched {
-					project := filepath.Dir(file)
-					if projects[project] == nil {
-						order = append(order, project)
-					}
-					projects[project] = append(projects[project], file)
+					markers = append(markers, file)
 					break
 				}
 			}
 		}
-		if len(order) == 0 || localHas(string(data), "declined", tool.name) {
+		if len(markers) == 0 || localHas(string(data), "declined", tool.name) {
 			continue
+		}
+		found := markers[0]
+		if len(markers) > 1 {
+			found += fmt.Sprintf(" and %d more", len(markers)-1)
 		}
 		if _, err := exec.LookPath(tool.name); err != nil {
-			var markers []string
-			for _, project := range order {
-				markers = append(markers, projects[project]...)
-			}
-			out.plain(fmt.Sprintf("%s (%s): not installed; skipped", tool.name, strings.Join(markers, ", ")))
+			out.plain(fmt.Sprintf("%s (%s): not installed; skipped", tool.name, found))
 			continue
 		}
-		proposal := toolProposal{name: tool.name}
-		sources := make(map[string][]string)
-		for _, project := range order {
-			var result string
-			if tool.query != nil {
-				result, err = tool.query(ctx, filepath.Join(dir, project))
-			} else {
-				result, err = toolOutput(ctx, filepath.Join(dir, project), tool.name, tool.command...)
-			}
-			if err != nil {
-				return fmt.Errorf("%s cache folder: %w", tool.name, err)
-			}
-			folders, err := tool.folders(result, home)
-			if err != nil {
+		if probe == "" {
+			if probe, err = emptyFolderWithOnlyUserConfigAbove(home); err != nil {
 				return err
 			}
-			for _, folder := range folders {
-				if !filepath.IsAbs(folder) || folder == "/" || folder == home || strings.ContainsAny(folder, "\r\n") {
-					return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
-				}
-				folder = filepath.Clean(folder)
-				if folder == "/" || folder == filepath.Clean(home) {
-					return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
-				}
-				if sources[folder] != nil {
-					sources[folder] = append(sources[folder], projects[project]...)
-					continue
-				}
-				sources[folder] = append([]string(nil), projects[project]...)
-				entry := folder
-				if relative, ok := strings.CutPrefix(folder, home+string(filepath.Separator)); ok {
-					entry = "~/" + relative
-				}
-				info, err := os.Stat(folder)
-				missing := errors.Is(err, os.ErrNotExist)
-				if err != nil && !missing {
-					return err
-				}
-				if err == nil && !info.IsDir() {
-					return fmt.Errorf("%s is not a directory", folder)
-				}
-				listed := localHas(string(data), "folders", entry) || localHas(string(data), "folders", folder)
-				if listed && !missing {
-					continue
-				}
-				proposal.folders = append(proposal.folders, cacheFolder{folder, entry, missing, listed})
-			}
 		}
-		for _, folder := range proposal.folders {
-			description := fmt.Sprintf("%s (%s): %s", tool.name, strings.Join(sources[folder.path], ", "), folder.entry)
-			if folder.missing {
+		var result string
+		if tool.query != nil {
+			result, err = tool.query(ctx, probe)
+		} else {
+			result, err = toolOutput(ctx, probe, tool.name, tool.command...)
+		}
+		if err != nil {
+			return fmt.Errorf("%s cache folder: %w", tool.name, err)
+		}
+		folders, err := tool.folders(result, home)
+		if err != nil {
+			return err
+		}
+		proposal := toolProposal{name: tool.name}
+		seen := make(map[string]bool)
+		for _, folder := range folders {
+			if !filepath.IsAbs(folder) || folder == "/" || folder == home || strings.ContainsAny(folder, "\r\n") {
+				return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
+			}
+			folder = filepath.Clean(folder)
+			if folder == "/" || folder == filepath.Clean(home) {
+				return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
+			}
+			if seen[folder] {
+				continue
+			}
+			seen[folder] = true
+			entry := folder
+			if relative, ok := strings.CutPrefix(folder, home+string(filepath.Separator)); ok {
+				entry = "~/" + relative
+			}
+			info, err := os.Stat(folder)
+			missing := errors.Is(err, os.ErrNotExist)
+			if err != nil && !missing {
+				return err
+			}
+			if err == nil && !info.IsDir() {
+				return fmt.Errorf("%s is not a directory", folder)
+			}
+			listed := localHas(string(data), "folders", entry) || localHas(string(data), "folders", folder)
+			if listed && !missing {
+				continue
+			}
+			description := fmt.Sprintf("%s (%s): %s", tool.name, found, entry)
+			if missing {
 				description += " (will create)"
 			}
 			out.plain(description)
+			proposal.folders = append(proposal.folders, cacheFolder{folder, entry, missing, listed})
 		}
 		if len(proposal.folders) > 0 {
 			proposals = append(proposals, proposal)
@@ -260,6 +264,10 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 		}
 	}
 	return saveDevTools(path, data, proposals, out)
+}
+
+func emptyFolderWithOnlyUserConfigAbove(home string) (string, error) {
+	return os.MkdirTemp(home, ".sxf-probe-")
 }
 
 type cacheFolder struct {

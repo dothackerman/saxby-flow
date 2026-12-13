@@ -21,7 +21,7 @@ Set up each repository separately, from its root:
 sxf install
 ```
 
-Repository setup finds known dev-tools by marker files that Git tracks, at any depth: uv (`uv.lock`), npm (`package-lock.json` or `npm-shrinkwrap.json`), Go (`go.mod`), .NET (`*.sln` or `*.slnx`), pnpm (`pnpm-lock.yaml`), and yarn (`yarn.lock`). It asks each installed tool for its cache folders from every folder with a marker, because project settings such as `.npmrc` can move a cache. It skips a tool that is not installed. It lists each new folder with its markers and marks the folders it will create. A listed folder that no longer exists is proposed again and created without a second entry. With a terminal, setup asks:
+Repository setup finds known dev-tools by marker files that Git tracks, at any depth: uv (`uv.lock`), npm (`package-lock.json` or `npm-shrinkwrap.json`), Go (`go.mod`), .NET (`*.sln` or `*.slnx`), pnpm (`pnpm-lock.yaml`), and yarn (`yarn.lock`). It asks each installed tool for its cache folders once, from an empty folder outside the repository, so that repository files cannot run code or choose writable folders. Setup therefore reports your own settings and the tool defaults. List a folder that a project setting such as `.npmrc` moves by hand. Setup skips a tool that is not installed. It lists each new folder with a marker and marks the folders it will create. A listed folder that no longer exists is proposed again and created without a second entry. With a terminal, setup asks:
 
 ```text
 uv (uv.lock): ~/.cache/uv (will create)
