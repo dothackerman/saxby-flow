@@ -412,3 +412,25 @@ func TestDelegationUsesParentsCurrentDirectory(t *testing.T) {
 		t.Fatalf("cwd = %q, want %q", got, current)
 	}
 }
+
+func TestReportFindsARevivedLeadAfterOldLabelsAreCleared(t *testing.T) {
+	hc, root := delegationFixture(t)
+	oldLabels := maps.Clone(hc.term("lead").labels)
+	delete(oldLabels, labelLead)
+	delete(oldLabels, labelPhase)
+	oldLabels["sxf-agent-id"] = "lead"
+	hc.add(fakeTerm{address: "old-lead", cwd: root, state: "finished", reason: "stopped_by_restart", labels: oldLabels})
+	childLabels := maps.Clone(hc.term("lead").labels)
+	delete(childLabels, labelLead)
+	childLabels["sxf-agent-id"] = "11111111111111111111111111111111"
+	childLabels["sxf-parent-id"] = "lead"
+	childLabels["sxf-name"] = "reviewer"
+	hc.add(fakeTerm{address: "child", cwd: root, parent: "old-lead", labels: childLabels})
+	t.Setenv("HC_TERMINAL_ID", "child")
+	if _, err := runAgentCommand([]string{"agent", "done", "finding"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	if messages := hc.sent("lead"); len(messages) != 1 || !strings.Contains(messages[0], "finding") {
+		t.Fatalf("lead messages = %q", messages)
+	}
+}

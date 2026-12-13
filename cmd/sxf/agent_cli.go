@@ -137,7 +137,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		}
 		return hc.label(context.Background(), lead.Address, map[string]string{labelVerdict: verdict, "sxf-report": message})
 	default:
-		return errors.New("usage: sxf agent done|blocked [message | --stdin]")
+		return errors.New("usage: sxf agent start|done|blocked (see sxf agent --help)")
 	}
 }
 
@@ -185,7 +185,7 @@ func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int,
 		if oldParent.Labels[labelLead] == "true" {
 			id = "lead"
 		}
-		if (oldParent.State != "live" && !oldParent.lost()) || id != current.Labels["sxf-parent-id"] || oldParent.Labels[labelRunID] != record.RunID || oldParent.Labels[labelAttempt] != record.Attempt || oldParent.Labels[labelPhase] != record.Phase.Name || oldParent.Labels["sxf-checkout"] != root || oldParent.Labels["sxf-kind"] != kind {
+		if (oldParent.State != "live" && !oldParent.lost()) || id != current.Labels["sxf-parent-id"] || oldParent.Labels[labelRunID] != record.RunID || oldParent.Labels[labelAttempt] != record.Attempt || (oldParent.State == "live" && oldParent.Labels[labelPhase] != record.Phase.Name) || oldParent.Labels["sxf-checkout"] != root || oldParent.Labels["sxf-kind"] != kind {
 			return terminal{}, nil, 0, terminal{}, errors.New("missing or unrelated parent; ask for recovery")
 		}
 		candidates := leads
