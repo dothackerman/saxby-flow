@@ -293,6 +293,52 @@ esac
 			t.Fatal(err)
 		}
 	})
+	t.Run("a record without role settings is rejected", func(t *testing.T) {
+		if err := runTicket(newFakeHC(t)); err == nil {
+			t.Fatal("expected unfinished run")
+		}
+		path := filepath.Join(root, ".sxf/runs/ticket-7.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		damaged := strings.Replace(string(data), ",\n    \"Roles\": null", "", 1)
+		if damaged == string(data) {
+			t.Fatal("record lacks role settings")
+		}
+		put(t, path, damaged, 0o600)
+		if err := runTicket(newFakeHC(t), "--resume"); err == nil || !strings.Contains(err.Error(), "record") {
+			t.Fatalf("incomplete record: %v", err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a record with duplicate completion fields is rejected", func(t *testing.T) {
+		if err := runTicket(newFakeHC(t)); err == nil {
+			t.Fatal("expected unfinished run")
+		}
+		path := filepath.Join(root, ".sxf/runs/ticket-7.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		damaged := strings.Replace(string(data), `"completed": false`, `"completed": false, "completed": true`, 1)
+		if damaged == string(data) {
+			t.Fatal("record lacks completion state")
+		}
+		put(t, path, damaged, 0o600)
+		if err := runTicket(newFakeHC(t)); err == nil || !strings.Contains(err.Error(), "record") {
+			t.Fatalf("duplicate fields: %v", err)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != damaged {
+			t.Fatal("duplicate record was replaced")
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("missing local record with remaining agents blocks a named restart", func(t *testing.T) {
 		hc := newFakeHC(t)
 		if err := runTicket(hc); err == nil {

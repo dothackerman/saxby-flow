@@ -42,6 +42,9 @@ func loadRunRecord(root string, inv invocation) (*runRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := rejectDuplicateFields(json.NewDecoder(bytes.NewReader(data)), 0); err != nil {
+		return nil, fmt.Errorf("invalid run record %s: %w", path, err)
+	}
 	var record runRecord
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -62,6 +65,15 @@ func loadRunRecord(root string, inv invocation) (*runRecord, error) {
 			return nil, fmt.Errorf("incomplete run record %s: missing %s", path, name)
 		}
 	}
+	var phaseFields map[string]json.RawMessage
+	if err := json.Unmarshal(fields["phase"], &phaseFields); err != nil {
+		return nil, fmt.Errorf("invalid phase in run record %s: %w", path, err)
+	}
+	for _, name := range []string{"Name", "Skill", "Lead", "Roles"} {
+		if _, ok := phaseFields[name]; !ok {
+			return nil, fmt.Errorf("incomplete phase in run record %s: missing %s", path, name)
+		}
+	}
 	if record.Schema != 1 || record.Checkout != root || record.Kind != inv.Kind || record.Issue != inv.Issue || !filepath.IsLocal(record.Branch) || !validIdentity(record.RunID) || record.Version == "" || !validIdentity(record.Attempt) || !validRecordedPhase(record.Phase) {
 		return nil, fmt.Errorf("unsupported or inconsistent run record %s", path)
 	}
@@ -74,6 +86,46 @@ func loadRunRecord(root string, inv invocation) (*runRecord, error) {
 		return nil, fmt.Errorf("inconsistent writable folders in run record %s", path)
 	}
 	return &record, nil
+}
+
+func rejectDuplicateFields(decoder *json.Decoder, depth int) error {
+	if depth > 100 {
+		return errors.New("record nesting is too deep")
+	}
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	if delim != '{' && delim != '[' {
+		return errors.New("unexpected JSON delimiter")
+	}
+	seen := map[string]bool{}
+	for decoder.More() {
+		if delim == '{' {
+			key, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			name, ok := key.(string)
+			if !ok {
+				return errors.New("invalid object key")
+			}
+			name = strings.ToLower(name)
+			if seen[name] {
+				return fmt.Errorf("duplicate field %s", name)
+			}
+			seen[name] = true
+		}
+		if err := rejectDuplicateFields(decoder, depth+1); err != nil {
+			return err
+		}
+	}
+	_, err = decoder.Token()
+	return err
 }
 
 func validIdentity(value string) bool {
