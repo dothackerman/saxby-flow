@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,10 +32,14 @@ var knownDevTools = []knownDevTool{
 	}, nil},
 	{"go", []string{"go.mod"}, []string{"env", "GOCACHE", "GOMODCACHE", "GOPATH"}, func(output, _ string) ([]string, error) {
 		lines := strings.Split(output, "\n")
-		if len(lines) != 3 {
+		if len(lines) != 3 || lines[2] == "" {
 			return nil, fmt.Errorf("go returned invalid cache folders %q", output)
 		}
-		return []string{lines[0], lines[1], filepath.Join(strings.Split(lines[2], string(os.PathListSeparator))[0], "pkg", "sumdb")}, nil
+		folders := []string{lines[1], filepath.Join(filepath.SplitList(lines[2])[0], "pkg", "sumdb")}
+		if lines[0] == "off" {
+			return folders, nil
+		}
+		return append([]string{lines[0]}, folders...), nil
 	}, nil},
 	{"dotnet", []string{"*.sln", "*.slnx"}, []string{"nuget", "locals", "all", "--list"}, func(output, home string) ([]string, error) {
 		var httpCache, packages string
@@ -142,12 +148,7 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 	if err != nil {
 		return err
 	}
-	type proposal struct {
-		name, folder, entry string
-		missing             bool
-	}
-	var proposals []proposal
-	seen := make(map[string]bool)
+	var proposals []toolProposal
 	for _, tool := range knownDevTools {
 		marker := ""
 		for file := range strings.SplitSeq(string(tracked), "\x00") {
@@ -172,11 +173,12 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 			out.plain(fmt.Sprintf("%s (%s): not installed; skipped", tool.name, marker))
 			continue
 		}
+		project := filepath.Dir(filepath.Join(dir, marker))
 		var result string
 		if tool.query != nil {
-			result, err = tool.query(ctx, dir)
+			result, err = tool.query(ctx, project)
 		} else {
-			result, err = toolOutput(ctx, dir, tool.name, tool.command...)
+			result, err = toolOutput(ctx, project, tool.name, tool.command...)
 		}
 		if err != nil {
 			return fmt.Errorf("%s cache folder: %w", tool.name, err)
@@ -185,6 +187,8 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 		if err != nil {
 			return err
 		}
+		proposal := toolProposal{name: tool.name}
+		seen := make(map[string]bool)
 		for _, folder := range folders {
 			if !filepath.IsAbs(folder) || folder == "/" || folder == home || strings.ContainsAny(folder, "\r\n") {
 				return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
@@ -200,11 +204,10 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 			if localHas(string(data), "folders", entry) || localHas(string(data), "folders", folder) {
 				continue
 			}
-			key := tool.name + "\x00" + folder
-			if seen[key] {
+			if seen[folder] {
 				continue
 			}
-			seen[key] = true
+			seen[folder] = true
 			info, err := os.Stat(folder)
 			missing := errors.Is(err, os.ErrNotExist)
 			if err != nil && !missing {
@@ -218,100 +221,129 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 				description += " (will create)"
 			}
 			out.plain(description)
-			proposals = append(proposals, proposal{tool.name, folder, entry, missing})
+			proposal.folders = append(proposal.folders, cacheFolder{folder, entry, missing})
+		}
+		if len(proposal.folders) > 0 {
+			proposals = append(proposals, proposal)
 		}
 	}
 	if len(proposals) == 0 {
 		return nil
 	}
-	choice := "all"
-	var tty *os.File
-	var reader *bufio.Reader
-	if !accept && !noInput {
-		tty, _ = os.OpenFile("/dev/tty", os.O_RDWR, 0)
-		if tty != nil && !isTerminal(tty) {
-			_ = tty.Close()
-			tty = nil
+	if !accept {
+		if noInput {
+			out.plain("To add these folders, run: sxf install --yes")
+			return nil
 		}
-		if tty != nil {
-			defer func() { _ = tty.Close() }()
-			reader = bufio.NewReader(tty)
+		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		if err != nil || !isTerminal(tty) {
+			if tty != nil {
+				_ = tty.Close()
+			}
+			out.plain("To add these folders, run: sxf install --yes")
+			return nil
 		}
-	}
-	if !accept && tty == nil {
-		out.plain("To add these folders, run: sxf install --yes")
-		return nil
-	}
-	if tty != nil {
-		for {
-			if _, err := fmt.Fprint(tty, "Add dev-tool folders? [all/choose/none] (default: all): "); err != nil {
-				return err
-			}
-			answer, err := reader.ReadString('\n')
-			if err != nil {
-				return fmt.Errorf("read dev-tool choice: %w", err)
-			}
-			switch strings.ToLower(strings.TrimSpace(answer)) {
-			case "", "all", "a":
-				choice = "all"
-			case "choose", "c":
-				choice = "choose"
-			case "none", "n":
-				choice = "none"
-			default:
-				continue
-			}
-			break
+		defer func() { _ = tty.Close() }()
+		if err := chooseDevTools(tty, proposals); err != nil {
+			return err
 		}
 	}
-	decisions := make(map[string]bool)
-	for _, p := range proposals {
-		add := choice == "all"
-		if choice == "choose" {
-			if previous, ok := decisions[p.name]; ok {
-				add = previous
-			} else {
+	return saveDevTools(path, data, proposals, out)
+}
+
+type cacheFolder struct {
+	path, entry string
+	missing     bool
+}
+
+type toolProposal struct {
+	name     string
+	folders  []cacheFolder
+	declined bool
+}
+
+func chooseDevTools(tty *os.File, proposals []toolProposal) error {
+	reader := bufio.NewReader(tty)
+	ask := func(prompt string) (string, error) {
+		if err := writePrompt(tty, prompt); err != nil {
+			return "", err
+		}
+		answer, err := reader.ReadString('\n')
+		return strings.ToLower(strings.TrimSpace(answer)), err
+	}
+	for {
+		answer, err := ask("Add dev-tool folders? [all/choose/none] (default: all): ")
+		if err != nil {
+			return fmt.Errorf("read dev-tool choice: %w", err)
+		}
+		switch answer {
+		case "", "all", "a":
+			return nil
+		case "none", "n":
+			for i := range proposals {
+				proposals[i].declined = true
+			}
+			return nil
+		case "choose", "c":
+			for i, p := range proposals {
 				for {
-					if _, err := fmt.Fprintf(tty, "Add folders for %s? [y/n]: ", p.name); err != nil {
-						return err
-					}
-					answer, err := reader.ReadString('\n')
+					answer, err := ask(fmt.Sprintf("Add folders for %s? [y/n]: ", p.name))
 					if err != nil {
 						return fmt.Errorf("read %s choice: %w", p.name, err)
 					}
-					switch strings.ToLower(strings.TrimSpace(answer)) {
+					switch answer {
 					case "y", "yes":
-						add = true
 					case "n", "no":
-						add = false
+						proposals[i].declined = true
 					default:
 						continue
 					}
 					break
 				}
-				decisions[p.name] = add
 			}
-		}
-		if add {
-			if p.missing {
-				if err := os.MkdirAll(p.folder, 0o755); err != nil {
-					return err
-				}
-				out.plain("Created " + p.folder)
-			}
-			data = addLocalLine(data, "folders", p.entry)
-		} else if !localHas(string(data), "declined", p.name) {
-			data = addLocalLine(data, "declined", p.name)
-		}
-		if err := os.WriteFile(path, data, 0o644); err != nil {
-			return err
-		}
-		if add {
-			out.plain(fmt.Sprintf("Added %s to %s; edit this file to change it", p.entry, path))
-		} else {
-			out.plain(fmt.Sprintf("Declined %s in %s; edit this file to change it", p.name, path))
+			return nil
 		}
 	}
+}
+
+func saveDevTools(path string, data []byte, proposals []toolProposal, out *terminalOutput) error {
+	mode := fs.FileMode(0o644)
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s must be a regular file", path)
+		}
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var messages []string
+	for _, p := range proposals {
+		if p.declined {
+			data = addLocalLine(data, "declined", p.name)
+			messages = append(messages, "Declined "+p.name)
+			continue
+		}
+		for _, folder := range p.folders {
+			if localHas(string(data), "folders", folder.entry) {
+				continue
+			}
+			if folder.missing {
+				if err := os.MkdirAll(folder.path, 0o755); err != nil {
+					return err
+				}
+				out.plain("Created " + folder.path)
+			}
+			data = addLocalLine(data, "folders", folder.entry)
+			messages = append(messages, "Added "+folder.entry)
+		}
+	}
+	if err := replaceFile(path, bytes.NewReader(data), mode); err != nil {
+		return err
+	}
+	for _, message := range messages {
+		out.plain(message)
+	}
+	out.plain("Saved choices in " + path + "; edit this file to change them")
 	return nil
 }
 
@@ -319,11 +351,14 @@ func localHas(data, section, value string) bool {
 	current := ""
 	for line := range strings.SplitSeq(data, "\n") {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			current = strings.TrimSuffix(strings.TrimPrefix(line, "["), "]")
+		if accessHeader(line) {
+			current = line
 			continue
 		}
-		if current == section && line == value {
+		if section == "folders" && current == "["+section+"]" {
+			line = filepath.Clean(line)
+		}
+		if current == "["+section+"]" && line == value {
 			return true
 		}
 	}
@@ -341,7 +376,7 @@ func addLocalLine(data []byte, name, entry string) []byte {
 			end += pos + 1
 		}
 		line := strings.TrimSpace(text[pos:end])
-		if section && strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+		if section && accessHeader(line) {
 			break
 		}
 		if line == "["+name+"]" {

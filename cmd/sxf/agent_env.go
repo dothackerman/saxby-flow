@@ -19,20 +19,46 @@ const launchTimeout = 10 * time.Second
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-func readAccessConfig(path string, local bool) ([]string, error) {
-	names, _, err := readAccessScope(path, local, nil)
-	return names, err
+type accessScope struct {
+	names, folders []string
 }
 
-func readAccessScope(path string, local bool, warn func(string)) ([]string, []string, error) {
+func readAccessScope(dir string, out *terminalOutput) (accessScope, error) {
+	var scope accessScope
+	access := filepath.Join(dir, "access")
+	legacy := filepath.Join(dir, "env.md")
+	if _, err := os.Stat(access); errors.Is(err, fs.ErrNotExist) {
+		scope.names, err = readEnvConfig(legacy)
+		if err != nil {
+			return scope, err
+		}
+	} else if err != nil {
+		return scope, err
+	} else {
+		if err := scope.readFile(access, false, out); err != nil {
+			return scope, err
+		}
+		if _, err := os.Stat(legacy); err == nil {
+			out.plainError(fmt.Errorf("warning: %s exists; access is used and env.md is not read", legacy))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return scope, err
+		}
+	}
+	err := scope.readFile(filepath.Join(dir, "access.local"), true, out)
+	return scope, err
+}
+
+func accessHeader(line string) bool { return strings.HasPrefix(line, "[") }
+
+func (scope *accessScope) readFile(path string, local bool, out *terminalOutput) error {
 	source, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", path, err)
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	var names, folders []string
+
 	var problems []error
 	section := ""
 	for i, line := range strings.Split(string(source), "\n") {
@@ -40,7 +66,7 @@ func readAccessScope(path string, local bool, warn func(string)) ([]string, []st
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if strings.HasPrefix(line, "[") {
+		if accessHeader(line) {
 			section = line
 			if section != "[variables]" && section != "[folders]" && (!local || section != "[declined]") {
 				problems = append(problems, fmt.Errorf("line %d: unknown section %q", i+1, line))
@@ -51,18 +77,18 @@ func readAccessScope(path string, local bool, warn func(string)) ([]string, []st
 			problems = append(problems, fmt.Errorf("line %d: entry before first section", i+1))
 			continue
 		}
-		if section == "[folders]" && warn != nil {
+		if section == "[folders]" {
 			folder, reason, err := resolveAccessFolder(line)
 			if err != nil {
 				problems = append(problems, fmt.Errorf("line %d: %w", i+1, err))
 				continue
 			}
 			if reason != "" {
-				warn(fmt.Sprintf("WARNING: skipping folder %q in %s line %d: %s", line, path, i+1, reason))
+				out.plainError(fmt.Errorf("WARNING: skipping folder %q in %s line %d: %s", line, path, i+1, reason))
 				continue
 			}
-			if !slices.Contains(folders, folder) {
-				folders = append(folders, folder)
+			if !slices.Contains(scope.folders, folder) {
+				scope.folders = append(scope.folders, folder)
 			}
 		}
 		if section == "[variables]" {
@@ -70,15 +96,15 @@ func readAccessScope(path string, local bool, warn func(string)) ([]string, []st
 				problems = append(problems, fmt.Errorf("line %d: expected a name", i+1))
 				continue
 			}
-			if !slices.Contains(names, line) {
-				names = append(names, line)
+			if !slices.Contains(scope.names, line) {
+				scope.names = append(scope.names, line)
 			}
 		}
 	}
 	if err := errors.Join(problems...); err != nil {
-		return nil, nil, fmt.Errorf("%s:\n%w", path, err)
+		return fmt.Errorf("%s:\n%w", path, err)
 	}
-	return names, folders, nil
+	return nil
 }
 
 func resolvedPath(path string) string {

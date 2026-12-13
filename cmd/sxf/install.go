@@ -198,17 +198,20 @@ func installFiles(dir, pin string) (result error) {
 	if err := installAsset("ignore", ignore, 0o644); err != nil {
 		return err
 	}
-	if err := replaceFile(filepath.Join(dir, ".sxf/version"), strings.NewReader(pin+"\n"), 0o644); err != nil {
+	if err := installAccess(dir, preserve); err != nil {
 		return err
 	}
-	return installAccess(dir)
+	return replaceFile(filepath.Join(dir, ".sxf/version"), strings.NewReader(pin+"\n"), 0o644)
 }
 
-func installAccess(dir string) error {
+func installAccess(dir string, preserve func(string) error) error {
 	access := filepath.Join(dir, ".sxf/config/access")
 	if _, err := os.Lstat(access); err == nil {
 		return nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := preserve(access); err != nil {
 		return err
 	}
 	legacy := filepath.Join(dir, ".sxf/config/env.md")
@@ -240,11 +243,7 @@ func installAccess(dir string) error {
 	if err := replaceFile(access, strings.NewReader(content.String()), 0o644); err != nil {
 		return err
 	}
-	if err := os.Remove(legacy); err != nil {
-		_ = os.Remove(access)
-		return err
-	}
-	return nil
+	return preserve(legacy)
 }
 
 func installAsset(name, path string, mode fs.FileMode) error {

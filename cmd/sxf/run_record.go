@@ -182,3 +182,7 @@ func newIdentity() (string, error) {
 	}
 	return hex.EncodeToString(bytes[:]), nil
 }
+
+func (r *runRecord) accessScope() accessScope {
+	return accessScope{names: r.EnvNames, folders: r.WritableFolders[1:]}
+}

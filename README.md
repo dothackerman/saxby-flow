@@ -46,7 +46,7 @@ Commit and push what repository setup wrote. A run works on a fresh copy of the 
 
 ## Upgrade
 
-Finish runs started before migrating; they cannot be resumed after this upgrade. Run the shared installer again to select the latest release. In each repository, run `sxf install --upgrade` from the root to update its pin and shipped `sxf-*` skills. `sxf install` repairs using the existing pin. Existing config files in `.sxf/config/` stay in place. To keep your own edits of a shipped skill, apply them again after the upgrade.
+Finish runs started before migrating; they cannot be resumed after this upgrade. Run the shared installer again to select the latest release. In each repository, run `sxf install --upgrade` from the root to update its pin and shipped `sxf-*` skills. `sxf install` repairs using the existing pin. Setup keeps existing phase files and `.sxf/config/access`. To keep your own edits of a shipped skill, apply them again after the upgrade.
 
 The installer converts `.sxf/config/env.md` to `.sxf/config/access` when `access` does not already exist, preserving variable names and notes as comments. Commit the new `access` and the deletion of `env.md`. If both files exist, install leaves them alone; a run uses `access` and warns that it ignores `env.md`. The installer removes the old committed `sxf` launcher and checkout-local executable during migration. Review the changes, including that deletion, then commit and push them. A checkout selects its nearest `.sxf/version` from any subdirectory, including in linked worktrees; missing releases are downloaded and verified automatically. To recover a damaged pin, restore a valid release tag from Git before running `sxf install`.
 

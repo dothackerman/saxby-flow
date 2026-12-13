@@ -52,9 +52,8 @@ func TestInstallConvertsLegacyEnvironment(t *testing.T) {
 	if err != nil || !strings.Contains(string(content), "# A note about names.") {
 		t.Fatalf("notes: %s %v", content, err)
 	}
-	names, err := readAccessConfig(access, false)
-	if err != nil || len(names) != 1 || names[0] != "GOPRIVATE" {
-		t.Fatalf("names: %q %v", names, err)
+	if !strings.HasSuffix(string(content), "[variables]\nGOPRIVATE\n") {
+		t.Fatalf("converted names: %s", content)
 	}
 	if _, err := os.Stat(legacy); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("legacy remains: %v", err)
@@ -94,9 +93,8 @@ func TestInstallAndReinstall(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := os.ReadFile(path)
-			names, configErr := readAccessConfig(path, false)
-			if err != nil || configErr != nil || string(got) != string(want) || len(names) != 0 {
-				t.Fatalf("installed env.md: %q, %v, names %q, %v", got, err, names, configErr)
+			if err != nil || string(got) != string(want) {
+				t.Fatalf("installed access: %q, %v", got, err)
 			}
 			put(t, path, "[variables]\nJAVA_HOME\n", 0o644)
 			put(t, filepath.Join(dir, ".sxf/config/spec.md"), "custom", 0o644)
@@ -104,7 +102,7 @@ func TestInstallAndReinstall(t *testing.T) {
 		}
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, ".sxf/config/access")); err != nil || string(b) != "[variables]\nJAVA_HOME\n" {
-		t.Fatalf("reinstalled env.md: %q %v", b, err)
+		t.Fatalf("reinstalled access: %q %v", b, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, ".sxf/config/spec.md")); err != nil || string(b) != "custom" {
 		t.Fatalf("config: %q %v", b, err)
@@ -162,8 +160,23 @@ func TestFailedSkillUpdateRestoresEarlierSkillsAndPin(t *testing.T) {
 	}
 }
 
+func TestFailedConversionKeepsPin(t *testing.T) {
+	dir := t.TempDir()
+	pin := filepath.Join(dir, ".sxf/version")
+	put(t, pin, "v1\n", 0o644)
+	put(t, filepath.Join(dir, ".sxf/config/env.md"), "INVALID=VALUE\n", 0o644)
+	if err := installFiles(dir, "v2"); err == nil {
+		t.Fatal("converted invalid name")
+	}
+	if data, err := os.ReadFile(pin); err != nil || string(data) != "v1\n" {
+		t.Fatalf("pin: %q %v", data, err)
+	}
+}
+
 func TestFailedPinUpdateRestoresSkills(t *testing.T) {
 	dir := t.TempDir()
+	legacy := filepath.Join(dir, ".sxf/config/env.md")
+	put(t, legacy, "KEEP_ME\n", 0o644)
 	old := filepath.Join(dir, ".agents/skills/sxf-pr/SKILL.md")
 	put(t, old, "previous release", 0o644)
 	if err := os.MkdirAll(filepath.Join(dir, ".sxf/version"), 0o755); err != nil {
@@ -171,6 +184,12 @@ func TestFailedPinUpdateRestoresSkills(t *testing.T) {
 	}
 	if err := installFiles(dir, "v2"); err == nil {
 		t.Fatal("installed over an invalid pin")
+	}
+	if data, err := os.ReadFile(legacy); err != nil || string(data) != "KEEP_ME\n" {
+		t.Fatalf("previous env.md: %q %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".sxf/config/access")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("conversion survived failed upgrade: %v", err)
 	}
 	if data, err := os.ReadFile(old); err != nil || string(data) != "previous release" {
 		t.Fatalf("previous skill = %q, %v", data, err)

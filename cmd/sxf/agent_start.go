@@ -156,7 +156,8 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	}
 	parentID := parent.agentID()
 	labels := map[string]string{"sxf-agent-id": id, "sxf-parent-id": parentID, "sxf-name": name, labelTask: taskPreparing, labelIssue: record.Issue, labelPhase: record.Phase.Name, labelWhere: "#" + record.Issue + " " + record.Phase.Name, labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": record.Checkout, "sxf-kind": record.Kind}
-	run := runInfo{Executable: executable, EnvNames: record.EnvNames, AccessFolders: record.WritableFolders[1:], GitDir: gitDir}
+	scope := record.accessScope()
+	run := runInfo{Executable: executable, EnvNames: scope.names, AccessFolders: scope.folders, GitDir: gitDir}
 	m := model{modelName, effort}
 	command := run.roleCommand(m)
 	if transcript := m.newTranscript(); transcript != "" {

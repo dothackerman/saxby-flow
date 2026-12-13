@@ -5,45 +5,26 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 )
 
-func TestInstallTerminalEnterAddsProposedFolder(t *testing.T) {
-	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
-	gitTest(t, repo, "init", "-q")
-	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
-	put(t, filepath.Join(repo, "nested/uv.lock"), "", 0o644)
-	gitTest(t, repo, "add", "nested/uv.lock")
-	for _, tool := range []string{"gh", "hc", "claude", "codex"} {
-		put(t, filepath.Join(tools, tool), "#!/bin/sh\nexit 0\n", 0o755)
-	}
-	put(t, filepath.Join(tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/.cache/uv\"\n", 0o755)
-	program := filepath.Join(releaseData(home), "sxf/releases/v1/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
-	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", program, ".").CombinedOutput(); err != nil {
-		t.Fatal(string(out), err)
-	}
+func terminalInstall(t *testing.T, cmd *exec.Cmd, answer string) string {
+	t.Helper()
 	leader, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = leader.Close() }()
 	follower := openPTYFollower(t, leader)
-	defer func() { _ = follower.Close() }()
-	cmd := exec.Command(program, "install")
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH"))
-	cmd.Stdin = strings.NewReader("not an answer\n")
 	cmd.Stdout, cmd.Stderr = follower, follower
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 1}
 	if err := cmd.Start(); err != nil {
+		_ = follower.Close()
 		t.Fatal(err)
 	}
+	_ = follower.Close()
 	done := make(chan string, 1)
 	go func() {
 		var b strings.Builder
@@ -53,7 +34,10 @@ func TestInstallTerminalEnterAddsProposedFolder(t *testing.T) {
 			n, e := leader.Read(buf)
 			b.Write(buf[:n])
 			if !answered && strings.Contains(b.String(), "[all/choose/none]") {
-				_, _ = io.WriteString(leader, "\n")
+				if answer == "" {
+					answer = "none\n"
+				}
+				_, _ = io.WriteString(leader, answer)
 				answered = true
 			}
 			if e != nil {
@@ -63,80 +47,57 @@ func TestInstallTerminalEnterAddsProposedFolder(t *testing.T) {
 		done <- b.String()
 	}()
 	err = cmd.Wait()
-	_ = follower.Close()
 	output := <-done
 	if err != nil {
 		t.Fatalf("%s: %v", output, err)
 	}
-	data, err := os.ReadFile(filepath.Join(repo, ".sxf/config/access.local"))
-	if err != nil || !strings.Contains(string(data), "[folders]\n~/.cache/uv\n") {
-		t.Fatalf("output %s; access %q: %v", output, data, err)
-	}
-	if !strings.Contains(output, "nested/uv.lock") || !strings.Contains(output, "will create") {
-		t.Fatal(output)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".cache/uv")); err != nil {
-		t.Fatal(err)
+	return output
+}
+
+func TestInstallTerminalEnterAddsProposedFolder(t *testing.T) {
+	for _, piped := range []bool{false, true} {
+		f := newDevToolInstall(t)
+		repo, home := f.repo, f.home
+		put(t, filepath.Join(repo, "nested/uv.lock"), "", 0o644)
+		gitTest(t, repo, "add", "nested/uv.lock")
+		put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/.cache/uv\"\n", 0o755)
+
+		cmd := f.command()
+		cmd.Stdin = strings.NewReader("unused\n")
+		if piped {
+			put(t, filepath.Join(f.tools, "gh"), `#!/bin/sh
+if [ "$1 $2" = "release view" ]; then echo v1; fi
+`, 0o755)
+			script, err := os.ReadFile("../../install.sh")
+			if err != nil {
+				t.Fatal(err)
+			}
+			shell := exec.Command("sh", "-s", "--", "--upgrade", "--no-modify-path")
+			shell.Dir, shell.Env = cmd.Dir, cmd.Env
+			shell.Stdin = strings.NewReader(string(script))
+			cmd = shell
+		}
+		output := terminalInstall(t, cmd, "\n")
+		data, err := os.ReadFile(filepath.Join(repo, ".sxf/config/access.local"))
+		if err != nil || !strings.Contains(string(data), "[folders]\n~/.cache/uv\n") {
+			t.Fatalf("output %s; access %q: %v", output, data, err)
+		}
+		if !strings.Contains(output, "nested/uv.lock") || !strings.Contains(output, "will create") {
+			t.Fatal(output)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".cache/uv")); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
 func TestInstallTerminalChoicesAndUpgrades(t *testing.T) {
-	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
-	gitTest(t, repo, "init", "-q")
-	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
-	for _, tool := range []string{"gh", "hc", "claude", "codex"} {
-		put(t, filepath.Join(tools, tool), "#!/bin/sh\nexit 0\n", 0o755)
-	}
-	put(t, filepath.Join(tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/.cache/uv\"\n", 0o755)
-	program := filepath.Join(releaseData(home), "sxf/releases/v1/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
-	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", program, ".").CombinedOutput(); err != nil {
-		t.Fatal(string(out), err)
-	}
+	f := newDevToolInstall(t)
+	repo := f.repo
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/.cache/uv\"\n", 0o755)
 	run := func(answer string, args ...string) string {
 		t.Helper()
-		leader, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = leader.Close() }()
-		follower := openPTYFollower(t, leader)
-		cmd := exec.Command(program, append([]string{"install"}, args...)...)
-		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH"))
-		cmd.Stdin = strings.NewReader("unused\n")
-		cmd.Stdout, cmd.Stderr = follower, follower
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 1}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan string, 1)
-		go func() {
-			var b strings.Builder
-			buf := make([]byte, 1024)
-			sent := false
-			for {
-				n, e := leader.Read(buf)
-				b.Write(buf[:n])
-				if !sent && strings.Contains(b.String(), "[all/choose/none]") {
-					_, _ = io.WriteString(leader, answer)
-					sent = true
-				}
-				if e != nil {
-					break
-				}
-			}
-			done <- b.String()
-		}()
-		err = cmd.Wait()
-		_ = follower.Close()
-		out := <-done
-		if err != nil {
-			t.Fatalf("%s: %v", out, err)
-		}
-		return out
+		return terminalInstall(t, f.command(args...), answer)
 	}
 	if out := run("", "--upgrade"); strings.Contains(out, "[all/choose/none]") {
 		t.Fatal(out)
@@ -171,78 +132,13 @@ func TestInstallTerminalChoicesAndUpgrades(t *testing.T) {
 	if out = run("", "--upgrade"); strings.Contains(out, "[all/choose/none]") {
 		t.Fatal(out)
 	}
-}
 
-func TestPipedInstallerReadsTerminalChoice(t *testing.T) {
-	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
-	gitTest(t, repo, "init", "-q")
-	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
-	put(t, filepath.Join(repo, "nested/uv.lock"), "", 0o644)
-	gitTest(t, repo, "add", "nested/uv.lock")
-	for _, tool := range []string{"gh", "hc", "claude", "codex"} {
-		put(t, filepath.Join(tools, tool), "#!/bin/sh\nif [ \"$1 $2\" = \"release view\" ]; then echo v1; fi\nexit 0\n", 0o755)
-	}
-	put(t, filepath.Join(tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/.cache/uv\"\n", 0o755)
-	program := filepath.Join(releaseData(home), "sxf/releases/v1/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
-	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", program, ".").CombinedOutput(); err != nil {
-		t.Fatal(string(out), err)
-	}
-	leader, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = leader.Close() }()
-	follower := openPTYFollower(t, leader)
-	defer func() { _ = follower.Close() }()
-	cmd := exec.Command("sh", "-s", "--", "--upgrade", "--no-modify-path")
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH"))
-	script, err := os.Open("../../install.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = script.Close() }()
-	cmd.Stdin = script
-	cmd.Stdout, cmd.Stderr = follower, follower
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 1}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan string, 1)
-	go func() {
-		var b strings.Builder
-		buf := make([]byte, 1024)
-		answered := false
-		for {
-			n, e := leader.Read(buf)
-			b.Write(buf[:n])
-			if !answered && strings.Contains(b.String(), "[all/choose/none]") {
-				_, _ = io.WriteString(leader, "\n")
-				answered = true
-			}
-			if e != nil {
-				break
-			}
-		}
-		done <- b.String()
-	}()
-	err = cmd.Wait()
-	_ = follower.Close()
-	output := <-done
-	if err != nil {
-		t.Fatalf("%s: %v", output, err)
-	}
-	data, err := os.ReadFile(filepath.Join(repo, ".sxf/config/access.local"))
-	if err != nil || !strings.Contains(string(data), "[folders]\n~/.cache/uv\n") {
-		t.Fatalf("output %s; access %q: %v", output, data, err)
-	}
-	if !strings.Contains(output, "nested/uv.lock") || !strings.Contains(output, "will create") {
-		t.Fatal(output)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".cache/uv")); err != nil {
-		t.Fatal(err)
+	put(t, filepath.Join(repo, "package-lock.json"), "{}", 0o644)
+	gitTest(t, repo, "add", "package-lock.json")
+	put(t, filepath.Join(f.tools, "npm"), "#!/bin/sh\necho \"$HOME/npm-cache\"\n", 0o755)
+	out = run("choose\nn\n", "--upgrade")
+	data, err = os.ReadFile(local)
+	if err != nil || string(data) != "[folders]\n~/.cache/uv\n[declined]\nnpm\n" || strings.Count(out, "Add folders for npm?") != 1 || strings.Contains(out, "uv.lock") {
+		t.Fatalf("%s %q %v", out, data, err)
 	}
 }

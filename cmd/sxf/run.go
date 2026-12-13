@@ -58,42 +58,13 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err != nil {
 		return fmt.Errorf("%s:\n%w", config, err)
 	}
-	var envNames, folders []string
+	var scope accessScope
 	if inv.Resume && record != nil {
-		envNames = record.EnvNames
-		folders = record.WritableFolders[1:]
+		scope = record.accessScope()
 	} else {
-		dir := filepath.Dir(config)
-		access := filepath.Join(dir, "access")
-		_, statErr := os.Stat(access)
-		if errors.Is(statErr, os.ErrNotExist) {
-			envNames, err = readEnvConfig(filepath.Join(dir, "env.md"))
-		} else if statErr != nil {
-			return statErr
-		} else {
-			envNames, folders, err = readAccessScope(access, false, func(message string) { out.plainError(errors.New(message)) })
-			if _, e := os.Stat(filepath.Join(dir, "env.md")); e == nil {
-				out.plainError(fmt.Errorf("warning: %s exists; access is used and env.md is not read", filepath.Join(dir, "env.md")))
-			} else if !errors.Is(e, os.ErrNotExist) {
-				return e
-			}
-		}
+		scope, err = readAccessScope(filepath.Dir(config), out)
 		if err != nil {
 			return err
-		}
-		local, localFolders, err := readAccessScope(filepath.Join(dir, "access.local"), true, func(message string) { out.plainError(errors.New(message)) })
-		if err != nil {
-			return err
-		}
-		for _, folder := range localFolders {
-			if !slices.Contains(folders, folder) {
-				folders = append(folders, folder)
-			}
-		}
-		for _, name := range local {
-			if !slices.Contains(envNames, name) {
-				envNames = append(envNames, name)
-			}
 		}
 	}
 	start := 0
@@ -114,8 +85,8 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	}
 	run.Kind = inv.Kind
 	run.Executable = executable
-	run.EnvNames = envNames
-	run.AccessFolders = folders
+	run.EnvNames = scope.names
+	run.AccessFolders = scope.folders
 	if record == nil {
 		terms, err := hc.listAll(ctx, map[string]string{labelIssue: inv.Issue})
 		if err != nil {
@@ -169,7 +140,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err != nil {
 			return err
 		}
-		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, EnvNames: envNames, WritableFolders: append([]string{run.Worktrees}, folders...)}
+		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, EnvNames: scope.names, WritableFolders: append([]string{run.Worktrees}, scope.folders...)}
 	}
 	run.RunID, run.Attempt, run.RecordedPhase = record.RunID, record.Attempt, record.Phase.Name
 	supervisor.beforeLaunch = func(p phase, labels map[string]string) error {

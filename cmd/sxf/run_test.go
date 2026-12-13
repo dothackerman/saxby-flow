@@ -477,6 +477,13 @@ esac
 			_ = os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json"))
 		})
 		hc := newFakeHC(t)
+		newShared, newPrivate := t.TempDir(), t.TempDir()
+		hc.onCall(func(call string) {
+			if strings.HasPrefix(call, "hc wait t1 ") {
+				put(t, access, "[folders]\n"+newShared+"\n[variables]\nNEW_NAME\n", 0o644)
+				put(t, local, "[folders]\n"+newPrivate+"\n[variables]\nOTHER_NAME\n", 0o644)
+			}
+		})
 		hc.expect(finishes("t1"), finishes("t2"))
 		if err := runTicket(hc); err != nil {
 			t.Fatal(err)
@@ -494,8 +501,6 @@ esac
 		if command := hc.runCommands()[1]; !slices.Contains(command, shared) || !slices.Contains(command, private) {
 			t.Fatalf("missing folders in Codex command: %q", command)
 		}
-		put(t, access, "[variables]\nNEW_NAME\n", 0o644)
-		put(t, local, "[variables]\nOTHER_NAME\n", 0o644)
 		hc.expect(finishes("t3"))
 		if err := runTicket(hc, "--resume", "review"); err != nil {
 			t.Fatal(err)
@@ -508,7 +513,10 @@ esac
 		if err := runTicket(hc); err != nil {
 			t.Fatal(err)
 		}
-		fresh := hc.runCommands()[3]
+		fresh := hc.runCommands()[4]
+		if !slices.Contains(fresh, newShared) || !slices.Contains(fresh, newPrivate) || slices.Contains(fresh, shared) || slices.Contains(fresh, private) {
+			t.Fatalf("fresh folders: %q", fresh)
+		}
 		if !slices.Contains(fresh, "NEW_NAME") || !slices.Contains(fresh, "OTHER_NAME") || slices.Contains(fresh, "SHARED") {
 			t.Fatalf("new scope: %q", fresh)
 		}

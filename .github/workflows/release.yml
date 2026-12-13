@@ -7,13 +7,7 @@ permissions:
   contents: write
 
 jobs:
-  verify:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci.yml
-
   release:
-    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -23,6 +17,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - run: go test -skip '^TestRealDevTools$' ./...
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: '~> v2'

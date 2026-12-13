@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -28,13 +27,8 @@ func testRealDevTool(t *testing.T, tool knownDevTool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	home, repo, bin := t.TempDir(), t.TempDir(), t.TempDir()
-	home, err = filepath.EvalSymlinks(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gitTest(t, repo, "init", "-q")
-	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
+	f := newDevToolInstall(t)
+	home, repo, bin, program := f.home, f.repo, f.tools, f.program
 	fixture := filepath.Join("testdata", "devtools", tool.name)
 	if err := filepath.Walk(fixture, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -56,17 +50,6 @@ func testRealDevTool(t *testing.T, tool knownDevTool) {
 		t.Fatal(err)
 	}
 	gitTest(t, repo, "add", ".")
-	for _, name := range []string{"gh", "hc", "claude", "codex"} {
-		put(t, filepath.Join(bin, name), "#!/bin/sh\nexit 0\n", 0o755)
-	}
-	program := filepath.Join(releaseData(home), "sxf/releases/v1/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
-	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	build := exec.Command("go", "build", "-buildvcs=false", "-o", program, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %s: %v", out, err)
-	}
 	var env []string
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
