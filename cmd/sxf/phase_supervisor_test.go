@@ -510,14 +510,14 @@ func TestLeadCommandPreservesExecutableArgument(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "")
 	worktree := t.TempDir()
 	gitTest(t, worktree, "init")
-	run := runInfo{Issue: "7", Worktree: worktree, Executable: "/repo with 'quote/.sxf/bin/sxf", EnvNames: []string{"JAVA_HOME"}}
+	run := runInfo{Issue: "7", Worktree: worktree, GitDir: "/repo/.git", Worktrees: "/repo-worktrees/7", Executable: "/repo with 'quote/.sxf/bin/sxf", EnvNames: []string{"JAVA_HOME"}}
 	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{"opus-5.5", "medium"}}
 	hc := newFakeHC(t)
 	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
 	if err := hc.supervisor(discardOutput()).runPhase(t.Context(), run, p, ""); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{run.Executable, "agent-env", "JAVA_HOME", "--", "claude", "--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "medium"}
+	want := []string{run.Executable, "agent-env", "JAVA_HOME", "--writable", run.GitDir, "--writable", run.Worktrees, "--", "claude", "--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "medium"}
 	commands := hc.runCommands()
 	if len(commands) != 1 || len(commands[0]) != len(want)+3 || commands[0][len(want)] != "--session-id" || "claude:"+commands[0][len(want)+1] != hc.term("t1").labels["transcript"] || !slices.Equal(commands[0][:len(want)], want) {
 		t.Fatalf("lead arguments = %q, want %q and a prompt", commands, want)

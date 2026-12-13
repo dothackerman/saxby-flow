@@ -8,6 +8,10 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 - Install a shared `sxf` command in `~/.local/bin` with verified releases kept side by side in user application data. Run `sxf --version` outside a checkout to check the default. Run `sxf install` in each repository to set up its existing launcher and skills.
 
+### Changed
+
+- **Breaking change.** Finish active runs before upgrading. Agent start commands now carry writable folders separately from harness options, so runs started before this change cannot safely be revived after upgrading.
+
 ### Fixed
 
 - New and revived lead agents open in the herdr space running sxf without taking focus. Previously, each lead opened in whichever space you were using and selected its tab.
