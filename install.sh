@@ -14,7 +14,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 case " $repo_options " in
-  *' --no-input '*) modify_path=no ;;
+  *' --yes '*|*' --no-input '*) modify_path=no ;;
 esac
 system=$(uname -s)
 machine=$(uname -m)
