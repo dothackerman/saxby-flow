@@ -17,6 +17,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 - **Breaking change.** Finish old runs before upgrading. Their recorded commands lack the settings needed for safe revival. Repository setup removes the legacy launcher and local executable. Commit and push the deletion, pin, and shipped skills. `sxf install` repairs the pinned version. `sxf install --upgrade` deliberately selects the shared default and refreshes the skills. Different checkouts can use different verified releases.
 - sxf disables native harness delegation for its agents on launch and revival, without changing harness settings for other sessions. Use `sxf agent` for coordination in custom skills.
+- Spec leads can merge each ticket into the run branch themselves or delegate the merge. Fresh installs omit the `merger` role. Reinstalling or upgrading keeps existing roles in `.sxf/config/spec.md`. Keep the `merger` entry if you want it available for delegation, or delete it from the `implement` phase to remove the role.
 
 ### Fixed
 

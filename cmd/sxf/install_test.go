@@ -42,12 +42,36 @@ func TestInstallPreflightWritesNothing(t *testing.T) {
 
 func TestInstallAndReinstall(t *testing.T) {
 	dir := t.TempDir()
+	specConfig := filepath.Join(dir, ".sxf/config/spec.md")
+	const customSpec = `## implement
+skill: sxf-implement-spec
+lead: opus-5.5:medium
+implementer: sonnet-5.5:medium
+merger: haiku-5.5:high
+`
 	put(t, filepath.Join(dir, ".agents/skills/other/SKILL.md"), "user", 0o644)
 	for i := range 2 {
 		if err := installFiles(dir, "v1"); err != nil {
 			t.Fatal(err)
 		}
 		if i == 0 {
+			data, err := os.ReadFile(specConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			phases, err := parseConfig(string(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			implement, err := phaseIndex(phases, "implement")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, role := range phases[implement].Roles {
+				if role.Name == "merger" {
+					t.Error("fresh install configured a merger role")
+				}
+			}
 			path := filepath.Join(dir, ".sxf/config/env.md")
 			want, err := assets.Files.ReadFile("config/env.md")
 			if err != nil {
@@ -59,14 +83,14 @@ func TestInstallAndReinstall(t *testing.T) {
 				t.Fatalf("installed env.md: %q, %v, names %q, %v", got, err, names, configErr)
 			}
 			put(t, path, "JAVA_HOME\n", 0o644)
-			put(t, filepath.Join(dir, ".sxf/config/spec.md"), "custom", 0o644)
+			put(t, specConfig, customSpec, 0o644)
 			put(t, filepath.Join(dir, ".agents/skills/sxf-pr/obsolete"), "old", 0o644)
 		}
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, ".sxf/config/env.md")); err != nil || string(b) != "JAVA_HOME\n" {
 		t.Fatalf("reinstalled env.md: %q %v", b, err)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, ".sxf/config/spec.md")); err != nil || string(b) != "custom" {
+	if b, err := os.ReadFile(specConfig); err != nil || string(b) != customSpec {
 		t.Fatalf("config: %q %v", b, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".agents/skills/sxf-pr/obsolete")); !errors.Is(err, fs.ErrNotExist) {
