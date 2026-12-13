@@ -57,7 +57,13 @@ func releasePath(v string) (string, error) {
 	} else if data == "" {
 		data = filepath.Join(home, ".local", "share")
 	}
-	return filepath.Join(data, "sxf", "releases", v, "sxf_"+runtime.GOOS+"_"+runtime.GOARCH), nil
+	dir := filepath.Join(data, "sxf", "releases", v)
+	if resolved, e := filepath.EvalSymlinks(dir); e == nil {
+		dir = resolved
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return "", e
+	}
+	return filepath.Join(dir, "sxf_"+runtime.GOOS+"_"+runtime.GOARCH), nil
 }
 
 func ensureRelease(v string) (string, error) {

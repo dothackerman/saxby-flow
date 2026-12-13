@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+tmp=
+staging=
 modify_path=ask
 case "${1-}" in
   --no-modify-path) modify_path=no; shift ;;
