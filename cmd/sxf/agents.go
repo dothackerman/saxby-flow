@@ -11,7 +11,7 @@ type runInfo struct {
 	Repo                                                                  githubRepo
 	Kind, Issue, Branch, BaseRef, Worktree, Worktrees, GitDir, Executable string
 	EnvNames                                                              []string
-	RunID, Attempt                                                        string
+	RunID, Attempt, RecordedPhase                                         string
 }
 
 var shellWord = regexp.MustCompile(`^[a-zA-Z0-9_./:=+-]+$`)

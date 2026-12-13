@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -81,6 +82,83 @@ esac
 		}
 		if !attempted || secondErr == nil || !strings.Contains(secondErr.Error(), "supervisor") {
 			t.Fatalf("second supervisor: attempted %v, error %v", attempted, secondErr)
+		}
+	})
+	t.Run("a crashed supervisor releases its lock but keeps the run", func(t *testing.T) {
+		dir := t.TempDir()
+		program := filepath.Join(dir, "sxf")
+		_, source, _, _ := runtime.Caller(0)
+		build := exec.Command("go", "build", "-buildvcs=false", "-o", program, ".")
+		build.Dir = filepath.Dir(source)
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build: %v: %s", err, out)
+		}
+		ready := filepath.Join(dir, "ready")
+		testProgram, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		child := exec.Command(testProgram, "-test.run=^TestRunLockChild$")
+		child.Dir = root
+		child.Env = append(os.Environ(), "SXF_LOCK_READY="+ready)
+		var output bytes.Buffer
+		child.Stdout, child.Stderr = &output, &output
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if _, err := os.Stat(ready); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("supervisor did not start: %s", output.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		second := exec.Command(program, "ticket", "7")
+		second.Dir, second.Env = root, child.Env
+		result, err := second.CombinedOutput()
+		if err == nil || !strings.Contains(string(result), "locked") {
+			t.Fatalf("competing supervisor: %s, %v", result, err)
+		}
+		other := filepath.Join(tmp, "process-other")
+		gitTest(t, tmp, "clone", "origin", "process-other")
+		otherReady := filepath.Join(dir, "other-ready")
+		otherChild := exec.Command(testProgram, "-test.run=^TestRunLockChild$")
+		otherChild.Dir = other
+		otherChild.Env = append(os.Environ(), "SXF_LOCK_READY="+otherReady)
+		if err := otherChild.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = otherChild.Process.Kill(); _ = otherChild.Wait() })
+		deadline = time.Now().Add(10 * time.Second)
+		for {
+			if _, err := os.Stat(otherReady); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("supervisor in second checkout did not start")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := otherChild.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		_ = otherChild.Wait()
+		if err := child.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		_ = child.Wait()
+		second = exec.Command(program, "ticket", "7")
+		second.Dir, second.Env = root, child.Env
+		result, err = second.CombinedOutput()
+		if err == nil || !strings.Contains(string(result), "unfinished") {
+			t.Fatalf("start after crash: %s, %v", result, err)
+		}
+		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
+			t.Fatal(err)
 		}
 	})
 	t.Run("an unfinished run requires an explicit recovery choice", func(t *testing.T) {
@@ -182,6 +260,27 @@ esac
 			t.Fatal(err)
 		}
 	})
+	t.Run("a record without completion state is rejected", func(t *testing.T) {
+		if err := runTicket(newFakeHC(t)); err == nil {
+			t.Fatal("expected unfinished run")
+		}
+		path := filepath.Join(root, ".sxf/runs/ticket-7.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		damaged := strings.Replace(string(data), ",\n  \"completed\": false", "", 1)
+		if damaged == string(data) {
+			t.Fatal("record lacks completion state")
+		}
+		put(t, path, damaged, 0o600)
+		if err := runTicket(newFakeHC(t)); err == nil || !strings.Contains(err.Error(), "record") {
+			t.Fatalf("incomplete record: %v", err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("missing local record with remaining agents blocks a named restart", func(t *testing.T) {
 		hc := newFakeHC(t)
 		if err := runTicket(hc); err == nil {
@@ -196,6 +295,106 @@ esac
 		}
 		if got := len(leadLaunches(hc.calls())); got != 1 {
 			t.Fatalf("started %d leads", got)
+		}
+	})
+	t.Run("failed preparation preserves the completed record", func(t *testing.T) {
+		hc := newFakeHC(t)
+		hc.expect(finishes("t1"), finishes("t2"))
+		if err := runTicket(hc); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, ".sxf/runs/ticket-7.json")
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := filepath.Join(root, ".sxf/config/ticket.md")
+		original, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, config, strings.Replace(string(original), "sxf-implement", "missing-skill", 1), 0o644)
+		if err := runTicket(newFakeHC(t), "--resume", "implement"); err == nil {
+			t.Fatal("expected missing skill")
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("record changed after failed preparation: %v", err)
+		}
+		put(t, config, string(original), 0o644)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("two checkouts can supervise the same issue independently", func(t *testing.T) {
+		hc := newFakeHC(t)
+		if err := runTicket(hc); err == nil {
+			t.Fatal("expected first run to stop")
+		}
+		other := filepath.Join(tmp, "other")
+		gitTest(t, tmp, "clone", "origin", "other")
+		t.Chdir(other)
+		if err := runTicket(hc); err == nil {
+			t.Fatal("expected second run to stop")
+		}
+		if got := len(leadLaunches(hc.calls())); got != 2 {
+			t.Fatalf("expected a lead in each checkout, got %d", got)
+		}
+		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("continuing a phase retains an unused role", func(t *testing.T) {
+		config := filepath.Join(root, ".sxf/config/ticket.md")
+		original, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, config, strings.Replace(string(original), "lead: opus:high\n", "lead: opus:high\nreviewer: gpt-old:high\n", 1), 0o644)
+		hc := newFakeHC(t)
+		if err := runTicket(hc); err == nil {
+			t.Fatal("expected unfinished phase")
+		}
+		put(t, config, strings.Replace(string(original), "lead: opus:high\n", "lead: opus:high\nreviewer: gpt-new:low\n", 1), 0o644)
+		hc.expect(finishes("t1"), finishes("t2"))
+		var output bytes.Buffer
+		if err := runTicketTo(newOutput(&output, io.Discard, time.Now), hc, "--resume"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(output.String(), "reviewer=gpt-old:high") || strings.Contains(output.String(), "reviewer=gpt-new:low") {
+			t.Fatalf("saved phase settings: %s", output.String())
+		}
+		put(t, config, string(original), 0o644)
+		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("completed runs allow a phase restart and a fresh new run", func(t *testing.T) {
+		env := filepath.Join(root, ".sxf/config/env.md")
+		put(t, env, "OLD_SCOPE\n", 0o644)
+		hc := newFakeHC(t)
+		hc.expect(finishes("t1"), finishes("t2"))
+		if err := runTicket(hc); err != nil {
+			t.Fatal(err)
+		}
+		put(t, env, "NEW_SCOPE\n", 0o644)
+		hc.expect(finishes("t3"))
+		if err := runTicket(hc, "--resume", "review"); err != nil {
+			t.Fatal(err)
+		}
+		hc.expect(finishes("t4"), finishes("t5"))
+		if err := runTicket(hc); err != nil {
+			t.Fatal(err)
+		}
+		commands := hc.runCommands()
+		if len(commands) != 5 || !slices.Contains(commands[2], "OLD_SCOPE") || !slices.Contains(commands[3], "NEW_SCOPE") {
+			t.Fatalf("phase restart and new run scopes: %q", commands)
+		}
+		if err := os.Remove(env); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -254,6 +453,29 @@ esac
 			}
 			checkEnvSummary(t, output.String(), tc.names)
 		})
+	}
+}
+
+func TestRunLockChild(t *testing.T) {
+	ready := os.Getenv("SXF_LOCK_READY")
+	if ready == "" {
+		return
+	}
+	hc := newFakeHC(t)
+	hc.onCall(func(call string) {
+		if strings.HasPrefix(call, "hc wait t1 ") {
+			if err := os.WriteFile(ready, []byte("ready"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Hour)
+		}
+	})
+	inv, err := parseArgs([]string{"ticket", "7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runCommand(t.Context(), inv, hc.client(), discardOutput(), hc.pause); err != nil {
+		t.Fatal(err)
 	}
 }
 

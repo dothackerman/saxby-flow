@@ -75,7 +75,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	run.Kind = inv.Kind
 	run.Executable = executable
 	run.EnvNames = envNames
-	if inv.Resume && record == nil {
+	if record == nil {
 		terms, err := hc.listAll(ctx, map[string]string{labelIssue: inv.Issue})
 		if err != nil {
 			return err
@@ -91,6 +91,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 			return fmt.Errorf("run branch %s differs from recorded branch %s", run.Branch, record.Branch)
 		}
 		run.EnvNames = record.EnvNames
+		run.Worktrees = record.WritableFolders[0]
 		if inv.Phase == "" {
 			i, err := phaseIndex(phases, record.Phase.Name)
 			if err != nil {
@@ -119,9 +120,9 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err != nil {
 			return err
 		}
-		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, EnvNames: envNames}
+		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, EnvNames: envNames, WritableFolders: []string{run.Worktrees}}
 	}
-	run.RunID, run.Attempt = record.RunID, record.Attempt
+	run.RunID, run.Attempt, run.RecordedPhase = record.RunID, record.Attempt, record.Phase.Name
 	supervisor.beforeLaunch = func(p phase, labels map[string]string) error {
 		attempt, err := newIdentity()
 		if err != nil {

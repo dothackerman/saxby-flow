@@ -264,7 +264,7 @@ func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal,
 		if lead.State != "live" && !lead.lost() {
 			continue
 		}
-		if run.RunID != "" && (lead.Labels[labelRunID] != run.RunID || lead.Labels[labelAttempt] != run.Attempt) {
+		if run.RunID != "" && (lead.Labels[labelRunID] != run.RunID || lead.Labels[labelAttempt] != run.Attempt || lead.Labels[labelPhase] != run.RecordedPhase) {
 			continue
 		}
 		if latest.Address == "" || lead.CreatedMS > latest.CreatedMS {

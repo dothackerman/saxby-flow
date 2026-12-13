@@ -132,6 +132,10 @@ While herdr keeps running, these signals leave the same interruption marks as Ct
 
 A phase can also stop by itself. sxf reports what it saw, whether the agents may still be running, and what to do next.
 
+sxf keeps a local, Git-ignored record in `.sxf/runs/` in the checkout where you started the run. It records the run and phase settings, including role choices and environment variable names, but not environment values or transcripts. Keep this record to resume on this machine. Only one supervisor can run for a work item at a time. If an unfinished run already exists, a plain start asks you to choose how to recover it.
+
+An ordinary resume continues with the saved phase settings and run access scope. A named phase restart uses the current workflow settings and the run's saved access scope. A completed record remains available for a named restart; starting the same work item without `--resume` after completion starts a new run with current settings. If the record is missing or damaged, sxf stops rather than guessing. On another machine with no local agents or record, choose a phase explicitly and follow the branch adoption guidance.
+
 Use `--resume` to continue with a lead agent that is still open in herdr, or that herdr lost in a restart. Use `--resume <phase>` to restart the phase with a fresh lead agent if its lead exited or never started. If sxf cannot tell, check herdr before choosing a command.
 
 ```sh

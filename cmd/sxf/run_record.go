@@ -15,17 +15,18 @@ import (
 )
 
 type runRecord struct {
-	Schema    int      `json:"schema"`
-	Checkout  string   `json:"checkout"`
-	Kind      string   `json:"kind"`
-	Issue     string   `json:"issue"`
-	Branch    string   `json:"branch"`
-	RunID     string   `json:"run_id"`
-	Version   string   `json:"version"`
-	EnvNames  []string `json:"env_names"`
-	Phase     phase    `json:"phase"`
-	Attempt   string   `json:"attempt"`
-	Completed bool     `json:"completed"`
+	Schema          int      `json:"schema"`
+	Checkout        string   `json:"checkout"`
+	Kind            string   `json:"kind"`
+	Issue           string   `json:"issue"`
+	Branch          string   `json:"branch"`
+	RunID           string   `json:"run_id"`
+	Version         string   `json:"version"`
+	EnvNames        []string `json:"env_names"`
+	WritableFolders []string `json:"writable_folders"`
+	Phase           phase    `json:"phase"`
+	Attempt         string   `json:"attempt"`
+	Completed       bool     `json:"completed"`
 }
 
 func recordPath(root string, inv invocation) string {
@@ -51,6 +52,16 @@ func loadRunRecord(root string, inv invocation) (*runRecord, error) {
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return nil, fmt.Errorf("invalid trailing data in run record %s", path)
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, fmt.Errorf("invalid run record %s: %w", path, err)
+	}
+	for _, name := range []string{"schema", "checkout", "kind", "issue", "branch", "run_id", "version", "env_names", "writable_folders", "phase", "attempt", "completed"} {
+		value, ok := fields[name]
+		if !ok || (name != "env_names" && string(value) == "null") {
+			return nil, fmt.Errorf("incomplete run record %s: missing %s", path, name)
+		}
+	}
 	if record.Schema != 1 || record.Checkout != root || record.Kind != inv.Kind || record.Issue != inv.Issue || !filepath.IsLocal(record.Branch) || !validIdentity(record.RunID) || record.Version == "" || !validIdentity(record.Attempt) || !validRecordedPhase(record.Phase) {
 		return nil, fmt.Errorf("unsupported or inconsistent run record %s", path)
 	}
@@ -58,6 +69,9 @@ func loadRunRecord(root string, inv invocation) (*runRecord, error) {
 		if !envName.MatchString(name) {
 			return nil, fmt.Errorf("inconsistent environment scope in run record %s", path)
 		}
+	}
+	if len(record.WritableFolders) != 1 || record.WritableFolders[0] != filepath.Join(root+"-worktrees", inv.Issue) {
+		return nil, fmt.Errorf("inconsistent writable folders in run record %s", path)
 	}
 	return &record, nil
 }
