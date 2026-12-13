@@ -165,13 +165,16 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 			if message != "" {
 				text += "\n" + message
 			}
+			if err := hc.label(context.Background(), caller.Address, map[string]string{"sxf-task": "sending", "sxf-outcome": args[0], "sxf-report": message, "sxf-report-state": "preparing"}); err != nil {
+				return fmt.Errorf("report was not sent because its content could not be recorded: %w", err)
+			}
 			if err := hc.send(context.Background(), parent.Address, text); err != nil {
 				if classifySend(err) == sendUncertain {
 					return fmt.Errorf("report delivery is uncertain; ask your parent to inspect before retrying: %w", err)
 				}
 				return fmt.Errorf("could not deliver report to parent: %w", err)
 			}
-			if err := hc.label(context.Background(), caller.Address, map[string]string{"sxf-task": taskReported, "sxf-outcome": args[0], "sxf-report": message}); err != nil {
+			if err := hc.label(context.Background(), caller.Address, map[string]string{"sxf-task": taskReported, "sxf-report-state": ""}); err != nil {
 				return fmt.Errorf("report was delivered but tracking could not be recorded; do not resend: %w", err)
 			}
 			out.plain("Report submitted; your parent may not have read it yet.")
@@ -216,6 +219,19 @@ func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int,
 	}
 	if len(leads) != 1 {
 		return terminal{}, nil, 0, terminal{}, errors.New("ambiguous or unrelated lead terminal; inspect the run")
+	}
+	if labels[labelLead] != "true" {
+		id := labels["sxf-agent-id"]
+		if id == "" {
+			return terminal{}, nil, 0, terminal{}, errors.New("invalid agent identity; ask your parent for help")
+		}
+		matches, err := hc.list(ctx, map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-agent-id": id})
+		if err != nil {
+			return terminal{}, nil, 0, terminal{}, err
+		}
+		if len(matches) != 1 || matches[0].Address != caller.Address {
+			return terminal{}, nil, 0, terminal{}, errors.New("ambiguous or stale agent terminal; ask for recovery")
+		}
 	}
 	current := caller
 	var immediate terminal

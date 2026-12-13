@@ -176,7 +176,9 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 		}
 		line := child.Labels["sxf-name"] + ": " + state
 		if outcome := child.Labels["sxf-outcome"]; outcome != "" {
-			if child.Labels["sxf-task"] == taskReported {
+			if child.Labels["sxf-report-state"] == "preparing" {
+				line += "\nReport (submission unconfirmed): " + outcome
+			} else if child.Labels["sxf-task"] == taskReported {
 				line += "\nReport: " + outcome
 			} else {
 				line += "\nPrevious report: " + outcome

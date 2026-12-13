@@ -166,7 +166,7 @@ func TestBuiltCLIDelegatesAcrossHarnessesInTicketWorktree(t *testing.T) {
 			joined := strings.Join(got[2:], "\x00")
 			if tc.program == "codex" {
 				ticketGit := strings.TrimSpace(gitTest(t, ticketDir, "rev-parse", "--path-format=absolute", "--git-dir"))
-				roots, _ := json.Marshal([]string{filepath.Join(root, ".git"), worktrees, ticketGit})
+				roots, _ := json.Marshal([]string{filepath.Join(root, ".git"), ticketGit})
 				if !strings.Contains(joined, "sandbox_workspace_write.writable_roots="+string(roots)) || !strings.Contains(joined, "gpt-review") {
 					t.Fatalf("codex args = %q", got)
 				}
@@ -432,5 +432,21 @@ func TestReportFindsARevivedLeadAfterOldLabelsAreCleared(t *testing.T) {
 	}
 	if messages := hc.sent("lead"); len(messages) != 1 || !strings.Contains(messages[0], "finding") {
 		t.Fatalf("lead messages = %q", messages)
+	}
+}
+
+func TestAgentNameIsLocalToPhaseAttempt(t *testing.T) {
+	hc, _ := delegationFixture(t)
+	hc.add(fakeTerm{address: "other", name: "reviewer", labels: map[string]string{labelRunID: "another"}})
+	hc.expect(startsIdle("t1"))
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "--name", "reviewer", "review"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HC_TERMINAL_ID", "t1")
+	if _, err := runAgentCommand([]string{"agent", "done"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	if got := hc.sent("lead"); len(got) != 1 || !strings.Contains(got[0], "reviewer: done") {
+		t.Fatalf("expected report under requested name, got %q", got)
 	}
 }

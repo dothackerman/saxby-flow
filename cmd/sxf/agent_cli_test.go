@@ -308,6 +308,9 @@ func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
 	if hc.term("t2").labels["sxf-task"] != "submitted" || hc.term("lead").labels[labelVerdict] != "" {
 		t.Fatal("a progress message changed task or phase verdict")
 	}
+	if sent := hc.sent("t1"); len(sent) != 2 || !strings.Contains(sent[1], "done researching; still working") {
+		t.Fatalf("progress message = %q", sent)
+	}
 	var help bytes.Buffer
 	if _, err := runAgentCommand([]string{"agent", "--help"}, hc.client(), newOutput(&help, &help, time.Now)); err != nil {
 		t.Fatal(err)
@@ -321,10 +324,16 @@ func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
 	if len(hc.runCommands()) != 2 {
 		t.Fatal("depth 3 launched")
 	}
+	parent := hc.term("t1")
+	parent.address = "revived-parent"
+	hc.mu.Lock()
+	hc.terms["t1"].state, hc.terms["t1"].reason = "finished", "stopped_by_restart"
+	hc.mu.Unlock()
+	hc.add(parent)
 	if _, err := runAgentCommand([]string{"agent", "done", "coverage: all files"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HC_TERMINAL_ID", "t1")
+	t.Setenv("HC_TERMINAL_ID", "revived-parent")
 	var status bytes.Buffer
 	if _, err := runAgentCommand([]string{"agent", "status"}, hc.client(), newOutput(&status, &status, time.Now)); err != nil {
 		t.Fatal(err)
@@ -346,12 +355,53 @@ func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
 	if _, err := runAgentCommand([]string{"agent", "read", "reviewer-2"}, hc.client(), discardOutput()); err == nil {
 		t.Fatal("lead inspected a grandchild")
 	}
-	sent := hc.sent("t1")
-	if len(sent) != 3 || !strings.Contains(sent[1], "done researching; still working") || !strings.Contains(sent[2], "coverage: all files") {
+	sent := hc.sent("revived-parent")
+	if len(sent) != 1 || !strings.Contains(sent[0], "coverage: all files") {
 		t.Fatalf("parent messages = %q", sent)
 	}
 	if len(hc.sent("lead")) != 0 || hc.term("lead").labels[labelVerdict] != "" {
 		t.Fatal("grandchild changed the lead or its verdict")
+	}
+	if err := hc.client().label(t.Context(), "revived-parent", map[string]string{labelAttempt: "00000000000000000000000000000000"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HC_TERMINAL_ID", "revived-parent")
+	for _, args := range [][]string{{"agent", "done", "old report"}, {"agent", "start", "--role", "reviewer", "old task"}} {
+		if _, err := runAgentCommand(args, hc.client(), discardOutput()); err == nil {
+			t.Fatalf("stale agent accepted %q", args)
+		}
+	}
+	if len(hc.sent("lead")) != 0 || len(hc.runCommands()) != 2 {
+		t.Fatal("stale agent acted for the replacement phase")
+	}
+}
+
+func TestAmbiguousCurrentSubAgentCannotReport(t *testing.T) {
+	root := t.TempDir()
+	gitTest(t, root, "init", "-q")
+	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-test", "high"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
+	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+		t.Fatal(err)
+	}
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", cwd: root, labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
+	hc.expect(startsIdle("t1"))
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "first"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	duplicate := hc.term("t1")
+	duplicate.address = "duplicate"
+	hc.add(duplicate)
+	t.Setenv("HC_TERMINAL_ID", "t1")
+	if _, err := runAgentCommand([]string{"agent", "done", "findings"}, hc.client(), discardOutput()); err == nil {
+		t.Fatal("ambiguous agent reported to the lead")
+	}
+	if len(hc.sent("lead")) != 0 {
+		t.Fatal("ambiguous report was delivered")
 	}
 }
 
@@ -403,6 +453,25 @@ func TestParallelReviewerReportsRemainAvailable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := runAgentCommand([]string{"agent", "send", "reviewer-2", "check the second part"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	if first, second := hc.sent("t1"), hc.sent("t2"); len(first) != 1 || len(second) != 2 || second[1] != "check the second part" {
+		t.Fatalf("follow-up went to wrong reviewer: first=%q second=%q", first, second)
+	}
+	checked := false
+	hc.onCall(func(call string) {
+		if strings.HasPrefix(call, "hc send lead Sub-agent reviewer: done") {
+			checked = true
+			t.Setenv("HC_TERMINAL_ID", "lead")
+			var output bytes.Buffer
+			_, err := runAgentCommand([]string{"agent", "status"}, hc.client(), newOutput(&output, &output, time.Now))
+			t.Setenv("HC_TERMINAL_ID", "t1")
+			if err != nil || !strings.Contains(output.String(), "first finding") {
+				t.Errorf("report unavailable at delivery: %s, %v", output.String(), err)
+			}
+		}
+	})
 	hc.behave("t1", "working")
 	hc.behave("t2", "working")
 	var waiting bytes.Buffer
@@ -417,6 +486,9 @@ func TestParallelReviewerReportsRemainAvailable(t *testing.T) {
 		if _, err := runAgentCommand([]string{"agent", report.outcome, report.text}, hc.client(), discardOutput()); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if !checked {
+		t.Fatal("did not inspect report at delivery")
 	}
 	t.Setenv("HC_TERMINAL_ID", "lead")
 	var out bytes.Buffer

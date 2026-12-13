@@ -11,16 +11,49 @@ import (
 
 var resumeMessage = mustContinueMessage("", nil)
 
-func TestResumeContinuesGrandchildBeforeParent(t *testing.T) {
+func TestInterruptReachesWorkingGrandchildOfIdleParent(t *testing.T) {
 	hc := newFakeHC(t)
 	hc.add(fakeTerm{address: "lead", status: "idle"})
-	hc.add(fakeTerm{address: "parent", parent: "lead", status: "idle", labels: map[string]string{labelInterrupted: "ready"}})
-	hc.add(fakeTerm{address: "child", parent: "parent", status: "idle", labels: map[string]string{labelInterrupted: "ready"}})
-	if err := hc.supervisor(discardOutput()).continueAgents(t.Context(), runInfo{Kind: "ticket", Issue: "7"}, "review", "lead", false); err != nil {
+	hc.add(fakeTerm{address: "parent", parent: "lead", status: "idle"})
+	hc.add(fakeTerm{address: "child", parent: "parent", status: "working"})
+	if err := hc.supervisor(discardOutput()).interruptAgents(t.Context(), "lead"); err != nil {
 		t.Fatal(err)
 	}
-	if len(hc.sent("parent")) != 1 || len(hc.sent("child")) != 1 {
-		t.Fatalf("continuations: parent=%q child=%q", hc.sent("parent"), hc.sent("child"))
+	if !slices.Contains(hc.calls(), "hc interrupt child") || hc.term("child").labels["interrupted"] != "ready" {
+		t.Fatalf("working grandchild was not interrupted and marked: %v", hc.calls())
+	}
+}
+
+func TestInterruptReachesWorkingGrandchildAfterParentExits(t *testing.T) {
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", status: "idle"})
+	hc.add(fakeTerm{address: "parent", parent: "lead", status: "idle"})
+	hc.add(fakeTerm{address: "child", parent: "parent", status: "working"})
+	hc.finish("parent")
+	if err := hc.supervisor(discardOutput()).interruptAgents(t.Context(), "lead"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(hc.calls(), "hc interrupt child") {
+		t.Fatalf("working grandchild was left running after its parent exited: %v", hc.calls())
+	}
+}
+
+func TestInterruptReachesSurvivorWhoseLeadMoved(t *testing.T) {
+	hc := newFakeHC(t)
+	labels := map[string]string{labelRunID: "run", labelAttempt: "attempt"}
+	hc.add(fakeTerm{address: "old-lead", status: "idle", labels: labels})
+	hc.add(fakeTerm{address: "new-lead", status: "idle", labels: labels})
+	hc.add(fakeTerm{address: "survivor", parent: "old-lead", status: "working", labels: labels})
+	hc.add(fakeTerm{address: "other-run", parent: "new-lead", status: "working", labels: map[string]string{labelRunID: "other", labelAttempt: "attempt"}})
+	hc.finish("old-lead")
+	if err := hc.supervisor(discardOutput()).interruptAgents(t.Context(), "new-lead"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(hc.calls(), "hc interrupt survivor") {
+		t.Fatalf("surviving child was left running: %v", hc.calls())
+	}
+	if slices.Contains(hc.calls(), "hc interrupt other-run") {
+		t.Fatal("interrupted an agent from another run")
 	}
 }
 
@@ -44,8 +77,8 @@ func TestContinueMessage(t *testing.T) {
 		}
 	}
 	toSub, err := continueMessage("lead-new", nil)
-	if err != nil || strings.Contains(toSub, "lead-new") || !strings.Contains(toSub, "sxf agent") {
-		t.Errorf("message to a sub-agent = %q, %v, want coordination through sxf", toSub, err)
+	if err != nil || strings.Contains(toSub, "lead-new") {
+		t.Errorf("message to a sub-agent exposes an address = %q, %v", toSub, err)
 	}
 	toLead, err := continueMessage("", []move{{"sub-old-a", "sub-new-a"}, {"sub-old-b", "sub-new-b"}})
 	if err != nil {
@@ -53,7 +86,7 @@ func TestContinueMessage(t *testing.T) {
 	}
 	for address := range strings.FieldsSeq(addresses) {
 		if strings.Contains(toLead, address) {
-			t.Fatalf("continue message exposes terminal address: %q", toLead)
+			t.Fatalf("message to the lead agent exposes address %s: %q", address, toLead)
 		}
 	}
 	for _, message := range []string{plain, toSub, toLead} {

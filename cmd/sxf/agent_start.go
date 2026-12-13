@@ -142,9 +142,9 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		if base == "" {
 			base = "agent"
 		}
-		name = nextName(base, append(terms, all...))
+		name = nextName(base, terms)
 	} else {
-		for _, term := range append(terms, all...) {
+		for _, term := range terms {
 			if term.Name == name {
 				return fmt.Errorf("agent name %q is already in use", name)
 			}
@@ -159,10 +159,9 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		parentID = "lead"
 	}
 	labels := map[string]string{"sxf-agent-id": id, "sxf-parent-id": parentID, "sxf-name": name, "sxf-task": "preparing", labelIssue: record.Issue, labelPhase: record.Phase.Name, labelWhere: "#" + record.Issue + " " + record.Phase.Name, labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": record.Checkout, "sxf-kind": record.Kind}
-	run := runInfo{Executable: executable, EnvNames: record.EnvNames}
-	roots := append([]string{gitDir}, record.WritableFolders...)
+	run := runInfo{Executable: executable, EnvNames: record.EnvNames, GitDir: gitDir}
 	m := model{modelName, effort}
-	command := run.agentCommand(m, roots)
+	command := run.roleCommand(m)
 	if transcript := m.newTranscript(); transcript != "" {
 		labels[labelTranscript] = transcript
 		command = append(command, "--session-id", strings.TrimPrefix(transcript, claudeTranscriptPrefix))
@@ -170,7 +169,7 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if _, _, _, _, err := resolveCaller(ctx, hc); err != nil {
 		return err
 	}
-	address, err := hc.run(ctx, launch{name: name, cwd: cwd, parent: parent.Address, labels: labels, command: command})
+	address, err := hc.run(ctx, launch{name: nextName(name, all), cwd: cwd, parent: parent.Address, labels: labels, command: command})
 	if err != nil {
 		return fmt.Errorf("could not confirm sub-agent launch; inspect before retrying: %w", err)
 	}
