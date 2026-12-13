@@ -82,8 +82,13 @@ func loadRunRecord(root string, inv invocation) (*runRecord, error) {
 			return nil, fmt.Errorf("inconsistent environment scope in run record %s", path)
 		}
 	}
-	if len(record.WritableFolders) != 1 || record.WritableFolders[0] != filepath.Join(root+"-worktrees", inv.Issue) {
+	if len(record.WritableFolders) < 1 || record.WritableFolders[0] != filepath.Join(root+"-worktrees", inv.Issue) {
 		return nil, fmt.Errorf("inconsistent writable folders in run record %s", path)
+	}
+	for _, folder := range record.WritableFolders[1:] {
+		if !filepath.IsAbs(folder) || filepath.Clean(folder) != folder || folder == "/" {
+			return nil, fmt.Errorf("inconsistent writable folders in run record %s", path)
+		}
 	}
 	return &record, nil
 }
@@ -176,4 +181,8 @@ func newIdentity() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(bytes[:]), nil
+}
+
+func (r *runRecord) accessScope() accessScope {
+	return accessScope{names: r.EnvNames, folders: r.WritableFolders[1:]}
 }

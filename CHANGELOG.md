@@ -6,6 +6,8 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Added
 
+- List writable folders for Codex under `[folders]` in `.sxf/config/access` or `.sxf/config/access.local`. Runs print the folders at startup and keep them for every phase, delegation and resume. Claude Code receives no extra folders.
+- Repository setup finds tracked markers for uv, npm, Go, .NET, pnpm, and yarn and asks before adding their caches to the Git-ignored `access.local`. Press Enter to accept all, choose per tool, or decline all. Setup remembers declines. Setup asks each tool from an empty folder outside the repository, so repository files cannot run code or choose the folders, and offers to recreate a listed folder that was deleted. In scripts, `--yes` accepts proposals and creates missing folders. With `--no-input` or no terminal and no explicit acceptance, setup prints proposals without recording a choice. Both flags leave shell profiles unchanged.
 - Leads and first-level sub-agents can delegate with `sxf agent start`, using a configured role or an explicit model and effort. Sub-agents report findings or blockers to their immediate parent; second-level agents cannot delegate.
 - Parents can send follow-ups to direct sub-agents and wait for, list, or read their activity. Sub-agents can send progress updates without reporting completion. Reports retain findings separately for each sub-agent, and submission does not imply the recipient acted on a message.
 - Lead agents can discover configured roles with `sxf agent --help` and report phase verdicts with `sxf agent done` or `sxf agent blocked`. Reports accept a literal message or explicit `--stdin`, up to 32,768 UTF-8 bytes.
@@ -15,7 +17,8 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Changed
 
-- **Breaking change.** Finish old runs before upgrading. Their recorded commands lack the settings needed for safe revival. Repository setup removes the legacy launcher and local executable. Commit and push the deletion, pin, and shipped skills. `sxf install` repairs the pinned version. `sxf install --upgrade` deliberately selects the shared default and refreshes the skills. Different checkouts can use different verified releases.
+- Agent variable names now come from `[variables]` in committed `.sxf/config/access` and Git-ignored `.sxf/config/access.local`. Install converts a legacy `env.md` when `access` is absent.
+- **Breaking change.** Finish old runs before upgrading. Their recorded commands lack the settings needed for safe revival. Repository setup removes the legacy launcher and local executable. Commit and push the deletion, pin, and shipped skills. If `env.md` was converted, also commit `.sxf/config/access` and the deletion of `.sxf/config/env.md`. `sxf install` repairs the pinned version. `sxf install --upgrade` deliberately selects the shared default and refreshes the skills. Different checkouts can use different verified releases.
 - sxf disables native harness delegation for its agents on launch and revival, without changing harness settings for other sessions. Use `sxf agent` for coordination in custom skills.
 
 ### Fixed

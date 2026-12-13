@@ -17,7 +17,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test ./...
+      - run: go test -skip '^TestRealDevTools$' ./...
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: '~> v2'

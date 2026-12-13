@@ -58,11 +58,11 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err != nil {
 		return fmt.Errorf("%s:\n%w", config, err)
 	}
-	var envNames []string
+	var scope accessScope
 	if inv.Resume && record != nil {
-		envNames = record.EnvNames
+		scope = record.accessScope()
 	} else {
-		envNames, err = readEnvConfig(filepath.Join(filepath.Dir(config), "env.md"))
+		scope, err = readAccessScope(filepath.Dir(config), out)
 		if err != nil {
 			return err
 		}
@@ -85,7 +85,8 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	}
 	run.Kind = inv.Kind
 	run.Executable = executable
-	run.EnvNames = envNames
+	run.EnvNames = scope.names
+	run.AccessFolders = scope.folders
 	if record == nil {
 		terms, err := hc.listAll(ctx, map[string]string{labelIssue: inv.Issue})
 		if err != nil {
@@ -123,8 +124,9 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	}
 	out.say("run #%s: branch %s, worktree %s, base ref %s", inv.Issue, run.Branch, run.Worktree, run.BaseRef)
 	if len(run.EnvNames) > 0 {
-		out.say("run #%s: env.md passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
+		out.say("run #%s: environment passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
 	}
+	out.say("run #%s: writable folders %s", inv.Issue, strings.Join(append([]string{run.GitDir, run.Worktrees}, run.AccessFolders...), ", "))
 	for _, p := range phases {
 		settings := []string{"skill=" + p.Skill, labelLead + "=" + p.Lead.Name + ":" + p.Lead.Effort}
 		for _, r := range p.Roles {
@@ -138,7 +140,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err != nil {
 			return err
 		}
-		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, EnvNames: envNames, WritableFolders: []string{run.Worktrees}}
+		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, EnvNames: scope.names, WritableFolders: append([]string{run.Worktrees}, scope.folders...)}
 	}
 	run.RunID, run.Attempt, run.RecordedPhase = record.RunID, record.Attempt, record.Phase.Name
 	supervisor.beforeLaunch = func(p phase, labels map[string]string) error {

@@ -458,6 +458,144 @@ esac
 			t.Fatal(err)
 		}
 	})
+	t.Run("access files supply a union of variable names", func(t *testing.T) {
+		access := filepath.Join(root, ".sxf/config/access")
+		local := access + ".local"
+		shared := filepath.Join(t.TempDir(), "shared")
+		private := filepath.Join(t.TempDir(), "private")
+		if err := os.MkdirAll(shared, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(private, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		put(t, access, "# shared\n[folders]\n"+shared+"\n[variables]\nSHARED\nBOTH\n", 0o644)
+		put(t, local, "[folders]\n"+private+"\n[declined]\ngo\n[variables]\nBOTH\nLOCAL\n", 0o644)
+		t.Cleanup(func() {
+			_ = os.Remove(access)
+			_ = os.Remove(local)
+			_ = os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json"))
+		})
+		hc := newFakeHC(t)
+		newShared, newPrivate := t.TempDir(), t.TempDir()
+		hc.onCall(func(call string) {
+			if strings.HasPrefix(call, "hc wait t1 ") {
+				put(t, access, "[folders]\n"+newShared+"\n[variables]\nNEW_NAME\n", 0o644)
+				put(t, local, "[folders]\n"+newPrivate+"\n[variables]\nOTHER_NAME\n", 0o644)
+			}
+		})
+		hc.expect(finishes("t1"), finishes("t2"))
+		if err := runTicket(hc); err != nil {
+			t.Fatal(err)
+		}
+		for _, command := range hc.runCommands() {
+			for _, name := range []string{"SHARED", "BOTH", "LOCAL"} {
+				if !slices.Contains(command, name) {
+					t.Fatalf("missing %s in %q", name, command)
+				}
+			}
+			if strings.Count(" "+strings.Join(command, " ")+" ", " BOTH ") != 1 {
+				t.Fatalf("duplicate name: %q", command)
+			}
+		}
+		if command := hc.runCommands()[1]; !slices.Contains(command, shared) || !slices.Contains(command, private) {
+			t.Fatalf("missing folders in Codex command: %q", command)
+		}
+		hc.expect(finishes("t3"))
+		if err := runTicket(hc, "--resume", "review"); err != nil {
+			t.Fatal(err)
+		}
+		resumed := hc.runCommands()[2]
+		if !slices.Contains(resumed, "SHARED") || !slices.Contains(resumed, "LOCAL") || slices.Contains(resumed, "NEW_NAME") || !slices.Contains(resumed, shared) || !slices.Contains(resumed, private) {
+			t.Fatalf("resumed scope: %q", resumed)
+		}
+		hc.expect(finishes("t4"), finishes("t5"))
+		if err := runTicket(hc); err != nil {
+			t.Fatal(err)
+		}
+		fresh := hc.runCommands()[4]
+		if !slices.Contains(fresh, newShared) || !slices.Contains(fresh, newPrivate) || slices.Contains(fresh, shared) || slices.Contains(fresh, private) {
+			t.Fatalf("fresh folders: %q", fresh)
+		}
+		if !slices.Contains(fresh, "NEW_NAME") || !slices.Contains(fresh, "OTHER_NAME") || slices.Contains(fresh, "SHARED") {
+			t.Fatalf("new scope: %q", fresh)
+		}
+	})
+	t.Run("invalid access files stop a run", func(t *testing.T) {
+		for _, tc := range []struct{ file, contents, want string }{
+			{"access", "NAME\n", "line 1: entry before first section"},
+			{"access", "[declined]\ngo\n", "line 1: unknown section"},
+			{"access.local", "[variables]\nBAD=value\n", "line 2: expected a name"},
+			{"access", "[folders]\nrelative\n", "line 2:"},
+			{"access.local", "[folders]\n/tmp/../cache\n", "line 2:"},
+			{"access", "[folders]\n/\n", "line 2:"},
+			{"access.local", "[folders]\n~/\n", "line 2:"},
+		} {
+			path := filepath.Join(root, ".sxf/config", tc.file)
+			put(t, path, tc.contents, 0o644)
+			err := runTicket(newFakeHC(t))
+			if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s: %v", tc.file, err)
+			}
+			_ = os.Remove(path)
+		}
+	})
+	t.Run("folders expand home and skip missing and executable directories", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		cache, bin := filepath.Join(home, "cache"), filepath.Join(home, "tools", "bin")
+		if err := os.MkdirAll(cache, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+		release, err := releasePath("v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, release, "binary", 0o755)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		access := filepath.Join(root, ".sxf/config/access")
+		put(t, access, "[folders]\n~/cache\n~/missing\n~/tools\n"+filepath.Dir(release)+"\n", 0o644)
+		t.Cleanup(func() { _ = os.Remove(access); _ = os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")) })
+		hc := newFakeHC(t)
+		hc.expect(finishes("t1"), finishes("t2"))
+		var output, warnings bytes.Buffer
+		if err := runTicketTo(newOutput(&output, &warnings, time.Now), hc); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(hc.runCommands()[1], cache) || !strings.Contains(output.String(), cache) {
+			t.Fatalf("folder missing from launch or summary: %s", output.String())
+		}
+		if !strings.Contains(warnings.String(), "~/missing") || !strings.Contains(warnings.String(), "~/tools") || !strings.Contains(warnings.String(), filepath.Dir(release)) || !strings.Contains(warnings.String(), "WARNING") {
+			t.Fatalf("warnings: %s", warnings.String())
+		}
+		if _, err := os.Stat(filepath.Join(home, "missing")); !os.IsNotExist(err) {
+			t.Fatalf("missing folder was created: %v", err)
+		}
+	})
+	t.Run("access takes precedence over legacy env with a warning", func(t *testing.T) {
+		access := filepath.Join(root, ".sxf/config/access")
+		legacy := filepath.Join(root, ".sxf/config/env.md")
+		put(t, access, "[variables]\nACCESS_NAME\n", 0o644)
+		put(t, legacy, "LEGACY_NAME\n", 0o644)
+		t.Cleanup(func() {
+			_ = os.Remove(access)
+			_ = os.Remove(legacy)
+			_ = os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json"))
+		})
+		hc := newFakeHC(t)
+		hc.expect(finishes("t1"), finishes("t2"))
+		var warnings bytes.Buffer
+		if err := runTicketTo(newOutput(io.Discard, &warnings, time.Now), hc); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(warnings.String(), "env.md is not read") || !slices.Contains(hc.runCommands()[0], "ACCESS_NAME") || slices.Contains(hc.runCommands()[0], "LEGACY_NAME") {
+			t.Fatalf("warning %q, command %q", warnings.String(), hc.runCommands()[0])
+		}
+	})
 	t.Run("completed runs allow a phase restart and a fresh new run", func(t *testing.T) {
 		env := filepath.Join(root, ".sxf/config/env.md")
 		put(t, env, "OLD_SCOPE\n", 0o644)
@@ -581,13 +719,17 @@ func checkEnvSummary(t *testing.T, output string, names []string) {
 	}
 	next := summary + 1
 	if len(names) > 0 {
-		if want := "run #7: env.md passes " + strings.Join(names, ", "); messages[next] != want {
+		if want := "run #7: environment passes " + strings.Join(names, ", "); messages[next] != want {
 			t.Fatalf("after run summary got %q, want %q", messages[next], want)
 		}
 		next++
-	} else if strings.Contains(output, "env.md passes") {
+	} else if strings.Contains(output, "environment passes") {
 		t.Fatalf("unexpected env.md summary in %q", output)
 	}
+	if !strings.HasPrefix(messages[next], "run #7: writable folders ") {
+		t.Fatalf("folder summary missing in %q", output)
+	}
+	next++
 	if !strings.HasPrefix(messages[next], "phase implement: skill=") {
 		t.Fatalf("first phase missing after run summary in %q", output)
 	}

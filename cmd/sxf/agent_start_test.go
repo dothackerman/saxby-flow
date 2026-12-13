@@ -124,7 +124,8 @@ func TestBuiltCLIDelegatesAcrossHarnessesInTicketWorktree(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", EnvNames: []string{"ALLOWED"}, WritableFolders: []string{worktrees}, Phase: phase{Name: "review", Skill: "review", Lead: tc.lead, Roles: []role{{"reviewer", tc.sub}}}, Attempt: "fedcba9876543210fedcba9876543210"}
+			cache := filepath.Join(dir, "tool-cache")
+			record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", EnvNames: []string{"ALLOWED"}, WritableFolders: []string{worktrees, cache}, Phase: phase{Name: "review", Skill: "review", Lead: tc.lead, Roles: []role{{"reviewer", tc.sub}}}, Attempt: "fedcba9876543210fedcba9876543210"}
 			if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
 				t.Fatal(err)
 			}
@@ -174,11 +175,11 @@ func TestBuiltCLIDelegatesAcrossHarnessesInTicketWorktree(t *testing.T) {
 					t.Fatalf("native Codex delegation remains enabled: %q", got)
 				}
 				ticketGit := strings.TrimSpace(gitTest(t, ticketDir, "rev-parse", "--path-format=absolute", "--git-dir"))
-				roots, _ := json.Marshal([]string{filepath.Join(root, ".git"), ticketGit})
+				roots, _ := json.Marshal([]string{filepath.Join(root, ".git"), cache, ticketGit})
 				if !strings.Contains(joined, "sandbox_workspace_write.writable_roots="+string(roots)) || !strings.Contains(joined, "gpt-review") {
 					t.Fatalf("codex args = %q", got)
 				}
-			} else if !strings.Contains(joined, "claude-opus-5-5") || !strings.Contains(joined, "medium") || !strings.Contains(joined, "--disallowedTools\x00Agent,Task,Workflow") {
+			} else if strings.Contains(joined, cache) || strings.Contains(joined, "writable_roots") || !strings.Contains(joined, "claude-opus-5-5") || !strings.Contains(joined, "medium") || !strings.Contains(joined, "--disallowedTools\x00Agent,Task,Workflow") {
 				t.Fatalf("claude args = %q", got)
 			}
 			if sent := hc.sent("t1"); len(sent) != 1 || !strings.Contains(sent[0], "review changes") {

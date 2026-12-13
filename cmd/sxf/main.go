@@ -41,7 +41,22 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 		out.plain(version)
 		return nil
 	}
-	if (len(args) == 1 || (len(args) == 2 && args[1] == "--upgrade")) && args[0] == "install" {
+	if len(args) > 0 && args[0] == "install" {
+		yes, noInput := false, false
+		for _, arg := range args[1:] {
+			switch arg {
+			case "--upgrade":
+			case "--yes":
+				yes = true
+			case "--no-input":
+				noInput = true
+			default:
+				return errors.New("usage: sxf install [--upgrade] [--yes | --no-input]")
+			}
+		}
+		if yes && noInput {
+			return errors.New("--yes and --no-input cannot be combined")
+		}
 		dir, err := os.Getwd()
 		if err != nil {
 			return err
@@ -49,8 +64,11 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 		if err := install(ctx, dir); err != nil {
 			return err
 		}
+		if err := installDevTools(ctx, dir, yes, noInput, out); err != nil {
+			return err
+		}
 		out.plain("git add .sxf/.gitignore .sxf/version .sxf/config .agents/skills/sxf-* .claude/skills/sxf-*\n" +
-			"Review git status and stage the removal of the old sxf launcher if tracked.\n" +
+			"Review git status and stage the removal of the old sxf launcher and .sxf/config/env.md if tracked.\n" +
 			"git commit -m 'Install saxby-flow'\n" +
 			"git push")
 		return nil

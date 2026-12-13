@@ -154,3 +154,8 @@ func (o *terminalOutput) clearSpinner() {
 	o.shown = false
 	_, _ = io.WriteString(o.stdout, "\r"+strings.Repeat(" ", o.widest+2)+"\r")
 }
+
+func writePrompt(tty *os.File, prompt string) error {
+	_, err := io.WriteString(tty, prompt)
+	return err
+}
