@@ -17,8 +17,8 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Changed
 
-- Finish old runs before migrating. Repository setup removes the legacy launcher and local executable; commit and push the deletion, pin, and shipped skills. `sxf install` repairs the pinned version; `sxf install --upgrade` deliberately selects the shared default and refreshes the skills. Different checkouts can use different verified releases.
-- **Breaking change.** Finish active runs before upgrading. Agent start commands now carry writable folders separately from harness options, so runs started before this change cannot safely be revived after upgrading.
+- **Breaking change.** Finish old runs before upgrading; their recorded commands lack the settings needed for safe revival. Repository setup removes the legacy launcher and local executable; commit and push the deletion, pin, and shipped skills. `sxf install` repairs the pinned version; `sxf install --upgrade` deliberately selects the shared default and refreshes the skills. Different checkouts can use different verified releases.
+- sxf disables native harness delegation for its agents on launch and revival, without changing harness settings for other sessions. Custom skills should coordinate through `sxf agent` rather than constructing terminal commands.
 
 ### Fixed
 

@@ -24,9 +24,9 @@ func (m model) usesCodex() bool { return codexModel.MatchString(m.Name) }
 
 func (m model) command() []string {
 	if m.usesCodex() {
-		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true"}
+		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false"}
 	}
-	return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort}
+	return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort, "--disallowedTools", "Agent,Task,Workflow"}
 }
 
 type codexRoots []string
@@ -101,6 +101,7 @@ var harnesses = []harness{
 			"--permission-mode": {words: 2, keep: true},
 			"--model":           {words: 2, keep: true},
 			"--effort":          {words: 2, keep: true},
+			"--disallowedTools": {words: 2, keep: true},
 			"--session-id":      {words: 2},
 			"--name":            {words: 2},
 			"-n":                {words: 2},

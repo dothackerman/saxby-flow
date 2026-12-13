@@ -81,6 +81,8 @@ Each parent can follow up with a named direct sub-agent using `sxf agent send NA
 
 The skill of a phase says what its lead agent does. sxf calls the skill with no argument and adds only the text that every lead agent gets: the issue, the run branch, the base ref, the worktrees folder, delegation through `sxf agent`, and the request for a phase verdict. To change what a phase does, edit its skill or name another one.
 
+Custom skills can delegate through `sxf agent` without configured roles by supplying a model and effort. Remove instructions that construct herdr commands, wait for readiness, pass terminal addresses or teach reporting; sxf handles those steps. Native harness delegation is disabled for agents started by sxf, including revived agents. Other harness sessions keep their own settings.
+
 The shipped skills follow your repository's verification instructions for each phase, such as when to run tests or typechecking. sxf adds no verification rule of its own, so a repository without such instructions gets no test run from sxf. Write the instructions where the agents read them, such as `AGENTS.md`.
 
 A run depends on these things, whatever skills your repo uses. sxf does not check them, and a skill that drops one makes a later phase or a resume fail:

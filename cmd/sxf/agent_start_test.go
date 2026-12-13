@@ -165,12 +165,15 @@ func TestBuiltCLIDelegatesAcrossHarnessesInTicketWorktree(t *testing.T) {
 			}
 			joined := strings.Join(got[2:], "\x00")
 			if tc.program == "codex" {
+				if !strings.Contains(joined, "features.multi_agent=false") || !strings.Contains(joined, "features.multi_agent_v2=false") || !strings.Contains(joined, "agents.enabled=false") {
+					t.Fatalf("native Codex delegation remains enabled: %q", got)
+				}
 				ticketGit := strings.TrimSpace(gitTest(t, ticketDir, "rev-parse", "--path-format=absolute", "--git-dir"))
 				roots, _ := json.Marshal([]string{filepath.Join(root, ".git"), ticketGit})
 				if !strings.Contains(joined, "sandbox_workspace_write.writable_roots="+string(roots)) || !strings.Contains(joined, "gpt-review") {
 					t.Fatalf("codex args = %q", got)
 				}
-			} else if !strings.Contains(joined, "claude-opus-5-5") || !strings.Contains(joined, "medium") {
+			} else if !strings.Contains(joined, "claude-opus-5-5") || !strings.Contains(joined, "medium") || !strings.Contains(joined, "--disallowedTools\x00Agent,Task,Workflow") {
 				t.Fatalf("claude args = %q", got)
 			}
 			sent, err := os.ReadFile(filepath.Join(dir, "send-args"))
@@ -217,6 +220,9 @@ func TestFirstLevelCanDelegateWithAnExplicitModel(t *testing.T) {
 	hc.expect(startsIdle("t1"), startsIdle("t2"))
 	if _, err := runAgentCommand([]string{"agent", "start", "--model", "gpt-test", "--effort", "high", "implement"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
+	}
+	if task := strings.Join(hc.sent("t1"), "\n"); !strings.Contains(task, "sxf agent start") {
+		t.Fatalf("first-level agent was not told how to delegate: %q", task)
 	}
 	t.Setenv("HC_TERMINAL_ID", "t1")
 	if _, err := runAgentCommand([]string{"agent", "start", "--model", "opus-5.5", "--effort", "medium", "investigate"}, hc.client(), discardOutput()); err != nil {

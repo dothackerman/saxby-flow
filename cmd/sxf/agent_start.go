@@ -196,6 +196,9 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		return fmt.Errorf("could not record task delivery attempt: %w", err)
 	}
 	message := task + "\n\nReport your outcome with `sxf agent done [findings]` or `sxf agent blocked '<reason>'`. If reviewing, include findings and a complete coverage list in your report. Run `sxf agent --help` for coordination."
+	if depth == 0 {
+		message += " Delegate focused work with `sxf agent start` when needed."
+	}
 	if err := hc.send(ctx, address, message); err != nil {
 		if classifySend(err) == sendUncertain {
 			return fmt.Errorf("task delivery to %s is uncertain; inspect it before retrying: %w", name, err)
