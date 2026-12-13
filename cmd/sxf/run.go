@@ -58,9 +58,10 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err != nil {
 		return fmt.Errorf("%s:\n%w", config, err)
 	}
-	var envNames []string
+	var envNames, folders []string
 	if inv.Resume && record != nil {
 		envNames = record.EnvNames
+		folders = record.WritableFolders[1:]
 	} else {
 		dir := filepath.Dir(config)
 		access := filepath.Join(dir, "access")
@@ -70,7 +71,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		} else if statErr != nil {
 			return statErr
 		} else {
-			envNames, err = readAccessConfig(access, false)
+			envNames, folders, err = readAccessScope(access, false, func(message string) { out.plainError(errors.New(message)) })
 			if _, e := os.Stat(filepath.Join(dir, "env.md")); e == nil {
 				out.plainError(fmt.Errorf("warning: %s exists; access is used and env.md is not read", filepath.Join(dir, "env.md")))
 			} else if !errors.Is(e, os.ErrNotExist) {
@@ -80,9 +81,14 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err != nil {
 			return err
 		}
-		local, err := readAccessConfig(filepath.Join(dir, "access.local"), true)
+		local, localFolders, err := readAccessScope(filepath.Join(dir, "access.local"), true, func(message string) { out.plainError(errors.New(message)) })
 		if err != nil {
 			return err
+		}
+		for _, folder := range localFolders {
+			if !slices.Contains(folders, folder) {
+				folders = append(folders, folder)
+			}
 		}
 		for _, name := range local {
 			if !slices.Contains(envNames, name) {
@@ -109,6 +115,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	run.Kind = inv.Kind
 	run.Executable = executable
 	run.EnvNames = envNames
+	run.AccessFolders = folders
 	if record == nil {
 		terms, err := hc.listAll(ctx, map[string]string{labelIssue: inv.Issue})
 		if err != nil {
@@ -148,6 +155,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if len(run.EnvNames) > 0 {
 		out.say("run #%s: environment passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
 	}
+	out.say("run #%s: writable folders %s", inv.Issue, strings.Join(append([]string{run.GitDir, run.Worktrees}, run.AccessFolders...), ", "))
 	for _, p := range phases {
 		settings := []string{"skill=" + p.Skill, labelLead + "=" + p.Lead.Name + ":" + p.Lead.Effort}
 		for _, r := range p.Roles {
@@ -161,7 +169,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err != nil {
 			return err
 		}
-		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, EnvNames: envNames, WritableFolders: []string{run.Worktrees}}
+		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, EnvNames: envNames, WritableFolders: append([]string{run.Worktrees}, folders...)}
 	}
 	run.RunID, run.Attempt, run.RecordedPhase = record.RunID, record.Attempt, record.Phase.Name
 	supervisor.beforeLaunch = func(p phase, labels map[string]string) error {
