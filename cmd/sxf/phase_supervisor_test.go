@@ -329,12 +329,12 @@ func TestInterruptNotice(t *testing.T) {
 	}
 }
 
-func TestRunPhaseIgnoresFailedTerminalLabel(t *testing.T) {
+func TestRunPhaseKeepsLeadInOriginSpaceWhenParentLabelWriteFails(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "parent")
 	worktree := t.TempDir()
 	gitTest(t, worktree, "init")
 	hc := newFakeHC(t)
-	hc.add(fakeTerm{address: "parent"})
+	hc.add(fakeTerm{address: "parent", labels: map[string]string{"herdr.space": "origin"}})
 	const label = "hc label parent issue=7 phase=implement where=#7 implement"
 	hc.breaks(label, errors.New("label failed"))
 	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
@@ -343,8 +343,15 @@ func TestRunPhaseIgnoresFailedTerminalLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := hc.calls()
+	if space := hc.term("t1").labels["herdr.space"]; space != "origin" {
+		t.Errorf("lead space = %q, want origin", space)
+	}
+	for _, call := range got {
+		if strings.HasPrefix(call, "herdr-app do terminal.keep") {
+			t.Errorf("unexpected foreground placement: %s", call)
+		}
+	}
 	want := []string{
-		"herdr-app do terminal.keep --terminal t1 --place tab",
 		"hc keep t1 --off",
 		label,
 		"hc wait t1 --timeout 120 --json",
@@ -352,6 +359,56 @@ func TestRunPhaseIgnoresFailedTerminalLabel(t *testing.T) {
 	}
 	if len(got) < len(want) || !slices.Equal(got[len(got)-len(want):], want) {
 		t.Errorf("phase calls = %q, want to end with %q", got, want)
+	}
+}
+
+func runLeadFromParent(t *testing.T, parent fakeTerm, adoptAtGet int) *fakeHC {
+	t.Helper()
+	t.Setenv("HC_TERMINAL_ID", parent.address)
+	worktree := t.TempDir()
+	gitTest(t, worktree, "init")
+	hc := newFakeHC(t)
+	hc.add(parent)
+	gets := 0
+	hc.onCall(func(call string) {
+		if call != "hc get t1 --json" {
+			return
+		}
+		gets++
+		if gets == adoptAtGet {
+			hc.adoptIntoSpace("t1")
+		}
+	})
+	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
+	if err := hc.supervisor(discardOutput()).runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, ""); err != nil {
+		t.Fatal(err)
+	}
+	return hc
+}
+
+func TestLeadKeepIsReleasedOnceHerdrAdoptsTheLead(t *testing.T) {
+	hc := runLeadFromParent(t, fakeTerm{address: "parent", labels: map[string]string{"herdr.space": "origin"}}, 2)
+	if pauses := hc.pauses(); !slices.Equal(pauses, []time.Duration{500 * time.Millisecond}) {
+		t.Errorf("pauses before release = %v, want one of 500ms", pauses)
+	}
+	if hc.term("t1").keep {
+		t.Error("lead keeps core recovery after herdr adopted it")
+	}
+	got := hc.calls()
+	adopted := slices.Index(got, "hc get t1 --json")
+	if adopted < 0 || len(got) < adopted+3 || !slices.Equal(got[adopted:adopted+3], []string{"hc get t1 --json", "hc get t1 --json", "hc keep t1 --off"}) {
+		t.Errorf("phase calls = %q, want two gets and then the release", got)
+	}
+}
+
+func TestLeadOutsideAHerdrSpaceStartsWithoutWaiting(t *testing.T) {
+	hc := runLeadFromParent(t, fakeTerm{address: "parent"}, 0)
+	if space, labelled := hc.term("t1").labels["herdr.space"]; labelled {
+		t.Errorf("lead space = %q, want no label", space)
+	}
+	if pauses := hc.pauses(); len(pauses) != 0 {
+		t.Errorf("pauses before release = %v, want none", pauses)
 	}
 }
 

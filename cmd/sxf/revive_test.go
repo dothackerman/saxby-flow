@@ -83,6 +83,26 @@ func (l lostRun) writes() []string {
 	return writes
 }
 
+func TestRevivedLeadUsesResumingSpaceAndSubAgentsStayNested(t *testing.T) {
+	l := newLostRun(t)
+	if err := l.hc.client().label(t.Context(), "t1", map[string]string{"herdr.space": "old"}); err != nil {
+		t.Fatal(err)
+	}
+	l.hc.stopHerdr("stopped_by_restart")
+	t.Setenv("HC_TERMINAL_ID", "new-tab")
+	l.hc.add(fakeTerm{address: "new-tab", labels: map[string]string{"herdr.space": "current"}})
+	l.hc.expect(startsIdle("t4"), startsIdle("t5"), turnEnds("t4", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	if space := l.hc.term("t4").labels["herdr.space"]; space != "current" {
+		t.Errorf("revived lead space = %q, want current", space)
+	}
+	if sub := l.hc.term("t5"); sub.parent != "t4" || sub.labels["herdr.space"] != "" {
+		t.Errorf("revived sub-agent parent = %q, space = %q", sub.parent, sub.labels["herdr.space"])
+	}
+}
+
 func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("stopped_by_restart")

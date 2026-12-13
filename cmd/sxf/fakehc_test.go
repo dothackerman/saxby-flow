@@ -618,6 +618,7 @@ type fakeTerm struct {
 	argv                                      []string
 	labels                                    map[string]string
 	createdMS                                 int64
+	keep                                      bool
 }
 
 type fakeEntry struct {
@@ -779,6 +780,17 @@ func (f *fakeHC) finish(address string) {
 	f.apply(exits(address), e)
 }
 
+func (f *fakeHC) adoptIntoSpace(address string) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e := f.terms[address]
+	if e == nil {
+		f.t.Fatalf("terminal %s is not in the fake", address)
+	}
+	e.keep = true
+}
+
 func (f *fakeHC) expect(steps ...step) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -903,7 +915,10 @@ func (f *fakeHC) answer(args []string) (string, error) {
 		return "", f.notFound(args)
 	}
 	switch command {
-	case "get", "keep":
+	case "get":
+		return f.render(f.terminalDocument(command, e))
+	case "keep":
+		e.keep = !slices.Contains(args[2:], "--off")
 		return f.render(f.terminalDocument(command, e))
 	case "label":
 		for _, kv := range args[2:] {
@@ -1110,6 +1125,7 @@ func (f *fakeHC) terminalDocument(command string, e *fakeEntry) (map[string]any,
 	}
 	b.set(m, "", "state", e.state)
 	b.set(m, "", "turn", e.turn)
+	b.set(m, "", "keep", e.keep)
 	b.set(m, "", "reported", reported)
 	if reported {
 		status := map[string]any{}
