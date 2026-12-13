@@ -70,6 +70,14 @@ func TestCheckoutSelectsNearestPinnedRelease(t *testing.T) {
 	nested := filepath.Join(root, "nested")
 	put(t, filepath.Join(root, ".sxf/version"), "v1.0.0\n", 0o644)
 	put(t, filepath.Join(nested, ".sxf/version"), "v2.0.0\n", 0o644)
+	gitTest(t, root, "init", "-q")
+	gitTest(t, root, "add", ".sxf/version")
+	gitTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "pin")
+	linked := filepath.Join(home, "linked")
+	gitTest(t, root, "worktree", "add", "-qb", "linked", linked)
+	if err := os.Mkdir(filepath.Join(linked, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, v := range []string{"v1.0.0", "v2.0.0"} {
 		put(t, filepath.Join(home, "data/sxf/releases", v, "sxf_"+runtime.GOOS+"_"+runtime.GOARCH), "#!/bin/sh\necho "+v+"\n", 0o755)
 	}
@@ -78,7 +86,7 @@ func TestCheckoutSelectsNearestPinnedRelease(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %s %v", out, err)
 	}
-	for _, tc := range []struct{ dir, want string }{{root, "v1.0.0"}, {nested, "v2.0.0"}} {
+	for _, tc := range []struct{ dir, want string }{{root, "v1.0.0"}, {nested, "v2.0.0"}, {filepath.Join(linked, "subdir"), "v1.0.0"}} {
 		cmd := exec.Command(bin, "--version")
 		cmd.Dir = tc.dir
 		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"))
