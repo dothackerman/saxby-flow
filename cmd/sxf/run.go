@@ -106,7 +106,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if inv.Phase == "" {
 			i, err := phaseIndex(phases, record.Phase.Name)
 			if err != nil {
-				return unnamedPhase(err, config)
+				return fmt.Errorf("%w; restore the phase in the workflow or restart an available phase with --resume <phase>", unnamedPhase(err, config))
 			}
 			phases[i] = record.Phase
 		}
