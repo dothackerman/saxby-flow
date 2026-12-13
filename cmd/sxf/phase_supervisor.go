@@ -140,17 +140,21 @@ func (s phaseSupervisor) announce(ctx context.Context, run runInfo, p phase, add
 
 func (s phaseSupervisor) releaseLeadKeep(ctx context.Context, address string) {
 	if s.parentTerminal != "" {
-		for range 6 {
-			lead, err := s.hc.get(ctx, address)
-			if err != nil || lead.Keep || lead.Labels[labelSpace] == "" || lead.State != "live" {
-				break
-			}
-			if s.pause(ctx, 500*time.Millisecond) != nil {
-				break
-			}
-		}
+		s.awaitAdoptionIntoSpace(ctx, address)
 	}
 	_ = s.hc.releaseKeep(ctx, address)
+}
+
+func (s phaseSupervisor) awaitAdoptionIntoSpace(ctx context.Context, address string) {
+	for range 6 {
+		lead, err := s.hc.get(ctx, address)
+		if err != nil || lead.Keep || lead.Labels[labelSpace] == "" || lead.State != "live" {
+			return
+		}
+		if s.pause(ctx, 500*time.Millisecond) != nil {
+			return
+		}
+	}
 }
 
 func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phaseStop {
@@ -347,9 +351,8 @@ func checkClean(ctx context.Context, worktree string) *phaseStop {
 
 func (s phaseSupervisor) startTerminal(ctx context.Context, l launch) (string, error) {
 	if l.labels[labelLead] == "true" && s.parentTerminal != "" {
-		parent, err := s.hc.get(ctx, s.parentTerminal)
-		if space := parent.Labels[labelSpace]; err == nil && space != "" {
-			l.labels[labelSpace] = space
+		if parent, err := s.hc.get(ctx, s.parentTerminal); err == nil && parent.Labels[labelSpace] != "" {
+			l.labels[labelSpace] = parent.Labels[labelSpace]
 		}
 	}
 	if err := ctx.Err(); err != nil {

@@ -362,6 +362,56 @@ func TestRunPhaseKeepsLeadInOriginSpaceWhenParentLabelWriteFails(t *testing.T) {
 	}
 }
 
+func runLeadFromParent(t *testing.T, parent fakeTerm, adoptAtGet int) *fakeHC {
+	t.Helper()
+	t.Setenv("HC_TERMINAL_ID", parent.address)
+	worktree := t.TempDir()
+	gitTest(t, worktree, "init")
+	hc := newFakeHC(t)
+	hc.add(parent)
+	gets := 0
+	hc.onCall(func(call string) {
+		if call != "hc get t1 --json" {
+			return
+		}
+		gets++
+		if gets == adoptAtGet {
+			hc.adoptIntoSpace("t1")
+		}
+	})
+	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
+	if err := hc.supervisor(discardOutput()).runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, ""); err != nil {
+		t.Fatal(err)
+	}
+	return hc
+}
+
+func TestLeadKeepIsReleasedOnceHerdrAdoptsTheLead(t *testing.T) {
+	hc := runLeadFromParent(t, fakeTerm{address: "parent", labels: map[string]string{"herdr.space": "origin"}}, 2)
+	if pauses := hc.pauses(); !slices.Equal(pauses, []time.Duration{500 * time.Millisecond}) {
+		t.Errorf("pauses before release = %v, want one of 500ms", pauses)
+	}
+	if hc.term("t1").keep {
+		t.Error("lead keeps core recovery after herdr adopted it")
+	}
+	got := hc.calls()
+	adopted := slices.Index(got, "hc get t1 --json")
+	if adopted < 0 || len(got) < adopted+3 || !slices.Equal(got[adopted:adopted+3], []string{"hc get t1 --json", "hc get t1 --json", "hc keep t1 --off"}) {
+		t.Errorf("phase calls = %q, want two gets and then the release", got)
+	}
+}
+
+func TestLeadOutsideAHerdrSpaceStartsWithoutWaiting(t *testing.T) {
+	hc := runLeadFromParent(t, fakeTerm{address: "parent"}, 0)
+	if space, labelled := hc.term("t1").labels["herdr.space"]; labelled {
+		t.Errorf("lead space = %q, want no label", space)
+	}
+	if pauses := hc.pauses(); len(pauses) != 0 {
+		t.Errorf("pauses before release = %v, want none", pauses)
+	}
+}
+
 func (s *spinnerTest) drain() []streamEvent {
 	var events []streamEvent
 	for {

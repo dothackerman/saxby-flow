@@ -46,7 +46,7 @@ Start runs from the repo root, in any terminal:
 ./sxf spec 17       # an issue describing a feature, with tickets attached as sub-issues
 ```
 
-When you start or resume a run in a herdr space, each new or revived lead agent opens in a background tab in that space. You can keep working in another tab or space. The lead appears in the Agents panel, with its helpers nested underneath. If herdr reports no space for the terminal running sxf, use the printed `hc attach` command to open the lead.
+When you start or resume a run in a herdr space, each new or revived lead agent opens in a background tab in that space. You can keep working in another tab or space. The lead appears in the Agents panel, with its sub-agents nested underneath. If herdr reports no space for the terminal running sxf, use the printed `hc attach` command to open the lead.
 
 ## What it does on its own
 

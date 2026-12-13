@@ -83,7 +83,7 @@ func (l lostRun) writes() []string {
 	return writes
 }
 
-func TestRevivedLeadUsesResumingSpaceAndHelpersStayNested(t *testing.T) {
+func TestRevivedLeadUsesResumingSpaceAndSubAgentsStayNested(t *testing.T) {
 	l := newLostRun(t)
 	if err := l.hc.client().label(t.Context(), "t1", map[string]string{"herdr.space": "old"}); err != nil {
 		t.Fatal(err)
@@ -98,8 +98,8 @@ func TestRevivedLeadUsesResumingSpaceAndHelpersStayNested(t *testing.T) {
 	if space := l.hc.term("t4").labels["herdr.space"]; space != "current" {
 		t.Errorf("revived lead space = %q, want current", space)
 	}
-	if helper := l.hc.term("t5"); helper.parent != "t4" || helper.labels["herdr.space"] != "" {
-		t.Errorf("revived helper parent = %q, space = %q", helper.parent, helper.labels["herdr.space"])
+	if sub := l.hc.term("t5"); sub.parent != "t4" || sub.labels["herdr.space"] != "" {
+		t.Errorf("revived sub-agent parent = %q, space = %q", sub.parent, sub.labels["herdr.space"])
 	}
 }
 
