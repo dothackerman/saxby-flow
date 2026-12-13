@@ -10,7 +10,7 @@ import (
 type runInfo struct {
 	Repo                                                                  githubRepo
 	Kind, Issue, Branch, BaseRef, Worktree, Worktrees, GitDir, Executable string
-	EnvNames                                                              []string
+	EnvNames, AccessFolders                                               []string
 	RunID, Attempt, RecordedPhase                                         string
 }
 
@@ -24,7 +24,7 @@ var instructions = template.Must(template.ParseFS(instructionFiles, "instruction
 func (run runInfo) agentCommand(m model, roots []string) []string {
 	args := []string{run.Executable, "agent-env"}
 	args = append(args, run.EnvNames...)
-	for _, root := range roots {
+	for _, root := range append(roots, run.AccessFolders...) {
 		args = append(args, "--writable", root)
 	}
 	args = append(args, "--")
