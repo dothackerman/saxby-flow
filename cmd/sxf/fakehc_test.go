@@ -1511,3 +1511,50 @@ func writeAgentHC(t *testing.T, dir string, record *runRecord, root string) {
 	}
 	put(t, filepath.Join(dir, "hc"), "#!/bin/sh\ncase \"$1\" in\nget) cat \"$FIXTURES/get.json\" ;;\nls) cat \"$FIXTURES/ls.json\" ;;\nlabel) printf '%s\\0' \"$@\" > \"$FIXTURES/label\" ;;\n*) exit 1 ;;\nesac\n", 0o755)
 }
+
+func writeDelegationHC(t *testing.T, dir string, record *runRecord, root, runDir string) {
+	t.Helper()
+	writeAgentHC(t, dir, record, root)
+	for _, filename := range []string{"get.json", "ls.json"} {
+		path := filepath.Join(dir, filename)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if filename == "get.json" {
+			doc["cwd"] = runDir
+		} else {
+			doc["terminals"].([]any)[0].(map[string]any)["cwd"] = runDir
+		}
+		data, err = json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, path, string(data), 0o600)
+	}
+	for _, filename := range []string{"run", "wait"} {
+		data, err := os.ReadFile(filepath.Join("testdata", "hc", filename+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var samples []struct {
+			Stdout map[string]any `json:"stdout"`
+		}
+		if err := json.Unmarshal(data, &samples); err != nil {
+			t.Fatal(err)
+		}
+		if filename == "run" {
+			samples[0].Stdout["address"] = "t2"
+		}
+		data, err = json.Marshal(samples[0].Stdout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, filepath.Join(dir, filename+".json"), string(data), 0o600)
+	}
+	put(t, filepath.Join(dir, "hc"), "#!/bin/sh\ncase \"$1\" in\nget) cat \"$FIXTURES/get.json\" ;;\nls) cat \"$FIXTURES/ls.json\" ;;\nrun) printf '%s\\0' \"$@\" > \"$FIXTURES/run-args\"; cat \"$FIXTURES/run.json\" ;;\nwait) cat \"$FIXTURES/wait.json\" ;;\nsend) printf '%s\\0' \"$@\" > \"$FIXTURES/send-args\" ;;\n*) exit 1 ;;\nesac\n", 0o755)
+}

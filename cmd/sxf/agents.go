@@ -51,16 +51,11 @@ func shellCommand(args []string) string {
 }
 
 func buildPrompt(p phase, run runInfo) (string, error) {
-	type roleCommand struct{ Name, Command string }
 	data := struct {
 		runInfo
 		Phase   string
-		Roles   []roleCommand
 		Verdict verdictCommands
 	}{runInfo: run, Phase: p.Name, Verdict: leadVerdictCommands()}
-	for _, r := range p.Roles {
-		data.Roles = append(data.Roles, roleCommand{r.Name, shellCommand(run.roleCommand(r.Model))})
-	}
 	var b strings.Builder
 	if err := instructions.ExecuteTemplate(&b, "every-lead.md", data); err != nil {
 		return "", err

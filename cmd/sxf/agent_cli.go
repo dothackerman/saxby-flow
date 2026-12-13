@@ -54,11 +54,20 @@ func agentMessage(args []string, input io.Reader, required bool) (string, error)
 
 func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")) {
-		_, record, err := resolveAgent(context.Background(), hc)
+		_, record, depth, _, err := resolveCaller(context.Background(), hc)
 		if err != nil {
 			return err
 		}
-		out.plain("Lead operations: sxf agent done, sxf agent blocked. Use sxf agent <operation> --help for usage.")
+		if depth == 0 {
+			out.plain("Report the phase verdict with sxf agent done or sxf agent blocked.")
+		} else {
+			out.plain("Report to your parent with sxf agent done or sxf agent blocked.")
+		}
+		if depth == 2 {
+			out.plain("Ask your parent for help with additional delegation. Use sxf agent <operation> --help for usage.")
+			return nil
+		}
+		out.plain("Delegate with sxf agent start. Use sxf agent <operation> --help for usage.")
 		var roles []string
 		for _, role := range record.Phase.Roles {
 			roles = append(roles, role.Name)
@@ -70,20 +79,40 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		}
 		return nil
 	}
+	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") && args[0] == "start" {
+		out.plain("usage: sxf agent start (--role ROLE | --model MODEL --effort EFFORT) [--name NAME] [--cwd DIRECTORY] (task | --stdin)\nTasks are limited to 32,768 UTF-8 bytes.")
+		return nil
+	}
 	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") && (args[0] == "done" || args[0] == "blocked") {
 		out.plain("usage: sxf agent " + args[0] + " [message | --stdin]\nUse --stdin to read multiline text. Messages are limited to 32,768 UTF-8 bytes; shorten a longer message or refer to a shared artifact. Blocked requires a reason.")
 		return nil
 	}
 	switch args[0] {
+	case "start":
+		return startAgent(args[1:], hc, out)
 	case "done", "blocked":
 		message, err := agentMessage(args[1:], os.Stdin, args[0] == "blocked")
 		if err != nil {
 			return err
 		}
-		lead, _, err := resolveAgent(context.Background(), hc)
+		caller, _, depth, parent, err := resolveCaller(context.Background(), hc)
 		if err != nil {
 			return err
 		}
+		if depth > 0 {
+			text := fmt.Sprintf("Sub-agent %s: %s", caller.Labels["sxf-name"], args[0])
+			if message != "" {
+				text += "\n" + message
+			}
+			if err := hc.send(context.Background(), parent.Address, text); err != nil {
+				if classifySend(err) == sendUncertain {
+					return fmt.Errorf("report delivery is uncertain; ask your parent to inspect before retrying: %w", err)
+				}
+				return fmt.Errorf("could not deliver report to parent: %w", err)
+			}
+			return nil
+		}
+		lead := caller
 		verdict := args[0]
 		if verdict == "blocked" {
 			verdict += ": " + message
@@ -94,34 +123,61 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 	}
 }
 
-func resolveAgent(ctx context.Context, hc hcClient) (terminal, *runRecord, error) {
+func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int, terminal, error) {
 	address := os.Getenv("HC_TERMINAL_ID")
 	if address == "" {
-		return terminal{}, nil, errors.New("no agent terminal association; run this command in the current lead terminal")
+		return terminal{}, nil, 0, terminal{}, errors.New("no agent terminal association; run this command in an agent terminal")
 	}
-	lead, err := hc.get(ctx, address)
+	caller, err := hc.get(ctx, address)
 	if err != nil {
-		return terminal{}, nil, fmt.Errorf("cannot identify agent terminal: %w", err)
+		return terminal{}, nil, 0, terminal{}, fmt.Errorf("cannot identify agent terminal: %w", err)
 	}
-	labels := lead.Labels
+	labels := caller.Labels
 	root, kind, issue := labels["sxf-checkout"], labels["sxf-kind"], labels[labelIssue]
 	number, numberErr := strconv.ParseUint(issue, 10, 64)
-	if lead.State != "live" || labels[labelLead] != "true" || !filepath.IsAbs(root) || (kind != "ticket" && kind != "spec") || numberErr != nil || number == 0 || strconv.FormatUint(number, 10) != issue {
-		return terminal{}, nil, errors.New("this terminal is not a current lead agent")
+	if caller.State != "live" || !filepath.IsAbs(root) || (kind != "ticket" && kind != "spec") || numberErr != nil || number == 0 || strconv.FormatUint(number, 10) != issue {
+		return terminal{}, nil, 0, terminal{}, errors.New("this terminal is not a current run agent")
 	}
 	record, err := loadRunRecord(root, invocation{Kind: kind, Issue: issue})
 	if err != nil {
-		return terminal{}, nil, err
+		return terminal{}, nil, 0, terminal{}, err
 	}
 	if record == nil || record.Completed || record.RunID != labels[labelRunID] || record.Attempt != labels[labelAttempt] || record.Phase.Name != labels[labelPhase] {
-		return terminal{}, nil, errors.New("this lead belongs to a missing or stale run or phase")
+		return terminal{}, nil, 0, terminal{}, errors.New("this agent belongs to a missing or stale run or phase")
 	}
-	terms, err := hc.list(ctx, map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt, labelLead: "true"})
+	leads, err := hc.list(ctx, map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt, labelLead: "true"})
 	if err != nil {
-		return terminal{}, nil, err
+		return terminal{}, nil, 0, terminal{}, err
 	}
-	if len(terms) != 1 || terms[0].Address != address {
-		return terminal{}, nil, errors.New("ambiguous or unrelated lead terminal; inspect the run before reporting")
+	if len(leads) != 1 {
+		return terminal{}, nil, 0, terminal{}, errors.New("ambiguous or unrelated lead terminal; inspect the run")
 	}
-	return lead, record, nil
+	current := caller
+	var immediate terminal
+	depth := 0
+	for current.Labels[labelLead] != "true" {
+		if depth >= 2 || current.Parent == "" || current.Labels["sxf-agent-id"] == "" || current.Labels["sxf-parent-id"] == "" {
+			return terminal{}, nil, 0, terminal{}, errors.New("invalid agent relationship; ask your parent for help")
+		}
+		parent, err := hc.get(ctx, current.Parent)
+		if err != nil {
+			return terminal{}, nil, 0, terminal{}, fmt.Errorf("cannot identify immediate parent: %w", err)
+		}
+		id := parent.Labels["sxf-agent-id"]
+		if parent.Labels[labelLead] == "true" {
+			id = "lead"
+		}
+		if parent.State != "live" || id != current.Labels["sxf-parent-id"] || parent.Labels[labelRunID] != record.RunID || parent.Labels[labelAttempt] != record.Attempt || parent.Labels[labelPhase] != record.Phase.Name || parent.Labels["sxf-checkout"] != root || parent.Labels["sxf-kind"] != kind {
+			return terminal{}, nil, 0, terminal{}, errors.New("missing or unrelated parent; ask for recovery")
+		}
+		if depth == 0 {
+			immediate = parent
+		}
+		current = parent
+		depth++
+	}
+	if current.Address != leads[0].Address {
+		return terminal{}, nil, 0, terminal{}, errors.New("ambiguous or unrelated lead terminal; inspect the run")
+	}
+	return caller, record, depth, immediate, nil
 }

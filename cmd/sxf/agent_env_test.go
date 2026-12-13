@@ -97,7 +97,7 @@ func TestDelegationLaunchesRecordedCommands(t *testing.T) {
 	repo := filepath.Join(dir, "repo with 'quotes'")
 	gitTest(t, dir, "init", "-q", repo)
 	gitTest(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
-	run := runInfo{Issue: "7", GitDir: filepath.Join(repo, ".git"), Worktrees: filepath.Join(dir, "worktrees with 'quotes'"), Executable: filepath.Join(dir, "sxf"), EnvNames: []string{"ALLOWED"}}
+	run := runInfo{Issue: "7", GitDir: filepath.Join(repo, ".git"), Worktrees: filepath.Join(repo+"-worktrees", "7"), Executable: filepath.Join(dir, "sxf"), EnvNames: []string{"ALLOWED"}}
 	run.Worktree = filepath.Join(run.Worktrees, "run")
 	ticket := filepath.Join(run.Worktrees, "ticket")
 	gitTest(t, repo, "worktree", "add", "--detach", run.Worktree)
@@ -112,21 +112,23 @@ func TestDelegationLaunchesRecordedCommands(t *testing.T) {
 	}
 	lead := hc.runCommands()[0]
 	prompt := lead[len(lead)-1]
-	var roleLine string
-	for line := range strings.SplitSeq(prompt, "\n") {
-		if after, ok := strings.CutPrefix(line, "- helper: "); ok {
-			roleLine = after
-		}
-	}
-	if roleLine == "" {
-		t.Fatal("missing helper command")
-	}
-	parse := exec.CommandContext(t.Context(), "sh", "-c", "set -- "+roleLine+"; printf '%s\\0' \"$@\"")
-	parsed, err := parse.Output()
-	if err != nil {
+	if err := os.MkdirAll(filepath.Join(repo, ".sxf", "runs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sub := strings.Split(strings.TrimSuffix(string(parsed), "\x00"), "\x00")
+	record := &runRecord{Schema: 1, Checkout: repo, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", EnvNames: []string{"ALLOWED"}, WritableFolders: []string{run.Worktrees}, Phase: p, Attempt: "fedcba9876543210fedcba9876543210"}
+	if err := saveRunRecord(repo, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := hc.client().label(t.Context(), "t1", map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": repo, "sxf-kind": "ticket"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HC_TERMINAL_ID", "t1")
+	hc.expect(startsIdle("t2"))
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "helper", "--cwd", ticket, "inspect"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	sub := hc.runCommands()[1]
+	sub[0] = run.Executable
 	revived, err := resumeCommand(sub, codexSubTranscript)
 	if err != nil {
 		t.Fatal(err)
@@ -138,8 +140,8 @@ func TestDelegationLaunchesRecordedCommands(t *testing.T) {
 		prompt      string
 	}{
 		{run.Worktree, lead, []string{run.GitDir, run.Worktrees, filepath.Join(run.GitDir, "worktrees", "run")}, false, prompt},
-		{ticket, sub, []string{run.GitDir, filepath.Join(run.GitDir, "worktrees", "ticket")}, false, ""},
-		{ticket, revived, []string{run.GitDir, filepath.Join(run.GitDir, "worktrees", "ticket")}, true, ""},
+		{ticket, sub, []string{run.GitDir, run.Worktrees, filepath.Join(run.GitDir, "worktrees", "ticket")}, false, ""},
+		{ticket, revived, []string{run.GitDir, run.Worktrees, filepath.Join(run.GitDir, "worktrees", "ticket")}, true, ""},
 	} {
 		cmd := exec.CommandContext(t.Context(), tc.argv[0], tc.argv[1:]...)
 		cmd.Dir = tc.folder

@@ -216,3 +216,132 @@ func TestBuiltAgentReportsThroughRecordedHerdrReplies(t *testing.T) {
 		})
 	}
 }
+
+func TestDelegationRejectsUnknownRoleBeforeLaunch(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-test", "high"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
+	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+		t.Fatal(err)
+	}
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	_, err := runAgentCommand([]string{"agent", "start", "--role", "unknown", "review this"}, hc.client(), discardOutput())
+	if err == nil || !strings.Contains(err.Error(), "unknown role") {
+		t.Fatalf("start = %v, want unknown role", err)
+	}
+	if len(hc.runCommands()) != 0 {
+		t.Fatal("launched an agent for an unknown role")
+	}
+}
+
+func TestLeadStartsReviewerWithTask(t *testing.T) {
+	root := t.TempDir()
+	gitTest(t, root, "init", "-q")
+	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-review", "medium"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
+	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+		t.Fatal(err)
+	}
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", cwd: root, labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
+	hc.expect(startsIdle("t1"))
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	var out bytes.Buffer
+	_, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "--name", "review-one", "Inspect the changes"}, hc.client(), newOutput(&out, &out, time.Now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "review-one") {
+		t.Fatalf("missing name: %s", out.String())
+	}
+	child := hc.term("t1")
+	if child.parent != "lead" || child.cwd != root {
+		t.Fatalf("child parent/cwd = %q %q", child.parent, child.cwd)
+	}
+	sent := hc.sent("t1")
+	if len(sent) != 1 || !strings.Contains(sent[0], "Inspect the changes") || !strings.Contains(sent[0], "sxf agent done") || !strings.Contains(sent[0], "coverage") {
+		t.Fatalf("task = %q", sent)
+	}
+}
+
+func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
+	root := t.TempDir()
+	gitTest(t, root, "init", "-q")
+	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-test", "high"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
+	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+		t.Fatal(err)
+	}
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", cwd: root, labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
+	hc.expect(startsIdle("t1"), startsIdle("t2"))
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "first"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HC_TERMINAL_ID", "t1")
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "second"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HC_TERMINAL_ID", "t2")
+	var help bytes.Buffer
+	if _, err := runAgentCommand([]string{"agent", "--help"}, hc.client(), newOutput(&help, &help, time.Now)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(help.String(), "start") || strings.Contains(help.String(), "reviewer") || !strings.Contains(help.String(), "parent") {
+		t.Fatalf("depth-2 help = %q", help.String())
+	}
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "third"}, hc.client(), discardOutput()); err == nil || !strings.Contains(err.Error(), "parent") {
+		t.Fatalf("depth 3: %v", err)
+	}
+	if len(hc.runCommands()) != 2 {
+		t.Fatal("depth 3 launched")
+	}
+	if _, err := runAgentCommand([]string{"agent", "done", "coverage: all files"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	sent := hc.sent("t1")
+	if len(sent) != 2 || !strings.Contains(sent[1], "coverage: all files") {
+		t.Fatalf("parent messages = %q", sent)
+	}
+	if len(hc.sent("lead")) != 0 || hc.term("lead").labels[labelVerdict] != "" {
+		t.Fatal("grandchild changed the lead or its verdict")
+	}
+}
+
+func TestReviewerNamesRemainDistinctAfterExit(t *testing.T) {
+	root := t.TempDir()
+	gitTest(t, root, "init", "-q")
+	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}, Roles: []role{{"reviewer", model{"gpt-test", "high"}}}}, Attempt: "fedcba9876543210fedcba9876543210"}
+	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+		t.Fatal(err)
+	}
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", cwd: root, labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
+	hc.expect(startsIdle("t1"), startsIdle("t2"))
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "first"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	hc.finish("t1")
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "second"}, hc.client(), discardOutput()); err != nil {
+		t.Fatal(err)
+	}
+	if hc.term("t1").name == hc.term("t2").name {
+		t.Fatal("reused a phase name")
+	}
+	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "--name", hc.term("t1").name, "third"}, hc.client(), discardOutput()); err == nil {
+		t.Fatal("reused explicit phase name")
+	}
+}

@@ -6,6 +6,8 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Leads and first-level sub-agents can delegate with `sxf agent start`, using a configured role or an explicit model and effort. Sub-agents report findings or blockers to their immediate parent; second-level agents cannot delegate.
+
 - Lead agents can discover configured roles with `sxf agent --help` and report phase verdicts with `sxf agent done` or `sxf agent blocked`. Reports accept a literal message or explicit `--stdin`, up to 32,768 UTF-8 bytes.
 
 - Install a shared `sxf` command in `~/.local/bin` with verified releases kept side by side in user application data. Run `sxf --version` outside a checkout to check the default. Run `sxf install` in each repository to pin the release and install its skills.
