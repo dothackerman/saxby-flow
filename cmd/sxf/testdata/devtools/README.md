@@ -9,6 +9,8 @@ when the home has no writable folders and pass when only the installer's
 proposed folders are writable. Keep fixture files at the top level.
 
 Install the tool and Python 3 to run `go test ./cmd/sxf -run TestRealDevTools`.
-Missing tools are skipped locally and fail in CI. CI runs on Linux and macOS
-for pull requests and weekly with the latest stable uv; scheduled failures are
-visible in the repository's Actions checks.
+Missing tools are skipped locally and fail in CI. The Linux and macOS jobs run
+on pull requests and weekly. They pair the two supported Go and .NET lines
+with Node LTS, Yarn Classic and modern Yarn. Update the SDK matrix in
+`.github/workflows/ci.yml` when .NET support changes. Scheduled failures appear
+in the repository’s Actions checks.

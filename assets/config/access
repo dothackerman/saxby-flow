@@ -1,5 +1,5 @@
 # Names in [variables] pass through to agents from each terminal.
-# Folder entries are reserved for agent access scope.
+# Give Codex write access to one folder per line, e.g. ~/.cache/my-project.
 [folders]
 
 [variables]
