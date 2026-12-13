@@ -11,7 +11,7 @@ import (
 )
 
 func TestResumeSelectsRecordedReleaseBeforeReadingWorkflow(t *testing.T) {
-	home := t.TempDir()
+	home := realTempDir(t)
 	root := filepath.Join(home, "project")
 	put(t, filepath.Join(root, ".sxf/version"), "v2.0.0\n", 0o644)
 	put(t, filepath.Join(root, ".sxf/config/ticket.md"), "invalid workflow\n", 0o644)
@@ -39,7 +39,7 @@ func TestResumeSelectsRecordedReleaseBeforeReadingWorkflow(t *testing.T) {
 }
 
 func TestResumeKeepsSupervisorLockDuringReleaseHandoff(t *testing.T) {
-	home := t.TempDir()
+	home := realTempDir(t)
 	root := filepath.Join(home, "project")
 	put(t, filepath.Join(root, ".sxf/version"), "v2.0.0\n", 0o644)
 	put(t, filepath.Join(root, ".sxf/runs/ticket-7.json"), fmt.Sprintf(`{"schema":1,"checkout":%q,"kind":"ticket","issue":"7","branch":"issue-7","run_id":"0123456789abcdef0123456789abcdef","version":"v1.0.0","env_names":[],"writable_folders":[%q],"phase":{"Name":"implement","Skill":"sxf-implement","Lead":{"Name":"opus","Effort":"high"},"Roles":[]},"attempt":"0123456789abcdef0123456789abcdef","completed":false}`, root, root+"-worktrees/7"), 0o600)
