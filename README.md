@@ -21,14 +21,14 @@ Set up each repository separately, from its root:
 sxf install
 ```
 
-Repository setup finds known dev-tools from files tracked by Git at any depth. Known dev-tools are uv (`uv.lock`), npm (`package-lock.json` or `npm-shrinkwrap.json`), Go (`go.mod`), .NET (`*.sln` or `*.slnx`), pnpm (`pnpm-lock.yaml`), and yarn (`yarn.lock`). The installer asks each installed tool for its cache folders; it skips a tool that is missing. An ignored marker does not count. The installer shows each new proposal and its marker, and marks folders it will create. With a terminal it asks:
+Repository setup finds known dev-tools from files tracked by Git at any depth. Known dev-tools are uv (`uv.lock`), npm (`package-lock.json` or `npm-shrinkwrap.json`), Go (`go.mod`), .NET (`*.sln` or `*.slnx`), pnpm (`pnpm-lock.yaml`), and yarn (`yarn.lock`). The installer asks each installed tool for its cache folders in every folder that holds one of its markers, because project configuration such as `.npmrc` can move a cache; it skips a tool that is missing. An ignored marker does not count. The installer shows each new proposal with its markers, and marks folders it will create. A folder that `access.local` already lists but that no longer exists is proposed again, to be created without a second entry. With a terminal it asks:
 
 ```text
 uv (uv.lock): ~/.cache/uv (will create)
 Add dev-tool folders? [all/choose/none] (default: all):
 ```
 
-Press Enter to add all, enter `choose` to decide for each dev-tool, or enter `none` to decline all. Declined tools are recorded in `access.local` and are not proposed again. On upgrade, only new folders from tools not declined are proposed; if there are none, no question is asked.
+Press Enter to add all, enter `choose` to decide for each dev-tool, or enter `none` to decline all. Declined tools are recorded in `access.local` and are not proposed again. On upgrade, only new or missing folders from tools not declined are proposed; if there are none, no question is asked.
 
 Run `sxf install --yes` to accept the proposed cache folders and create any that are missing. Run `sxf install --no-input` to print proposals without adding them. Both flags also work with `--upgrade`. The question reads from the terminal even when the shared installer is piped into `sh`. For a piped shared install and repository setup in one command, run `gh release download -R dothackerman/saxby-flow -p install.sh -O - | sh -s -- --yes` from the repository root (add `--upgrade` to select the latest release for an existing checkout). Both flags skip the PATH prompt and leave shell profiles unchanged.
 

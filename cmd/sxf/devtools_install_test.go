@@ -275,3 +275,50 @@ echo "$HOME/go"
 		t.Fatal(err)
 	}
 }
+
+func TestInstallQueriesEveryProjectOfATool(t *testing.T) {
+	f := newDevToolInstall(t)
+	for _, marker := range []string{"api/package-lock.json", "web/package-lock.json", "web/nested/package-lock.json"} {
+		put(t, filepath.Join(f.repo, marker), "{}", 0o644)
+		gitTest(t, f.repo, "add", marker)
+	}
+	put(t, filepath.Join(f.tools, "npm"), "#!/bin/sh\ncase \"$PWD\" in */api) printf '%s\\n' \"$HOME/api-cache\";; *) printf '%s\\n' \"$HOME/web-cache\";; esac\n", 0o755)
+	out := f.run(t, "--yes")
+	data, err := os.ReadFile(filepath.Join(f.repo, ".sxf/config/access.local"))
+	for _, want := range []string{"~/api-cache/_cacache\n", "~/web-cache/_cacache\n"} {
+		if err != nil || strings.Count(string(data), want) != 1 {
+			t.Fatalf("access.local: %s: %v", data, err)
+		}
+	}
+	if !strings.Contains(out, "web/nested/package-lock.json, web/package-lock.json): ~/web-cache/_cacache") {
+		t.Fatal(out)
+	}
+}
+
+func TestInstallRecreatesListedMissingFolder(t *testing.T) {
+	f := newDevToolInstall(t)
+	put(t, filepath.Join(f.repo, "uv.lock"), "", 0o644)
+	gitTest(t, f.repo, "add", "uv.lock")
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/.cache/uv\"\n", 0o755)
+	local := filepath.Join(f.repo, ".sxf/config/access.local")
+	put(t, local, "[folders]\n~/.cache/uv\n", 0o644)
+	cache := filepath.Join(f.home, ".cache/uv")
+	if out := f.run(t, "--no-input"); !strings.Contains(out, "uv (uv.lock): ~/.cache/uv (will create)") {
+		t.Fatal(out)
+	}
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatalf("--no-input created the folder: %v", err)
+	}
+	if out := f.run(t, "--yes"); !strings.Contains(out, "Created "+cache) {
+		t.Fatal(out)
+	}
+	if _, err := os.Stat(cache); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(local); string(data) != "[folders]\n~/.cache/uv\n" {
+		t.Fatalf("access.local changed: %q", data)
+	}
+	if out := f.run(t, "--yes"); strings.Contains(out, "~/.cache/uv") {
+		t.Fatal(out)
+	}
+}

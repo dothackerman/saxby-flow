@@ -150,7 +150,8 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 	}
 	var proposals []toolProposal
 	for _, tool := range knownDevTools {
-		marker := ""
+		projects := make(map[string][]string)
+		var order []string
 		for file := range strings.SplitSeq(string(tracked), "\x00") {
 			for _, pattern := range tool.markers {
 				matched, err := filepath.Match(pattern, filepath.Base(file))
@@ -158,70 +159,80 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 					return fmt.Errorf("invalid marker pattern: %w", err)
 				}
 				if matched {
-					marker = file
+					project := filepath.Dir(file)
+					if projects[project] == nil {
+						order = append(order, project)
+					}
+					projects[project] = append(projects[project], file)
 					break
 				}
 			}
-			if marker != "" {
-				break
-			}
 		}
-		if marker == "" || localHas(string(data), "declined", tool.name) {
+		if len(order) == 0 || localHas(string(data), "declined", tool.name) {
 			continue
 		}
 		if _, err := exec.LookPath(tool.name); err != nil {
-			out.plain(fmt.Sprintf("%s (%s): not installed; skipped", tool.name, marker))
+			var markers []string
+			for _, project := range order {
+				markers = append(markers, projects[project]...)
+			}
+			out.plain(fmt.Sprintf("%s (%s): not installed; skipped", tool.name, strings.Join(markers, ", ")))
 			continue
 		}
-		project := filepath.Dir(filepath.Join(dir, marker))
-		var result string
-		if tool.query != nil {
-			result, err = tool.query(ctx, project)
-		} else {
-			result, err = toolOutput(ctx, project, tool.name, tool.command...)
-		}
-		if err != nil {
-			return fmt.Errorf("%s cache folder: %w", tool.name, err)
-		}
-		folders, err := tool.folders(result, home)
-		if err != nil {
-			return err
-		}
 		proposal := toolProposal{name: tool.name}
-		seen := make(map[string]bool)
-		for _, folder := range folders {
-			if !filepath.IsAbs(folder) || folder == "/" || folder == home || strings.ContainsAny(folder, "\r\n") {
-				return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
+		sources := make(map[string][]string)
+		for _, project := range order {
+			var result string
+			if tool.query != nil {
+				result, err = tool.query(ctx, filepath.Join(dir, project))
+			} else {
+				result, err = toolOutput(ctx, filepath.Join(dir, project), tool.name, tool.command...)
 			}
-			folder = filepath.Clean(folder)
-			if folder == "/" || folder == filepath.Clean(home) {
-				return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
+			if err != nil {
+				return fmt.Errorf("%s cache folder: %w", tool.name, err)
 			}
-			entry := folder
-			if relative, ok := strings.CutPrefix(folder, home+string(filepath.Separator)); ok {
-				entry = "~/" + relative
-			}
-			if localHas(string(data), "folders", entry) || localHas(string(data), "folders", folder) {
-				continue
-			}
-			if seen[folder] {
-				continue
-			}
-			seen[folder] = true
-			info, err := os.Stat(folder)
-			missing := errors.Is(err, os.ErrNotExist)
-			if err != nil && !missing {
+			folders, err := tool.folders(result, home)
+			if err != nil {
 				return err
 			}
-			if err == nil && !info.IsDir() {
-				return fmt.Errorf("%s is not a directory", folder)
+			for _, folder := range folders {
+				if !filepath.IsAbs(folder) || folder == "/" || folder == home || strings.ContainsAny(folder, "\r\n") {
+					return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
+				}
+				folder = filepath.Clean(folder)
+				if folder == "/" || folder == filepath.Clean(home) {
+					return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
+				}
+				if sources[folder] != nil {
+					sources[folder] = append(sources[folder], projects[project]...)
+					continue
+				}
+				sources[folder] = append([]string(nil), projects[project]...)
+				entry := folder
+				if relative, ok := strings.CutPrefix(folder, home+string(filepath.Separator)); ok {
+					entry = "~/" + relative
+				}
+				info, err := os.Stat(folder)
+				missing := errors.Is(err, os.ErrNotExist)
+				if err != nil && !missing {
+					return err
+				}
+				if err == nil && !info.IsDir() {
+					return fmt.Errorf("%s is not a directory", folder)
+				}
+				listed := localHas(string(data), "folders", entry) || localHas(string(data), "folders", folder)
+				if listed && !missing {
+					continue
+				}
+				proposal.folders = append(proposal.folders, cacheFolder{folder, entry, missing, listed})
 			}
-			description := fmt.Sprintf("%s (%s): %s", tool.name, marker, entry)
-			if missing {
+		}
+		for _, folder := range proposal.folders {
+			description := fmt.Sprintf("%s (%s): %s", tool.name, strings.Join(sources[folder.path], ", "), folder.entry)
+			if folder.missing {
 				description += " (will create)"
 			}
 			out.plain(description)
-			proposal.folders = append(proposal.folders, cacheFolder{folder, entry, missing})
 		}
 		if len(proposal.folders) > 0 {
 			proposals = append(proposals, proposal)
@@ -252,8 +263,8 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 }
 
 type cacheFolder struct {
-	path, entry string
-	missing     bool
+	path, entry     string
+	missing, listed bool
 }
 
 type toolProposal struct {
@@ -324,14 +335,16 @@ func saveDevTools(path string, data []byte, proposals []toolProposal, out *termi
 			continue
 		}
 		for _, folder := range p.folders {
-			if localHas(string(data), "folders", folder.entry) {
-				continue
-			}
 			if folder.missing {
-				if err := os.MkdirAll(folder.path, 0o755); err != nil {
-					return err
+				if _, err := os.Stat(folder.path); errors.Is(err, os.ErrNotExist) {
+					if err := os.MkdirAll(folder.path, 0o755); err != nil {
+						return err
+					}
+					out.plain("Created " + folder.path)
 				}
-				out.plain("Created " + folder.path)
+			}
+			if folder.listed || localHas(string(data), "folders", folder.entry) {
+				continue
 			}
 			data = addLocalLine(data, "folders", folder.entry)
 			messages = append(messages, "Added "+folder.entry)
