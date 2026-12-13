@@ -15,6 +15,7 @@ type phaseSupervisor struct {
 	output         *terminalOutput
 	pause          func(context.Context, time.Duration) error
 	parentTerminal string
+	beforeLaunch   func(phase, map[string]string) error
 }
 
 func newPhaseSupervisor(hc hcClient, out *terminalOutput, pause func(context.Context, time.Duration) error) phaseSupervisor {
@@ -115,6 +116,11 @@ func (s phaseSupervisor) start(ctx context.Context, p phase, run runInfo) (strin
 	command := run.leadCommand(p.Lead, prompt, labels)
 	if err := ctx.Err(); err != nil {
 		return "", &phaseStop{reason: leadPreparationFailed, cause: err}
+	}
+	if s.beforeLaunch != nil {
+		if err := s.beforeLaunch(p, labels); err != nil {
+			return "", &phaseStop{reason: leadPreparationFailed, cause: err}
+		}
 	}
 	address, err := s.startTerminal(ctx, launch{name: name, cwd: run.Worktree, labels: labels, command: command})
 	if err != nil {
@@ -256,6 +262,9 @@ func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal,
 			return latest, err
 		}
 		if lead.State != "live" && !lead.lost() {
+			continue
+		}
+		if run.RunID != "" && (lead.Labels[labelRunID] != run.RunID || lead.Labels[labelAttempt] != run.Attempt || lead.Labels[labelPhase] != run.RecordedPhase) {
 			continue
 		}
 		if latest.Address == "" || lead.CreatedMS > latest.CreatedMS {

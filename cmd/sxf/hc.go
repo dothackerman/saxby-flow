@@ -24,6 +24,8 @@ const (
 	labelVerdict     = "verdict"
 	labelInterrupted = "interrupted"
 	labelTranscript  = "transcript"
+	labelRunID       = "sxf-run"
+	labelAttempt     = "sxf-attempt"
 )
 
 const (
