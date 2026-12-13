@@ -1,18 +1,8 @@
 name: CI
 on:
+  schedule:
+    - cron: "0 6 * * 1"
   pull_request:
-    paths:
-      - '**/*.go'
-      - 'go.mod'
-      - 'go.sum'
-      - 'lint/**'
-      - '.golangci.yml'
-      - '.custom-gcl.yml'
-      - 'lint.sh'
-      - 'install.sh'
-      - 'assets/**'
-      - 'cmd/sxf/instructions/**'
-      - '.github/workflows/ci.yml'
   push:
     branches: [main]
     paths:
@@ -26,6 +16,7 @@ on:
       - 'install.sh'
       - 'assets/**'
       - 'cmd/sxf/instructions/**'
+      - 'cmd/sxf/testdata/devtools/**'
       - '.github/workflows/ci.yml'
 
 permissions:
@@ -40,6 +31,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: latest
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -58,6 +55,12 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: latest
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
