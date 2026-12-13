@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -20,11 +21,21 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err != nil {
 		return err
 	}
-	lock, err := lockWorkItem(root, inv)
-	if err != nil {
-		return err
+	lock := selectedRunLock
+	selectedRunLock = nil
+	if inheritedLockFD != 0 {
+		fd := inheritedLockFD
+		inheritedLockFD = 0
+		defer func() { _ = syscall.Close(fd) }()
+	} else if lock == nil {
+		lock, err = lockWorkItem(root, inv)
+		if err != nil {
+			return err
+		}
 	}
-	defer func() { _ = lock.Close() }()
+	if lock != nil {
+		defer func() { _ = lock.Close() }()
+	}
 	record, err := loadRunRecord(root, inv)
 	if err != nil {
 		return err

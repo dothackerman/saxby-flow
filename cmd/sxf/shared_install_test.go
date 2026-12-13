@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +9,59 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestResumeSelectsRecordedReleaseBeforeReadingWorkflow(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "project")
+	put(t, filepath.Join(root, ".sxf/version"), "v2.0.0\n", 0o644)
+	put(t, filepath.Join(root, ".sxf/config/ticket.md"), "invalid workflow\n", 0o644)
+	put(t, filepath.Join(root, ".sxf/runs/ticket-7.json"), fmt.Sprintf(`{"schema":1,"checkout":%q,"kind":"ticket","issue":"7","branch":"issue-7","run_id":"0123456789abcdef0123456789abcdef","version":"v1.0.0","env_names":[],"writable_folders":[%q],"phase":{"Name":"implement","Skill":"sxf-implement","Lead":{"Name":"opus","Effort":"high"},"Roles":[]},"attempt":"0123456789abcdef0123456789abcdef","completed":false}`, root, root+"-worktrees/7"), 0o600)
+	for _, v := range []string{"v1.0.0", "v2.0.0"} {
+		program := filepath.Join(releaseData(home), "sxf/releases", v, "sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+		if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		build := exec.Command("go", "build", "-buildvcs=false", "-ldflags=-X main.version="+v, "-o", program, ".")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build: %s %v", out, err)
+		}
+	}
+	for _, args := range [][]string{{"ticket", "7", "--resume"}, {"ticket", "7", "--resume", "implement"}} {
+		program := filepath.Join(releaseData(home), "sxf/releases/v2.0.0", "sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+		cmd := exec.Command(program, args...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"))
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "v1.0.0") || !strings.Contains(string(out), "v2.0.0") || !strings.Contains(string(out), "ticket.md") {
+			t.Fatalf("%v: %s %v", args, out, err)
+		}
+	}
+}
+
+func TestResumeKeepsSupervisorLockDuringReleaseHandoff(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, "project")
+	put(t, filepath.Join(root, ".sxf/version"), "v2.0.0\n", 0o644)
+	put(t, filepath.Join(root, ".sxf/runs/ticket-7.json"), fmt.Sprintf(`{"schema":1,"checkout":%q,"kind":"ticket","issue":"7","branch":"issue-7","run_id":"0123456789abcdef0123456789abcdef","version":"v1.0.0","env_names":[],"writable_folders":[%q],"phase":{"Name":"implement","Skill":"sxf-implement","Lead":{"Name":"opus","Effort":"high"},"Roles":[]},"attempt":"0123456789abcdef0123456789abcdef","completed":false}`, root, root+"-worktrees/7"), 0o600)
+	name := "sxf_" + runtime.GOOS + "_" + runtime.GOARCH
+	newer := filepath.Join(releaseData(home), "sxf/releases/v2.0.0", name)
+	if err := os.MkdirAll(filepath.Dir(newer), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-buildvcs=false", "-ldflags=-X main.version=v2.0.0", "-o", newer, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %s %v", out, err)
+	}
+	older := filepath.Join(releaseData(home), "sxf/releases/v1.0.0", name)
+	put(t, older, "#!/bin/sh\nunset SXF_SUPERVISOR_LOCK_FD\nexec \"$NEWER\" ticket 7 --resume\n", 0o755)
+	cmd := exec.Command(newer, "ticket", "7", "--resume")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "NEWER="+newer)
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "locked") {
+		t.Fatalf("competing supervisor during handoff: %s %v", out, err)
+	}
+}
 
 func TestSharedInstallerKeepsReleases(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home with spaces")
