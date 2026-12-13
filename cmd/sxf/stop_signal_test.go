@@ -124,7 +124,7 @@ func (p *sxfProcess) stoppedLikeCtrlC() {
 	for _, want := range []string{
 		"phase implement: Ctrl-C received. Interrupting the lead agent and its sub-agents.",
 		"run #7: stopped in phase implement. The agents are interrupted and stay open in herdr.",
-		"Continue the run: ./sxf ticket 7 --resume",
+		"Continue the run: sxf ticket 7 --resume",
 		"sub-agent a is marked ready",
 	} {
 		if !strings.Contains(p.output.String(), want) {

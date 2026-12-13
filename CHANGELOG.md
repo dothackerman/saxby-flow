@@ -6,11 +6,12 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Added
 
-- Install a shared `sxf` command in `~/.local/bin` with verified releases kept side by side in user application data. Run `sxf --version` outside a checkout to check the default. Run `sxf install` in each repository to set up its existing launcher and skills.
+- Install a shared `sxf` command in `~/.local/bin` with verified releases kept side by side in user application data. Run `sxf --version` outside a checkout to check the default. Run `sxf install` in each repository to pin the release and install its skills.
 - Runs keep a local, Git-ignored record of their identity, phase settings and access scope. An exclusive work-item lock prevents simultaneous supervisors, and unfinished runs require an explicit resume or phase restart. Completed records remain available for a phase restart.
 
 ### Changed
 
+- Finish old runs before migrating. Repository setup removes the legacy launcher and local executable; commit and push the deletion, pin, and shipped skills. `sxf install` repairs the pinned version; `sxf install --upgrade` deliberately selects the shared default and refreshes the skills. Different checkouts can use different verified releases.
 - **Breaking change.** Finish active runs before upgrading. Agent start commands now carry writable folders separately from harness options, so runs started before this change cannot safely be revived after upgrading.
 
 ### Fixed

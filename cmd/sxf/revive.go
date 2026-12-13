@@ -73,12 +73,12 @@ func (s phaseSupervisor) releaseRunLabels(ctx context.Context, old string) {
 func (s phaseSupervisor) reviveLead(ctx context.Context, run runInfo, p phase, address string) (string, error) {
 	old, err := s.hc.get(ctx, address)
 	if err != nil {
-		return address, fmt.Errorf("phase %s: could not check lead agent %s before revival: %w\nContinue the run: ./sxf %s %s --resume", p.Name, address, err, run.Kind, run.Issue)
+		return address, fmt.Errorf("phase %s: could not check lead agent %s before revival: %w\nContinue the run: sxf %s %s --resume", p.Name, address, err, run.Kind, run.Issue)
 	}
 	revived := address
 	var previous []string
 	report := &resumeReport{lines: []string{"phase " + p.Name + ": the lead agent was lost and could not be revived"}}
-	next := "./sxf " + run.Kind + " " + run.Issue + " --resume"
+	next := "sxf " + run.Kind + " " + run.Issue + " --resume"
 	restart := "Start phase " + p.Name + " again with a fresh lead agent: " + next + " " + p.Name
 	subject := "Lead agent " + address
 	if old.lost() {

@@ -86,21 +86,30 @@ esac
 	})
 	t.Run("a crashed supervisor releases its lock but keeps the run", func(t *testing.T) {
 		dir := t.TempDir()
-		program := filepath.Join(dir, "sxf")
+		data := filepath.Join(dir, "data")
+		if runtime.GOOS == "darwin" {
+			data = filepath.Join(dir, "Library", "Application Support")
+		}
+		program := filepath.Join(data, "sxf", "releases", "vtest", "sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+		if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		_, source, _, _ := runtime.Caller(0)
-		build := exec.Command("go", "build", "-buildvcs=false", "-o", program, ".")
+		build := exec.Command("go", "build", "-buildvcs=false", "-ldflags=-X main.version=vtest", "-o", program, ".")
 		build.Dir = filepath.Dir(source)
 		if out, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("build: %v: %s", err, out)
 		}
 		ready := filepath.Join(dir, "ready")
+		pin := filepath.Join(root, ".sxf/version")
+		put(t, pin, "vtest\n", 0o644)
 		testProgram, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
 		}
 		child := exec.Command(testProgram, "-test.run=^TestRunLockChild$")
 		child.Dir = root
-		child.Env = append(os.Environ(), "SXF_LOCK_READY="+ready)
+		child.Env = append(os.Environ(), "SXF_LOCK_READY="+ready, "HOME="+dir, "XDG_DATA_HOME="+data)
 		var output bytes.Buffer
 		child.Stdout, child.Stderr = &output, &output
 		if err := child.Start(); err != nil {
@@ -158,6 +167,9 @@ esac
 			t.Fatalf("start after crash: %s, %v", result, err)
 		}
 		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(pin); err != nil {
 			t.Fatal(err)
 		}
 	})

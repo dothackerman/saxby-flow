@@ -254,7 +254,7 @@ func TestResumeReportsAgentsItCannotRevive(t *testing.T) {
 			})
 			l.hc.stopHerdr("stopped_by_restart")
 			checkResumeReport(t, l.resume(t), "Lead agent odd: Could not revive it: "+tc.cause,
-				"Start phase review again with a fresh lead agent: ./sxf ticket 7 --resume review")
+				"Start phase review again with a fresh lead agent: sxf ticket 7 --resume review")
 			if got := l.hc.runCommands(); len(got) != 0 {
 				t.Errorf("started %q", got)
 			}
@@ -267,7 +267,7 @@ func TestResumeStopsWhenTheRevivedLeadAgentExits(t *testing.T) {
 	l.hc.stopHerdr("stopped_by_restart")
 	l.hc.expect(exits("t4"))
 	checkResumeReport(t, l.resume(t), "Lead agent t1: Could not revive it in terminal t4: the revived agent exited",
-		"hc read t4", "./sxf ticket 7 --resume review")
+		"hc read t4", "sxf ticket 7 --resume review")
 	if got := l.hc.term("t1").labels; got["lead"] != "true" || len(l.hc.runCommands()) != 1 {
 		t.Errorf("old lead labels = %v, started %q", got, l.hc.runCommands())
 	}
@@ -385,7 +385,7 @@ func TestResumeRetainsTheLostLeadUntilTheReplacementIsReady(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("server_stop")
 	l.hc.expect(silent("t4"))
-	checkResumeReport(t, l.resume(t), "the revived lead agent is not ready", "./sxf ticket 7 --resume review")
+	checkResumeReport(t, l.resume(t), "the revived lead agent is not ready", "sxf ticket 7 --resume review")
 	if l.hc.term("t1").labels["lead"] != "true" {
 		t.Fatal("cleared the lost lead before the replacement was ready")
 	}

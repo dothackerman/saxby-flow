@@ -141,7 +141,7 @@ esac
 	worktree := root + "-worktrees/42/feature/42"
 
 	_, err := prepareRun(t.Context(), root, ticket42, discardOutput())
-	for _, want := range []string{"the branch of pull request #9 by mallory", "(commits: 1)", "git log origin/main..origin/feature/42", "./sxf ticket 42 --adopt"} {
+	for _, want := range []string{"the branch of pull request #9 by mallory", "(commits: 1)", "git log origin/main..origin/feature/42", "sxf ticket 42 --adopt"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("want %q in: %v", want, err)
 		}
