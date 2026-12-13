@@ -254,7 +254,13 @@ printf '#!/bin/sh\necho v1\n' > "$dir/sxf_linux_amd64"
 	}
 }
 
-func TestProjectInstallMigratesAndRepairs(t *testing.T) {
+type projectInstaller struct {
+	home, repo, program string
+	env                 []string
+}
+
+func newProjectInstaller(t *testing.T) projectInstaller {
+	t.Helper()
 	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
 	gitTest(t, repo, "init", "-q")
 	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
@@ -276,6 +282,70 @@ func TestProjectInstallMigratesAndRepairs(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build: %s %v", out, err)
 	}
+	return projectInstaller{
+		home: home, repo: repo, program: program,
+		env: append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH")),
+	}
+}
+
+func (p projectInstaller) install(t *testing.T) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), p.program, "install")
+	cmd.Dir = p.repo
+	cmd.Env = p.env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sxf install in %s: %v\n%s", p.repo, err, out)
+	}
+	return string(out)
+}
+
+func TestProjectInstallSpecWorkflow(t *testing.T) {
+	installer := newProjectInstaller(t)
+	config := filepath.Join(installer.repo, ".sxf/config/spec.md")
+	const skill = "skills/sxf-implement-spec/SKILL.md"
+	shipped, err := os.ReadFile(filepath.Join("../../assets", skill))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSkill := func(t *testing.T) {
+		t.Helper()
+		for _, root := range []string{".agents", ".claude"} {
+			path := filepath.Join(installer.repo, root, skill)
+			if got, err := os.ReadFile(path); err != nil || string(got) != string(shipped) {
+				t.Errorf("installed %s differs from assets/%s (read error %v)", path, skill, err)
+			}
+		}
+	}
+
+	installer.install(t)
+	checkSkill(t)
+	fresh, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(fresh), "\nskill: sxf-implement-spec\n") || strings.Contains(string(fresh), "\nmerger:") {
+		t.Errorf("fresh %s = %q, want sxf-implement-spec without a merger role", config, fresh)
+	}
+
+	const customSpec = `## implement
+skill: sxf-implement-spec
+lead: opus-5.5:medium
+implementer: sonnet-5.5:medium
+merger: haiku-5.5:high
+`
+	put(t, config, customSpec, 0o644)
+	put(t, filepath.Join(installer.repo, ".agents", skill), "previous release", 0o644)
+	installer.install(t)
+	checkSkill(t)
+	if got, err := os.ReadFile(config); err != nil || string(got) != customSpec {
+		t.Errorf("reinstalled %s = %q, %v, want %q", config, got, err, customSpec)
+	}
+}
+
+func TestProjectInstallMigratesAndRepairs(t *testing.T) {
+	installer := newProjectInstaller(t)
+	repo := installer.repo
 	launcher, err := os.ReadFile("../../assets/launcher")
 	if err != nil {
 		t.Fatal(err)
@@ -283,19 +353,8 @@ func TestProjectInstallMigratesAndRepairs(t *testing.T) {
 	put(t, filepath.Join(repo, "sxf"), string(launcher), 0o755)
 	put(t, filepath.Join(repo, ".sxf/bin/sxf"), "legacy binary", 0o755)
 	put(t, filepath.Join(repo, ".sxf/config/spec.md"), "project settings", 0o644)
-	run := func() string {
-		t.Helper()
-		cmd := exec.Command(program, "install")
-		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH"))
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("install: %s %v", out, err)
-		}
-		return string(out)
-	}
-	out := run()
-	run()
+	out := installer.install(t)
+	installer.install(t)
 	if !strings.Contains(out, "git add") || !strings.Contains(out, "git push") {
 		t.Fatal(out)
 	}
@@ -310,22 +369,22 @@ func TestProjectInstallMigratesAndRepairs(t *testing.T) {
 			t.Fatalf("%s: %q %v", path, got, err)
 		}
 	}
-	development := filepath.Join(home, "development")
-	if data, err := os.ReadFile(program); err != nil {
+	development := filepath.Join(installer.home, "development")
+	if data, err := os.ReadFile(installer.program); err != nil {
 		t.Fatal(err)
 	} else {
 		put(t, development, string(data), 0o755)
 	}
-	cmd = exec.Command(development, "install", "--upgrade")
+	cmd := exec.Command(development, "install", "--upgrade")
 	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH"))
+	cmd.Env = installer.env
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("unpublished upgrade succeeded: %s", out)
 	}
 	if got, err := os.ReadFile(filepath.Join(repo, ".sxf/version")); err != nil || string(got) != "v1.0.0\n" {
 		t.Fatalf("failed upgrade changed pin: %q %v", got, err)
 	}
-	newer := filepath.Join(releaseData(home), "sxf/releases/v2.0.0/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+	newer := filepath.Join(releaseData(installer.home), "sxf/releases/v2.0.0/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
 	if err := os.MkdirAll(filepath.Dir(newer), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +395,7 @@ func TestProjectInstallMigratesAndRepairs(t *testing.T) {
 	put(t, filepath.Join(repo, ".agents/skills/sxf-pr/obsolete"), "stale", 0o644)
 	cmd = exec.Command(newer, "install", "--upgrade")
 	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH"))
+	cmd.Env = installer.env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("upgrade: %s %v", out, err)
 	}

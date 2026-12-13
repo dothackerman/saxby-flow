@@ -74,7 +74,7 @@ sxf spec 17       # an issue describing a feature, with tickets attached as sub-
 
 A run goes through the phases in `.sxf/config/ticket.md` or `.sxf/config/spec.md`, top to bottom. By default these are:
 
-1. **implement**: an agent builds the work test-first. For a spec, it starts one sub-agent per ticket.
+1. **implement**: an agent builds the work test-first. For a spec, the lead starts one sub-agent per ticket and decides whether to merge each ticket into the run branch directly or delegate the merge.
 2. **review**: an agent reviews the changes against your `CODING_STANDARDS.md` and the issue, and fixes what it finds.
 3. **pr**: an agent writes the pull request and marks it ready for review.
 
