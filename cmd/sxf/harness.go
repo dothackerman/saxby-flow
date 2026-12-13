@@ -261,6 +261,8 @@ func (run runInfo) leadCommand(m model, prompt string, labels map[string]string)
 func runAgentCommand(args []string, hc hcClient, out *terminalOutput) (bool, error) {
 	if len(args) > 0 {
 		switch args[0] {
+		case "agent":
+			return true, agentCLI(args[1:], hc, out)
 		case "agent-env":
 			return true, execAgent(args[1:], hc, out)
 		case codexWatcherCommand:

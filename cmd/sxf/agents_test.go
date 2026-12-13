@@ -2,7 +2,6 @@ package main
 
 import (
 	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 
@@ -76,22 +75,6 @@ func TestDefaultPrompts(t *testing.T) {
 					}
 				}
 			})
-		}
-	}
-}
-
-func TestVerdictCommandsSetTheLabelTheSupervisorReads(t *testing.T) {
-	verdicts := leadVerdictCommands()
-	for command, want := range map[string]string{
-		verdicts.Done:    labelVerdict + "=" + doneVerdict,
-		verdicts.Blocked: labelVerdict + "=" + blockedVerdict + ": <reason>",
-	} {
-		script := "hc() { printf '%s\\0' \"$@\"; }; " + command
-		cmd := exec.CommandContext(t.Context(), "sh", "-c", script)
-		cmd.Env = []string{"HC_TERMINAL_ID=t1"}
-		out, err := cmd.Output()
-		if got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); err != nil || !slices.Equal(got, []string{"label", "t1", want}) {
-			t.Errorf("%s ran hc with %q, %v, want label t1 %q", command, got, err, want)
 		}
 	}
 }

@@ -72,7 +72,7 @@ func ensureRelease(v string) (string, error) {
 		return "", err
 	}
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
-		return path, nil
+		return path, ensureReleaseEntry(path)
 	}
 	tmp, err := os.MkdirTemp("", "sxf-release-")
 	if err != nil {
@@ -126,11 +126,23 @@ func ensureRelease(v string) (string, error) {
 			return "", err
 		}
 	}
-	return path, nil
+	return path, ensureReleaseEntry(path)
+}
+
+func ensureReleaseEntry(path string) error {
+	entry := filepath.Join(filepath.Dir(path), "sxf")
+	if err := os.Symlink(filepath.Base(path), entry); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	target, err := filepath.EvalSymlinks(entry)
+	if err != nil || target != path {
+		return fmt.Errorf("invalid release entry %s; repair the sxf release", entry)
+	}
+	return nil
 }
 
 func selectRelease(args []string) error {
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+	if len(args) == 0 || args[0] == "agent" || args[0] == "agent-env" || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		return nil
 	}
 	dir, err := os.Getwd()

@@ -37,17 +37,9 @@ type verdictCommands struct{ Done, Blocked string }
 
 func leadVerdictCommands() verdictCommands {
 	return verdictCommands{
-		Done:    labelSelfCommand(labelVerdict, doneVerdict),
-		Blocked: labelSelfCommand(labelVerdict, blockedVerdict+": <reason>"),
+		Done:    "sxf agent done",
+		Blocked: "sxf agent blocked '<reason>'",
 	}
-}
-
-func labelSelfCommand(key, value string) string {
-	arg := key + "=" + value
-	if !shellWord.MatchString(arg) {
-		arg = `"` + arg + `"`
-	}
-	return `hc label "$HC_TERMINAL_ID" ` + arg
 }
 
 type hcClient struct {

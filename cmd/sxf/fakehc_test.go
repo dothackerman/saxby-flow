@@ -1480,3 +1480,34 @@ func TestStandInGuardCatchesStandIns(t *testing.T) {
 		})
 	}
 }
+
+func writeAgentHC(t *testing.T, dir string, record *runRecord, root string) {
+	t.Helper()
+	var getSamples, listSamples []struct {
+		Stdout map[string]any `json:"stdout"`
+	}
+	for _, item := range []struct {
+		path   string
+		result any
+	}{{"testdata/hc/get.json", &getSamples}, {"testdata/hc/ls.json", &listSamples}} {
+		data, err := os.ReadFile(item.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, item.result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := getSamples[0].Stdout
+	get["labels"] = map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}
+	list := listSamples[0].Stdout
+	list["terminals"] = []any{list["terminals"].([]any)[0]}
+	for name, value := range map[string]any{"get.json": get, "ls.json": list} {
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, filepath.Join(dir, name), string(data), 0o600)
+	}
+	put(t, filepath.Join(dir, "hc"), "#!/bin/sh\ncase \"$1\" in\nget) cat \"$FIXTURES/get.json\" ;;\nls) cat \"$FIXTURES/ls.json\" ;;\nlabel) printf '%s\\0' \"$@\" > \"$FIXTURES/label\" ;;\n*) exit 1 ;;\nesac\n", 0o755)
+}

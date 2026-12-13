@@ -136,6 +136,23 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
 	env := agentEnvironment(os.Environ(), names)
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(executable)
+	for i, entry := range env {
+		if path, ok := strings.CutPrefix(entry, "PATH="); ok {
+			if path != dir && !strings.HasPrefix(path, dir+":") {
+				env[i] = "PATH=" + dir + ":" + path
+			}
+			dir = ""
+			break
+		}
+	}
+	if dir != "" {
+		env = append(env, "PATH="+dir)
+	}
 	address := os.Getenv("HC_TERMINAL_ID")
 	if isCodex(command) {
 		if common, gitDir, ok := linkedGitDirs(ctx, env); ok && codexRoots(roots).resolvesTo(common) {
