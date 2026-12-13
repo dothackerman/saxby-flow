@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,16 +36,24 @@ func testRealDevTool(t *testing.T, tool knownDevTool) {
 	gitTest(t, repo, "init", "-q")
 	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
 	fixture := filepath.Join("testdata", "devtools", tool.name)
-	entries, err := os.ReadDir(fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		data, err := os.ReadFile(filepath.Join(fixture, entry.Name()))
+	if err := filepath.Walk(fixture, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		put(t, filepath.Join(repo, entry.Name()), string(data), 0o644)
+		relative, err := filepath.Rel(fixture, path)
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return os.MkdirAll(filepath.Join(repo, relative), 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(repo, relative), data, 0o644)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	gitTest(t, repo, "add", ".")
 	for _, name := range []string{"gh", "hc", "claude", "codex"} {
@@ -61,16 +70,29 @@ func testRealDevTool(t *testing.T, tool knownDevTool) {
 	var env []string
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		if key == "HOME" || key == "PATH" || strings.HasPrefix(key, "XDG_") || strings.HasPrefix(key, "UV_") || strings.HasPrefix(key, "PYTHON") || key == "VIRTUAL_ENV" || key == "GOCACHE" || key == "GOMODCACHE" || key == "GOPATH" {
+		if key == "HOME" || key == "PATH" || strings.HasPrefix(key, "XDG_") || strings.HasPrefix(key, "UV_") || strings.HasPrefix(key, "PYTHON") || key == "VIRTUAL_ENV" || key == "GOCACHE" || key == "GOMODCACHE" || key == "GOPATH" || key == "DOTNET_CLI_HOME" || key == "NUGET_PACKAGES" || key == "PIP_CACHE_DIR" || strings.EqualFold(key, "npm_config_cache") || key == "YARN_CACHE_FOLDER" {
 			continue
 		}
 		env = append(env, entry)
 	}
-	env = append(env, "HOME="+home, "XDG_DATA_HOME="+releaseData(home), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "UV_PYTHON_DOWNLOADS=never", "UV_PYTHON="+python, "UV_NO_CONFIG=1")
+	env = append(env, "HOME="+home, "XDG_DATA_HOME="+releaseData(home), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "UV_PYTHON_DOWNLOADS=never", "UV_PYTHON="+python, "UV_NO_CONFIG=1", "YARN_ENABLE_IMMUTABLE_INSTALLS=false")
+	var yarnTemp string
+	if tool.name == "yarn" {
+		yarnTemp = t.TempDir()
+		for _, name := range []string{fmt.Sprintf(".yarn-cache-%d", os.Getuid()), ".yarn-cache"} {
+			if err := os.Mkdir(filepath.Join(yarnTemp, name), 0o555); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env = append(env, "TMPDIR="+yarnTemp)
+	}
+	if tool.name == "pnpm" {
+		env = append(env, "npm_config_store_dir="+filepath.Join(home, "pnpm-store"), "PNPM_CONFIG_STORE_DIR="+filepath.Join(home, "pnpm-store"), "PNPM_CONFIG_FETCH_RETRIES=0", "npm_config_fetch_retries=0")
+	}
 	install := exec.Command(program, "install", "--yes")
 	install.Dir, install.Env = repo, env
 	out, err := install.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), tool.name+" ("+tool.marker+"):") {
+	if err != nil || !strings.Contains(string(out), tool.name+" (") {
 		t.Fatalf("installer did not find fixture: %s: %v", out, err)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, ".sxf/config/access.local"))
@@ -100,7 +122,7 @@ func testRealDevTool(t *testing.T, tool knownDevTool) {
 	if len(folders) == 0 {
 		t.Fatalf("no folders proposed: %s", data)
 	}
-	if err := os.RemoveAll(releaseData(home)); err != nil {
+	if err := os.RemoveAll(filepath.Join(releaseData(home), "sxf")); err != nil {
 		t.Fatal(err)
 	}
 	if err := filepath.Walk(home, func(path string, info os.FileInfo, err error) error {
@@ -126,7 +148,15 @@ func testRealDevTool(t *testing.T, tool knownDevTool) {
 		t.Fatal("home is writable despite read-only permissions")
 	}
 	for _, folder := range folders {
-		if err := os.Chmod(folder, 0o755); err != nil {
+		if err := filepath.Walk(folder, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return os.Chmod(path, 0o755)
+			}
+			return os.Chmod(path, 0o644)
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -143,6 +173,11 @@ func testRealDevTool(t *testing.T, tool knownDevTool) {
 	}
 	if err := os.RemoveAll(filepath.Join(repo, "node_modules")); err != nil {
 		t.Fatal(err)
+	}
+	for _, path := range []string{"installed", "obj", "bin", ".yarn", ".pnp.cjs", ".pnp.loader.mjs"} {
+		if err := os.RemoveAll(filepath.Join(repo, path)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if tool.name == "go" {
 		if err := os.Remove(filepath.Join(repo, "go.sum")); err != nil {
@@ -174,7 +209,8 @@ func testRealDevTool(t *testing.T, tool knownDevTool) {
 			t.Fatal(err)
 		}
 	}
-	if out, err := sync(); err == nil || (!strings.Contains(strings.ToLower(string(out)), "permission denied") && !strings.Contains(string(out), "EACCES")) {
+	out, err = sync()
+	if err == nil || (!strings.Contains(strings.ToLower(string(out)), "permission denied") && !strings.Contains(string(out), "EACCES") && !strings.Contains(string(out), "not writable")) {
 		t.Fatalf("cold sync without writable folders should fail with permission denied: %s: %v", out, err)
 	}
 }

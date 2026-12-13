@@ -21,7 +21,7 @@ Set up each repository separately, from its root:
 sxf install
 ```
 
-Repository setup finds known dev-tools from files tracked by Git at any depth. Known dev-tools are uv (`uv.lock`), npm (`package-lock.json` or `npm-shrinkwrap.json`), and Go (`go.mod`). The installer asks each installed tool for its cache folders; it skips a tool that is missing. An ignored marker does not count. The installer shows each new proposal and its marker, and marks folders it will create. With a terminal it asks:
+Repository setup finds known dev-tools from files tracked by Git at any depth. Known dev-tools are uv (`uv.lock`), npm (`package-lock.json` or `npm-shrinkwrap.json`), Go (`go.mod`), .NET (`*.sln` or `*.slnx`), pnpm (`pnpm-lock.yaml`), and yarn (`yarn.lock`). The installer asks each installed tool for its cache folders; it skips a tool that is missing. An ignored marker does not count. The installer shows each new proposal and its marker, and marks folders it will create. With a terminal it asks:
 
 ```text
 uv (uv.lock): ~/.cache/uv (will create)
@@ -32,7 +32,7 @@ Press Enter to add all, enter `choose` to decide for each dev-tool, or enter `no
 
 Run `sxf install --yes` to accept the proposed cache folders and create any that are missing. Run `sxf install --no-input` to print proposals without adding them. Both flags also work with `--upgrade`. The question reads from the terminal even when the shared installer is piped into `sh`. For a piped shared install and repository setup in one command, run `gh release download -R dothackerman/saxby-flow -p install.sh -O - | sh -s -- --yes` from the repository root (add `--upgrade` to select the latest release for an existing checkout). Both flags skip the PATH prompt and leave shell profiles unchanged.
 
-Accepted folders are added to Git-ignored `.sxf/config/access.local` under `[folders]`, without changing existing entries or comments. Edit that file to change them; a tool listed under `[declined]` is skipped. Cargo is not a known dev-tool because concurrent builds need locks in its home directory, which also holds credentials and programs. For one agent at a time, a Rust repository can list `~/.cargo/registry` and `~/.cargo/git` by hand (see ADR 0009).
+Accepted folders are added to Git-ignored `.sxf/config/access.local` under `[folders]`, without changing existing entries or comments. Edit that file to change them; a tool listed under `[declined]` is skipped. After updating the .NET SDK, run `dotnet` once outside the agent sandbox or run the installer again, so the SDK can perform its first-use setup. pip is not a known dev-tool: when its cache is not writable, a cold install disables caching and succeeds without an access folder. Cargo is not a known dev-tool because concurrent builds need locks in its home directory, which also holds credentials and programs. For one agent at a time, a Rust repository can list `~/.cargo/registry` and `~/.cargo/git` by hand (see ADR 0009).
 
 Repository setup writes:
 

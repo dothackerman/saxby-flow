@@ -39,6 +39,99 @@ func TestInstallFindsNestedNPMCache(t *testing.T) {
 	}
 }
 
+func TestInstallFindsDotnetCaches(t *testing.T) {
+	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
+	gitTest(t, repo, "init", "-q")
+	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
+	put(t, filepath.Join(repo, "web/custom.slnx"), "{}", 0o644)
+	gitTest(t, repo, "add", "web/custom.slnx")
+	for _, name := range []string{"gh", "hc", "claude", "codex"} {
+		put(t, filepath.Join(tools, name), "#!/bin/sh\nexit 0\n", 0o755)
+	}
+	put(t, filepath.Join(tools, "dotnet"), "#!/bin/sh\nprintf 'http-cache: %s/http\\nglobal-packages: %s/packages\\n' \"$HOME\" \"$HOME\"\n", 0o755)
+	program := filepath.Join(releaseData(home), "sxf/releases/v1/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", program, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatal(string(out), err)
+	}
+	cmd := exec.Command(program, "install", "--yes")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v", out, err)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, ".sxf/config/access.local"))
+	if err != nil || !strings.Contains(string(data), "~/http\n") || !strings.Contains(string(data), "~/packages\n") || !strings.Contains(string(data), "~/.dotnet/toolResolverCache\n") {
+		t.Fatalf("access.local: %s: %v", data, err)
+	}
+}
+
+func TestInstallFindsPnpmStore(t *testing.T) {
+	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
+	gitTest(t, repo, "init", "-q")
+	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
+	put(t, filepath.Join(repo, "web/pnpm-lock.yaml"), "{}", 0o644)
+	gitTest(t, repo, "add", "web/pnpm-lock.yaml")
+	for _, name := range []string{"gh", "hc", "claude", "codex"} {
+		put(t, filepath.Join(tools, name), "#!/bin/sh\nexit 0\n", 0o755)
+	}
+	put(t, filepath.Join(tools, "pnpm"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/pnpm-store\"\n", 0o755)
+	program := filepath.Join(releaseData(home), "sxf/releases/v1/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", program, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatal(string(out), err)
+	}
+	cmd := exec.Command(program, "install", "--yes")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v", out, err)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, ".sxf/config/access.local"))
+	if err != nil || !strings.Contains(string(data), "~/pnpm-store\n") {
+		t.Fatalf("access.local: %s: %v", data, err)
+	}
+	if strings.Count(string(data), "~/pnpm-store\n") != 1 {
+		t.Fatalf("duplicate folder: %s", data)
+	}
+}
+
+func TestInstallFindsYarnCache(t *testing.T) {
+	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
+	gitTest(t, repo, "init", "-q")
+	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
+	put(t, filepath.Join(repo, "web/yarn.lock"), "{}", 0o644)
+	gitTest(t, repo, "add", "web/yarn.lock")
+	for _, name := range []string{"gh", "hc", "claude", "codex"} {
+		put(t, filepath.Join(tools, name), "#!/bin/sh\nexit 0\n", 0o755)
+	}
+	put(t, filepath.Join(tools, "yarn"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/yarn-cache\"\n", 0o755)
+	program := filepath.Join(releaseData(home), "sxf/releases/v1/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", program, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatal(string(out), err)
+	}
+	cmd := exec.Command(program, "install", "--yes")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v", out, err)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, ".sxf/config/access.local"))
+	if err != nil || !strings.Contains(string(data), "~/yarn-cache\n") {
+		t.Fatalf("access.local: %s: %v", data, err)
+	}
+}
+
 func TestInstallFindsGoCaches(t *testing.T) {
 	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
 	gitTest(t, repo, "init", "-q")
