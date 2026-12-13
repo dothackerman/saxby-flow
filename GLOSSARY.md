@@ -44,16 +44,23 @@ _Avoid_: Orchestrator, main agent, phase session
 An agent started by a lead agent for part of its phase.
 _Avoid_: Worker, helper agent, child agent
 
+**Sub-agent name**:
+A name that identifies a **Sub-agent** within its **Phase**, even after a **Revive**. The **Lead agent** can choose the name or let sxf assign one.
+_Avoid_: Terminal address
+
 **Role**:
-A kind of sub-agent that a phase names, with the model it runs on.
+A kind of work for which a **Phase** fixes the model and thinking effort.
 _Avoid_: Agent type, template
 
 **Shipped skill**:
 A skill that comes with sxf. Every install puts it into the repository again and replaces what was there.
 _Avoid_: Bundled skill, default skill, upstream skill
 
+**Report**:
+An **Agent**'s statement that its work is done or blocked, with a reason when blocked. A **Sub-agent** reports to its **Lead agent** and may include its findings.
+
 **Phase verdict**:
-A lead agent's statement of how its phase ended: done, or blocked with a reason. A phase with no phase verdict is not done.
+The **Report** a **Lead agent** makes about how its **Phase** ended. A **Phase** with no phase verdict is not done.
 _Avoid_: Closing message, status, sentinel
 
 **Harness**:
