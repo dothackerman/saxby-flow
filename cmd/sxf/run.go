@@ -35,7 +35,7 @@ func (inv invocation) checkIssueRelationships(relationships issueRelationships, 
 	return nil
 }
 
-func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalOutput, pause func(context.Context, time.Duration) error) error {
+func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalOutput, pause func(context.Context, time.Duration) error, selected string) error {
 	root, err := os.Getwd()
 	if err != nil {
 		return err
@@ -96,16 +96,12 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err := records.checkAgents(ctx, hc, root, inv); err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		return err
-	}
 	run, err := target.prepareRun(ctx, inv, out)
 	if err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
 	run.Kind = inv.Kind
-	run.Executable = executable
+	run.Executable = selected
 	run.EnvNames = scope.names
 	run.AccessFolders = scope.folders
 
