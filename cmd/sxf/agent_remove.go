@@ -143,7 +143,7 @@ func verifyRemovalTarget(ctx context.Context, hc hcClient, record *runRecord, ta
 		if err != nil {
 			return err
 		}
-		if !earlier.canHaveReplacement() || earlier.CreatedMS >= target.CreatedMS ||
+		if !earlier.canHaveReplacement() || target.State != "live" && earlier.CreatedMS >= target.CreatedMS ||
 			earlier.Labels["sxf-name"] != target.Labels["sxf-name"] ||
 			earlier.Labels["sxf-parent-id"] != target.Labels["sxf-parent-id"] {
 			return errors.New("ambiguous sub-agent identity; inspect with sxf agent status and ask for recovery")
@@ -164,6 +164,9 @@ func checkRemovalDescendants(ctx context.Context, hc hcClient, record *runRecord
 	for _, name := range slices.Sorted(maps.Keys(children)) {
 		child := children[name]
 		if child.resolvedForRemoval() {
+			if err := verifyRemovalTarget(ctx, hc, record, child); err != nil {
+				return fmt.Errorf("cannot verify delegated work for %s: %w. %s", name, err, inspectAgent(name))
+			}
 			continue
 		}
 		unresolved = append(unresolved, fmt.Sprintf("%s (%s)", name, child.observedAgentState()))

@@ -240,17 +240,12 @@ func directAgents(ctx context.Context, hc hcClient, caller terminal, record *run
 		}
 		childName := child.Labels["sxf-name"]
 		previous, ok := chosen[childName]
-		if ok {
-			older, newer := previous, child
-			if older.CreatedMS > newer.CreatedMS {
-				older, newer = newer, older
-			}
-			if older.agentID() != newer.agentID() || older.CreatedMS == newer.CreatedMS || !older.canHaveReplacement() {
-				return nil, fmt.Errorf("ambiguous sub-agent %s; inspect with sxf agent status and ask for recovery", childName)
-			}
-			child = newer
+		if ok && (previous.Labels["sxf-agent-id"] != child.Labels["sxf-agent-id"] || previous.State == "live" && child.State == "live") {
+			return nil, errors.New("ambiguous sub-agent; ask for recovery")
 		}
-		chosen[childName] = child
+		if !ok || child.State == "live" || (previous.State != "live" && child.CreatedMS > previous.CreatedMS) {
+			chosen[childName] = child
+		}
 	}
 	return chosen, nil
 }
