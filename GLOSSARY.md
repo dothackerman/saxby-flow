@@ -7,15 +7,15 @@ Turning work that is already planned and marked ready into a pull request that i
 ### What goes in
 
 **Spec**:
-An issue describing a feature, with tickets attached that say how to build it.
+An issue with one or more sub-issues that describe how to build it. A spec can itself have a parent.
 _Avoid_: PRD, epic, parent issue
 
 **Ticket**:
-An issue describing one piece of implementation work. It is either one of the pieces of a spec or stands alone with no spec, such as a bug or a doc change.
+An issue with no sub-issues. It describes one piece of work and can belong to a **Spec** or stand alone.
 _Avoid_: Task, sub-issue, standalone ticket (as a separate term)
 
 **Work item**:
-The starting point a run takes in: one spec with all its tickets, or one ticket that has no spec.
+The starting point of a **Run**, either a **Spec** with its sub-issues or an individual **Ticket**. A ticket can be a work item even when it belongs to a spec.
 _Avoid_: Job, input, target
 
 ### What happens
