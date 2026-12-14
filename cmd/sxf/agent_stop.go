@@ -80,10 +80,8 @@ func stopAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if latest == nil || latest.Completed || !caller.matchesAttempt(latest) {
 		return errors.New("this agent belongs to a missing or stale run or phase")
 	}
-	if cascade {
-		if err := hc.label(ctx, target.Address, map[string]string{labelStopCascade: "true"}); err != nil {
-			return fmt.Errorf("could not record cancellation of %s: %w", args[0], err)
-		}
+	if err := hc.label(ctx, target.Address, map[string]string{labelStopCascade: "true"}); err != nil {
+		return fmt.Errorf("could not record cancellation of %s: %w", args[0], err)
 	}
 	var problems []error
 	stop := func(name string, term terminal) {
@@ -102,24 +100,11 @@ func stopAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if len(problems) != 0 {
 		return errors.Join(append(problems, fmt.Errorf("inspect with sxf agent status or sxf agent read NAME, then retry sxf agent stop %s", args[0]))...)
 	}
-	if cascade {
-		if err := hc.label(ctx, target.Address, map[string]string{labelStopCascade: ""}); err != nil {
-			return fmt.Errorf("could not finalize cancellation; retry sxf agent stop %s: %w", args[0], err)
+	if err := hc.label(ctx, target.Address, map[string]string{labelStopCascade: ""}); err != nil {
+		current, checkErr := hc.get(ctx, target.Address)
+		if checkErr != nil || !sameAssignment(target.terminal, current) || current.Labels[labelStopCascade] != "" || current.taskState() != taskStopped {
+			return fmt.Errorf("could not finalize cancellation of %s; inspect sxf agent status before retrying: %w", args[0], errors.Join(err, checkErr))
 		}
-	}
-	return nil
-}
-
-func verifyAssignmentTarget(ctx context.Context, hc hcClient, record *runRecord, term terminal) error {
-	if term.State == "live" {
-		return verifyCurrentSubAgent(ctx, hc, record, term)
-	}
-	items, err := hc.list(ctx, map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-agent-id": term.agentID()})
-	if err != nil {
-		return err
-	}
-	if term.State != "finished" || len(items) != 0 {
-		return fmt.Errorf("ambiguous or stale agent terminal for %s; inspect status before retrying", term.Labels["sxf-name"])
 	}
 	return nil
 }
@@ -144,11 +129,6 @@ func stopAssignment(ctx context.Context, hc hcClient, term terminal) error {
 		return fmt.Errorf("could not record the confirmed stop: %w", err)
 	}
 	return nil
-}
-
-func sameAssignment(before, after terminal) bool {
-	return before.Address == after.Address && before.agentID() == after.agentID() &&
-		before.Labels[labelAssignment] == after.Labels[labelAssignment]
 }
 
 func (t terminal) cancelledAssignment() bool {

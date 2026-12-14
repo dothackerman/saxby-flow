@@ -88,7 +88,7 @@ func TestDelegationReadinessAndUncertainDelivery(t *testing.T) {
 		hc.expect(exits("t1"))
 		_, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "task"}, hc.client(), discardOutput())
 		if err == nil || !strings.Contains(err.Error(), "before a report") {
-			t.Fatalf("error = %v", err)
+			t.Fatalf("error = %v, want before a report", err)
 		}
 		if len(hc.sent("t1")) != 0 {
 			t.Fatal("sent to an agent that did not become ready")
@@ -391,7 +391,7 @@ func TestRejectedDeliveryIsRecordedAsFailed(t *testing.T) {
 	hc.breaks("hc send", hc.exitErr(9))
 	_, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "review"}, hc.client(), discardOutput())
 	if err == nil || !strings.Contains(err.Error(), "rejected before submission") {
-		t.Fatalf("error = %v", err)
+		t.Fatalf("error = %v, want rejected before submission", err)
 	}
 	checkTaskStatus(t, hc, "task failed")
 }

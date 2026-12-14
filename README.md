@@ -126,11 +126,11 @@ Use `sxf agent done` when the work is complete or `sxf agent blocked 'reason'` w
 
 sxf records a sub-agent's report before notifying its immediate parent. A first-level sub-agent can finish with work outstanding, and its completion report lists unresolved sub-agents for the lead. Second-level reports go to the lead once their parent has reported `done` or sxf has confirmed the parent failed. If the parent is missing, lost or ambiguous and there is no such evidence, sxf keeps the report for inspection. Progress messages still follow the parent relationship, and only the immediate parent can assign follow-up work.
 
-Use `sxf agent status` or `wait` to find reports in the current phase attempt. If the parent relationship needs recovery, the reporting terminal's labels are available through `hc get TERMINAL --json`. A repeated report with the same outcome and text does not send a second notification after confirmed submission. If submission is uncertain, inspect the recorded findings before acting on them.
+Use `sxf agent status` or `wait` to find current and previous reports in the same phase attempt. If the parent relationship needs recovery, the reporting terminal's labels are available through `hc get TERMINAL --json`. A repeated report with the same outcome and text does not send a second notification after confirmed submission. If submission is uncertain, inspect the recorded findings before acting on them.
 
 When the lead reports `done`, sxf lists outstanding work at both depths, including investigators whose parent is idle, finished, or failed. The phase advances once the run worktree is clean. Remaining agents can still write after that check. Their late reports stay in the original phase attempt, including after a named restart, without sending a notification or changing the verdict. A lead's `blocked` verdict stops the phase with its reason. Resolve the blocker and use `--resume` to continue.
 
-Herdr sends native error and exit notices to the terminal that delegated the work. `sxf agent status` shows delivery evidence, confirmed failures and explicit reports. `sxf agent wait [--timeout SECONDS]` shows the same information after waiting for activity. An explicit harness error or a final exit without an explicit report establishes an agent failure. A startup timeout with no reported blocker leaves the cause unknown.
+Herdr sends native error and exit notices to the terminal that delegated the work. If that terminal has been replaced, the supervisor checks for confirmed failures and notifies the revived parent. `sxf agent status` shows delivery evidence, confirmed failures and explicit reports. `sxf agent wait [--timeout SECONDS]` shows the same information after waiting for activity. An explicit harness error or a final exit without an explicit report establishes an agent failure. A startup timeout with no reported blocker leaves the cause unknown.
 
 The lead can inspect both depths in the current phase attempt, including investigators whose parents have finished. A first-level sub-agent can inspect its direct sub-agents. `sxf agent read NAME` shows recent activity. Inspection commands show the sub-agent's stable name and parent.
 
@@ -220,7 +220,7 @@ The same resume options work with `sxf spec`.
 
 Plain `--resume` uses a recorded `done` verdict, including after a restart. It checks the run worktree and advances without reviving agents or sending continue messages to collect reports. An outstanding-work notice is shown once per phase attempt.
 
-For an unfinished phase, sxf continues each interrupted sub-agent that it safely can. If a continuation needs inspection, sxf reports the terminal address and holds continue messages to the affected parent and the lead until you resolve it. Independent sub-agents can still resume.
+For an unfinished phase, sxf continues each interrupted sub-agent that it safely can, including investigators whose parent has exited. If a continuation needs inspection, sxf reports the terminal address and holds continue messages to the affected parent and the lead until you resolve it. Independent sub-agents can still resume.
 
 A successful `hc send` confirms the paste and the submit, which uses Enter by default. A successful reply can still show `started: false` or `started: null`. Terminal status and turn numbers show activity, not its cause. herdr rejects a send to a blocked, missing, or finished terminal, and a command that cannot start submits nothing. A lost response, a cancel during a send, or an exit before sxf records the result can leave the submission uncertain.
 
@@ -234,7 +234,7 @@ Open the terminal with `hc attach <address>`. If the sub-agent is working or nee
 
 A restart of the machine or of herdr ends every agent terminal. Press Ctrl-C before you restart, then run `--resume` as usual. sxf calls an agent *lost* when herdr gives `stopped_by_restart` or `server_stop` as the reason its terminal ended.
 
-`--resume` revives lost Claude Code and Codex agents from their transcripts, each in a new herdr terminal in the same folder. It revives the lead of an unfinished phase, each sub-agent marked `interrupted=ready`, each lost sub-agent with a submitted task and no report or mark, and an idle parent that a descendant needs. It restores parent links from the lead down, then continues interrupted agents from the deepest level up. Agents keep their names and reach their parent through `sxf agent`. The old terminals stay readable in herdr.
+`--resume` revives lost Claude Code and Codex agents from their transcripts, each in a new herdr terminal in the same folder. It revives the lead of an unfinished phase, each sub-agent marked `interrupted=ready`, each lost sub-agent with a submitted task and no report or mark, and an idle parent that a descendant needs. It restores parent links from the lead down, then continues interrupted agents from the deepest level up. A continuation confirmed for the old lead terminal does not replace the continuation needed by a newly revived lead. Agents keep their names and reach their parent through `sxf agent`. The old terminals stay readable in herdr.
 
 sxf does not revive these agents:
 

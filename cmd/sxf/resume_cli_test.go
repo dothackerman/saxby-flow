@@ -94,6 +94,13 @@ esac
 	return r
 }
 
+func (r *resumeCLI) agent(address string, args ...string) (string, error) {
+	cmd := r.command(r.worktree, r.older, append([]string{"agent"}, args...)...)
+	cmd.Env = append(cmd.Env, "HC_TERMINAL_ID="+address)
+	output, err := cmd.CombinedOutput()
+	return string(output), err
+}
+
 func (r *resumeCLI) run(args ...string) (string, error) {
 	r.t.Helper()
 	return r.invoke(r.root, r.newer, append([]string{"ticket", "7"}, args...)...)
@@ -349,6 +356,33 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 			t.Fatalf("recovery: %s %v", out, err)
 		}
 	})
+	t.Run("lead completes twice after failed launches and a replacement", func(t *testing.T) {
+		r := newResumeCLI(t, releases)
+		if out, err := r.run(); err == nil {
+			t.Fatalf("expected unfinished phase: %s", out)
+		}
+		r.hc.expect(silent("t2"), turnEnds("t3", "error"), startsIdle("t4"))
+		for _, tc := range []struct{ name, want string }{{"slow", "cause unknown"}, {"rejected", "Model example is not supported"}, {"replacement", "Assignment submitted"}} {
+			out, err := r.agent("t1", "start", "--role", "reviewer", "--name", tc.name, "collect evidence")
+			if (err == nil) != (tc.name == "replacement") || !strings.Contains(out, tc.want) {
+				t.Fatalf("start %s: %s %v, want %q", tc.name, out, err, tc.want)
+			}
+		}
+		out, err := r.agent("t4", "done", "collected evidence")
+		requireCoordinationOutput(t, out, err)
+		for range 2 {
+			out, err = r.agent("t1", "done")
+			requireCoordinationOutput(t, out, err)
+		}
+		r.hc.expect(turnEnds("t5", "done").label(labelVerdict, "done"))
+		out, err = r.run("--resume")
+		if err != nil || strings.Count(out, "outstanding sub-agent work") != 1 || !strings.Contains(out, "slow (t2)") || !strings.Contains(out, "rejected (t3)") || strings.Contains(out, "replacement (t4)") {
+			t.Fatalf("expected one notice for both unsuccessful launches: %s %v", out, err)
+		}
+		if len(r.hc.sent("t2"))+len(r.hc.sent("t3")) != 0 || len(r.hc.sent("t4")) != 1 || len(r.hc.runCommands()) != 5 {
+			t.Fatal("unexpected assignment or phase replay")
+		}
+	})
 	t.Run("recorded verdict advances once after restart and a clean worktree", func(t *testing.T) {
 		r := newResumeCLI(t, releases)
 		if out, err := r.run(); err == nil {
@@ -368,6 +402,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 		r.extra = nil
 		r.upgrade()
 		r.hc.stopHerdr("stopped_by_restart")
+		r.hc.breaks("hc label t1 sxf-outstanding-notified=true", errors.New("label unavailable"))
 		dirty := filepath.Join(r.worktree, "untracked")
 		put(t, dirty, "work", 0o644)
 		out, err := r.run("--resume")
@@ -394,6 +429,37 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 		commands := r.hc.runCommands()
 		if len(commands) != 2 || commands[1][0] != r.older || !strings.Contains(commands[1][len(commands[1])-1], "/sxf-review") || !slices.Contains(commands[1], "ORIGINAL_SCOPE") {
 			t.Fatalf("next phase: %q", commands)
+		}
+	})
+	t.Run("resume reaches an investigator after its parent exits", func(t *testing.T) {
+		r := newResumeCLI(t, releases)
+		if out, err := r.run(); err == nil {
+			t.Fatalf("expected unfinished phase: %s", out)
+		}
+		r.hc.expect(startsIdle("t2"), startsIdle("t3"))
+		for _, parent := range []string{"t1", "t2"} {
+			out, err := r.agent(parent, "start", "--model", "opus", "--effort", "high", "investigate")
+			requireCoordinationOutput(t, out, err)
+		}
+		out, err := r.agent("t2", "done", "implementation finished")
+		requireCoordinationOutput(t, out, err)
+		r.extra = nil
+		r.hc.finish("t2")
+		if err := r.hc.client().label(t.Context(), "t3", map[string]string{labelInterrupted: continuationPending}); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := r.run("--resume"); err == nil || !strings.Contains(out, "Continue message delivery is uncertain") {
+			t.Fatalf("expected an inspection request: %s %v", out, err)
+		}
+		if err := r.hc.client().label(t.Context(), "t3", map[string]string{labelInterrupted: continuationReady}); err != nil {
+			t.Fatal(err)
+		}
+		r.hc.expect(turnEnds("t1", "done").label(labelVerdict, "done"), turnEnds("t4", "done").label(labelVerdict, "done"))
+		if out, err := r.run("--resume"); err != nil {
+			t.Fatalf("resume after inspection: %s %v", out, err)
+		}
+		if got := r.hc.sent("t3"); len(got) != 2 || got[1] != resumeMessage || len(r.hc.sent("t2")) != 1 {
+			t.Fatalf("unexpected continuation after parent exit: %q", r.hc.calls())
 		}
 	})
 	t.Run("blocked verdict can resume after nested continuation is resolved", func(t *testing.T) {

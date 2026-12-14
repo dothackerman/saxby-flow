@@ -54,7 +54,7 @@ func TestBuiltAgentRejectsFollowupDuringStartup(t *testing.T) {
 			}
 			out, err := call(parent, "send", "investigate", "premature follow-up").CombinedOutput()
 			if err == nil || !strings.Contains(string(out), "original assignment") || !strings.Contains(string(out), "sxf agent read investigate") {
-				t.Errorf("premature follow-up: %s %v", out, err)
+				t.Errorf("premature follow-up: %s %v, want original assignment and sxf agent read investigate", out, err)
 			}
 			out, err = call("lead", "message", "--to", "investigate", "premature question").CombinedOutput()
 			if err == nil {
@@ -302,5 +302,29 @@ func agentDeliveryCLI(t *testing.T) (*fakeHC, func(string, ...string) *exec.Cmd)
 		cmd.Dir = root
 		cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "HOME=" + dir, "SXF_TEST_HC_SOCKET=" + socket, "GORACE=atexit_sleep_ms=0", "HC_TERMINAL_ID=" + parent}
 		return cmd
+	}
+}
+
+func TestFailureNoticeReachesRevivedParentOnce(t *testing.T) {
+	hc, _ := nestedDelegationFixture(t)
+	lead, err := hc.client().get(t.Context(), "lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := hc.term("t1")
+	hc.mu.Lock()
+	hc.terms["t1"].state, hc.terms["t1"].reason = "finished", "stopped_by_restart"
+	hc.mu.Unlock()
+	parent.address = "revived"
+	hc.add(parent)
+	hc.finish("t2")
+	for range 2 {
+		hc.supervisor(discardOutput()).notifyRevivedParents(t.Context(), lead)
+	}
+	if got := hc.sent("revived"); len(got) != 1 || !strings.Contains(got[0], "sxf agent read agent") {
+		t.Fatalf("expected one failure notice at revived parent, got %q", got)
+	}
+	if len(hc.sent("lead")) != 0 || len(hc.sent("t1")) != 1 {
+		t.Fatal("failure notice went to the wrong terminal")
 	}
 }

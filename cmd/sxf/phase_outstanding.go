@@ -3,15 +3,24 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
 
 const labelOutstandingNotified = "sxf-outstanding-notified"
 
-func (s phaseSupervisor) noticeOutstandingWork(ctx context.Context, lead terminal) {
+func (s phaseSupervisor) noticeOutstandingWork(ctx context.Context, lead terminal, gitDir string) {
 	if lead.Labels[labelOutstandingNotified] == "true" {
 		return
+	}
+	var fallback string
+	if attempt := lead.Labels[labelAttempt]; gitDir != "" && validIdentity(attempt) {
+		fallback = filepath.Join(gitDir, "sxf-outstanding-"+attempt)
+		if _, err := os.Stat(fallback); err == nil {
+			return
+		}
 	}
 	agents, err := s.phaseAssignments(ctx, lead)
 	if err != nil {
@@ -56,7 +65,9 @@ func (s phaseSupervisor) noticeOutstandingWork(ctx context.Context, lead termina
 		return
 	}
 	if err := s.hc.label(ctx, lead.Address, map[string]string{labelOutstandingNotified: "true"}); err != nil {
-		s.output.say("phase %s: could not record that outstanding work was reported: %v", lead.Labels[labelPhase], err)
+		if fallback == "" || os.WriteFile(fallback, nil, 0o600) != nil {
+			s.output.say("phase %s: could not record that outstanding work was reported: %v", lead.Labels[labelPhase], err)
+		}
 	}
 	slices.Sort(outstanding)
 	s.output.say("phase %s: outstanding sub-agent work after the lead reported done. Live agents can still write.\n  %s",

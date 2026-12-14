@@ -3,17 +3,20 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
 
 type resumeReport struct {
-	lines       []string
-	causes      []error
-	incomplete  bool
-	failures    int
-	leadGone    bool
-	leadCommand string
+	lines         []string
+	causes        []error
+	incomplete    bool
+	failures      int
+	leadGone      bool
+	leadCommand   string
+	unsafeParents map[string]bool
 }
 
 func (r *resumeReport) add(line string) {
@@ -51,9 +54,12 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 		if err == nil && lead.Labels[labelVerdict] == doneVerdict {
 			return nil
 		}
+		var exited []agent
 		if run.RunID != "" && run.Attempt != "" {
-			if err := s.checkRecoveryParents(ctx, run); err != nil {
-				report.fail("Agent relationship recovery is incomplete", err)
+			var parentErr error
+			exited, parentErr = s.exitedRecoveryParents(ctx, run, report)
+			if parentErr != nil {
+				report.fail("Agent relationship recovery is incomplete", parentErr)
 				return report
 			}
 		}
@@ -66,7 +72,7 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 		} else if err := s.hc.label(ctx, address, labels); err != nil {
 			report.fail("Sub-agent continuation skipped. Could not clear the lead agent's phase verdict", err)
 		} else {
-			s.continueSubAgents(ctx, report, address)
+			s.continueSubAgents(ctx, report, address, exited)
 		}
 	}
 	if message, err := continueMessage(); err != nil {
@@ -96,35 +102,50 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 	return report
 }
 
-func (s phaseSupervisor) checkRecoveryParents(ctx context.Context, run runInfo) error {
+func (s phaseSupervisor) exitedRecoveryParents(ctx context.Context, run runInfo, report *resumeReport) ([]agent, error) {
 	items, err := s.hc.listAll(ctx, map[string]string{labelRunID: run.RunID, labelAttempt: run.Attempt})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	byAddress := make(map[string]terminal, len(items))
 	for _, item := range items {
 		term, err := s.hc.get(ctx, item.Address)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		byAddress[item.Address] = term
+	}
+	exited := map[string]agent{}
+	report.unsafeParents = map[string]bool{}
+	skip := func(term terminal) {
+		report.fail(fmt.Sprintf("sub-agent %s has a missing or unrelated parent; inspect it in herdr before resuming", term.Address), nil)
+		report.unsafeParents[term.Address] = true
+		report.unsafeParents[term.Parent] = true
+		for _, other := range byAddress {
+			if other.agentID() == term.Labels["sxf-parent-id"] {
+				report.unsafeParents[other.Address] = true
+			}
+		}
 	}
 	for _, term := range byAddress {
 		if term.Labels[labelLead] == "true" || term.removed() || term.cancelledAssignment() || (term.State != "live" && term.Labels[labelInterrupted] == "") {
 			continue
 		}
 		parent, ok := byAddress[term.Parent]
-		if term.Labels["sxf-agent-id"] == "" || !ok || parent.Labels["sxf-agent-id"] != term.Labels["sxf-parent-id"] || term.Labels["sxf-parent-id"] == "" {
-			return fmt.Errorf("sub-agent %s has a missing or unrelated parent; inspect it in herdr before resuming", term.Address)
-		}
-		if parent.removed() && term.resolvedForRemoval() {
+		if term.Labels["sxf-agent-id"] == "" || !ok || parent.agentID() != term.Labels["sxf-parent-id"] || term.Labels["sxf-parent-id"] == "" {
+			skip(term)
 			continue
 		}
-		if !parent.cancelledAssignment() && parent.State != "live" && !parent.lost() {
-			return fmt.Errorf("sub-agent %s has a missing or unrelated parent; inspect it in herdr before resuming", term.Address)
+		if parent.State == "live" || parent.lost() || parent.cancelledAssignment() || parent.removed() && term.resolvedForRemoval() {
+			continue
 		}
+		if parent.State != "finished" || parent.removed() || parent.Labels["sxf-parent-id"] != "lead" || byAddress[parent.Parent].agentID() != "lead" {
+			skip(term)
+			continue
+		}
+		exited[parent.Address] = agent{now: parent}
 	}
-	return nil
+	return slices.Collect(maps.Values(exited)), nil
 }
 
 func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeReport, sub terminal, message string) {

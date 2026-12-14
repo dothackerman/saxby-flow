@@ -290,6 +290,12 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 		} else if state == "blocked" {
 			line += "\nHarness blocker: " + child.humanWaitDetail() + ". " + inspectAgent(child.Labels["sxf-name"])
 		}
+		var history strings.Builder
+		for _, key := range child.reportHistory() {
+			history.WriteString("\nPrevious report: ")
+			history.WriteString(child.Labels[key])
+		}
+		line += history.String()
 		if outcome := child.Labels["sxf-outcome"]; outcome != "" {
 			switch {
 			case child.Labels[labelReportState] == reportAttempted:
@@ -490,14 +496,14 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
-	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSending, labelAssignment: assignment, labelReportState: "", labelRemovedFailure: ""}); err != nil {
+	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSending, labelAssignment: assignment, labelFailureNotice: "", labelReportState: "", labelRemovedFailure: ""}); err != nil {
 		return fmt.Errorf("follow-up was not sent: %w", err)
 	}
 	if err := hc.send(ctx, child.Address, message); err != nil {
 		if classifySend(err) == sendUncertain {
 			return fmt.Errorf("follow-up delivery is uncertain; inspect the sub-agent before retrying: %w", err)
 		}
-		if labelErr := hc.label(ctx, child.Address, map[string]string{labelTask: previous, labelAssignment: child.Labels[labelAssignment], labelReportState: child.Labels[labelReportState]}); labelErr != nil {
+		if labelErr := hc.label(ctx, child.Address, map[string]string{labelTask: previous, labelAssignment: child.Labels[labelAssignment], labelFailureNotice: child.Labels[labelFailureNotice], labelReportState: child.Labels[labelReportState]}); labelErr != nil {
 			return errors.Join(fmt.Errorf("follow-up was not sent: %w", err), labelErr)
 		}
 		return fmt.Errorf("follow-up was not sent: %w", err)
@@ -507,4 +513,23 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 	}
 	out.plain("Follow-up submitted; check activity to see whether the sub-agent acted on it.")
 	return nil
+}
+
+func verifyAssignmentTarget(ctx context.Context, hc hcClient, record *runRecord, term terminal) error {
+	if term.State == "live" {
+		return verifyCurrentSubAgent(ctx, hc, record, term)
+	}
+	items, err := hc.list(ctx, map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-agent-id": term.agentID()})
+	if err != nil {
+		return err
+	}
+	if term.State != "finished" || len(items) != 0 {
+		return fmt.Errorf("ambiguous or stale agent terminal for %s; inspect status before retrying", term.Labels["sxf-name"])
+	}
+	return nil
+}
+
+func sameAssignment(before, after terminal) bool {
+	return before.Address == after.Address && before.agentID() == after.agentID() &&
+		before.Labels[labelAssignment] == after.Labels[labelAssignment]
 }

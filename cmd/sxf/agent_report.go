@@ -9,10 +9,11 @@ import (
 )
 
 const (
-	labelReportState = "sxf-report-state"
-	reportRecorded   = "recorded"
-	reportAttempted  = "preparing"
-	reportRetained   = "retained"
+	reportHistoryPrefix = "sxf-prior-report-"
+	labelReportState    = "sxf-report-state"
+	reportRecorded      = "recorded"
+	reportAttempted     = "preparing"
+	reportRetained      = "retained"
 )
 
 func reportAgent(ctx context.Context, hc hcClient, out *terminalOutput, outcome, message string) error {
@@ -47,6 +48,12 @@ func reportAgent(ctx context.Context, hc hcClient, out *terminalOutput, outcome,
 	if caller.Labels[labelLead] == "true" {
 		if !active || lead.Address != caller.Address {
 			return errors.New("this lead belongs to a missing, stale or ambiguous phase")
+		}
+		if phaseDone {
+			if outcome != doneVerdict {
+				return errors.New("the lead already reported done for this phase attempt")
+			}
+			return nil
 		}
 		verdict := outcome
 		if outcome == blockedVerdict {
@@ -102,7 +109,12 @@ func recordAndDeliverReport(ctx context.Context, hc hcClient, out *terminalOutpu
 	if phaseDone {
 		state = reportRetained
 	}
-	if err := hc.label(ctx, caller.Address, map[string]string{labelTask: taskReported, labelReportState: state, "sxf-outcome": outcome, "sxf-report": message}); err != nil {
+	labels := map[string]string{labelTask: taskReported, labelReportState: state, "sxf-outcome": outcome, "sxf-report": message}
+	if previous := caller.Labels["sxf-outcome"]; previous != "" && (!caller.hasCurrentReport() || previous != outcome || caller.Labels["sxf-report"] != message) {
+		key := fmt.Sprintf("%s%08d", reportHistoryPrefix, len(caller.reportHistory())+1)
+		labels[key] = previous + "\n" + caller.Labels["sxf-report"]
+	}
+	if err := hc.label(ctx, caller.Address, labels); err != nil {
 		return fmt.Errorf("could not record report: %w", err)
 	}
 	if phaseDone {
@@ -197,4 +209,15 @@ func unresolvedSubAgents(ctx context.Context, hc hcClient, parent terminal, reco
 	}
 	slices.Sort(names)
 	return "\n\nUnresolved sub-agents: " + strings.Join(names, ", ")
+}
+
+func (t terminal) reportHistory() []string {
+	var keys []string
+	for key := range t.Labels {
+		if strings.HasPrefix(key, reportHistoryPrefix) {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -114,4 +115,53 @@ func (t terminal) assignmentStatus() string {
 		return "submission is unconfirmed" + detail + ". " + inspectAgent(name) + " Do not resend while delivery is uncertain."
 	}
 	return ""
+}
+
+const labelFailureNotice = "sxf-failure-notice"
+
+func (s phaseSupervisor) notifyRevivedParents(ctx context.Context, lead terminal) {
+	if lead.Labels[labelVerdict] != "" || lead.Labels[labelAttempt] == "" {
+		return
+	}
+	terms, err := s.hc.listAll(ctx, map[string]string{labelRunID: lead.Labels[labelRunID], labelAttempt: lead.Labels[labelAttempt]})
+	if err != nil {
+		return
+	}
+	finished := map[string]bool{}
+	for _, term := range terms {
+		finished[term.Address] = term.State == "finished"
+	}
+	for _, item := range terms {
+		if !finished[item.Parent] {
+			continue
+		}
+		child, err := s.hc.get(ctx, item.Address)
+		if err != nil || child.confirmedAgentFailure() == "" || child.Labels[labelFailureNotice] != "" {
+			continue
+		}
+		record, err := loadRunRecord(lead.Labels["sxf-checkout"], invocation{Kind: lead.Labels["sxf-kind"], Issue: lead.Labels[labelIssue]})
+		if err != nil || record == nil || record.Completed || !child.matchesAttempt(record) || !lead.matchesAttempt(record) {
+			continue
+		}
+		active, err := visibleAgent(ctx, s.hc, lead, record, 0, child.Labels["sxf-name"])
+		if err != nil || !sameAssignment(child, active.terminal) || active.confirmedAgentFailure() == "" {
+			continue
+		}
+		_, parent, err := callerRelationship(ctx, s.hc, record, child, lead)
+		if err != nil || parent.Address == child.Parent || parent.State != "live" || parent.cancelledAssignment() || parent.acceptsMessage() != nil {
+			continue
+		}
+		current, err := currentLead(ctx, s.hc, record)
+		if err != nil || current.Address != lead.Address || current.Labels[labelVerdict] != "" {
+			return
+		}
+		name := child.Labels["sxf-name"]
+		if err := s.hc.label(ctx, child.Address, map[string]string{labelFailureNotice: parent.Address}); err != nil {
+			continue
+		}
+		text := fmt.Sprintf("Sub-agent %s: %s. %s", name, child.confirmedAgentFailure(), inspectAgent(name))
+		if err := s.hc.send(ctx, parent.Address, text); err != nil {
+			s.output.say("Could not confirm failure notification for %s. Check sxf agent status: %v", name, err)
+		}
+	}
 }

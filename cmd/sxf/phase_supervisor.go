@@ -45,7 +45,7 @@ func (s phaseSupervisor) resumePoint(ctx context.Context, run runInfo, phases []
 	if latest.Labels[labelVerdict] != doneVerdict {
 		return start, latest.Address, nil
 	}
-	s.noticeOutstandingWork(ctx, latest)
+	s.noticeOutstandingWork(ctx, latest, run.GitDir)
 	if stop := checkClean(ctx, run.Worktree); stop != nil {
 		return 0, "", stop.report(run, phases[start].Name, latest.Address)
 	}
@@ -112,7 +112,7 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 		}
 		return stop.report(run, p.Name, address)
 	}
-	s.noticeOutstandingWork(ctx, lead)
+	s.noticeOutstandingWork(ctx, lead, run.GitDir)
 	if stop := checkClean(ctx, run.Worktree); stop != nil {
 		return stop.report(run, p.Name, address)
 	}
@@ -186,7 +186,6 @@ func (s phaseSupervisor) awaitAdoptionIntoSpace(ctx context.Context, address str
 
 func (s phaseSupervisor) watchVerdict(ctx context.Context, address string) (terminal, *phaseStop) {
 	watch, cancel := context.WithCancel(ctx)
-	defer cancel()
 	type result struct {
 		lead terminal
 		stop *phaseStop
@@ -196,11 +195,19 @@ func (s phaseSupervisor) watchVerdict(ctx context.Context, address string) (term
 		lead, stop := s.waitVerdict(watch, address)
 		observed <- result{lead, stop}
 	}()
+	var notifications sync.WaitGroup
+	defer func() { cancel(); notifications.Wait() }()
+	notifying := make(chan struct{}, 1)
 	poll := time.NewTicker(2 * time.Second)
 	defer poll.Stop()
 	for {
 		select {
 		case observation := <-observed:
+			if observation.stop != nil && observation.stop.reason != verdictNotDone && ctx.Err() == nil {
+				if lead, err := s.hc.get(ctx, address); err == nil && lead.Labels[labelVerdict] != "" {
+					return lead, reportedVerdict(lead)
+				}
+			}
 			return observation.lead, observation.stop
 		case <-poll.C:
 			lead, err := s.hc.get(ctx, address)
@@ -208,6 +215,16 @@ func (s phaseSupervisor) watchVerdict(ctx context.Context, address string) (term
 				cancel()
 				<-observed
 				return lead, reportedVerdict(lead)
+			}
+			if err == nil {
+				select {
+				case notifying <- struct{}{}:
+					notifications.Go(func() {
+						defer func() { <-notifying }()
+						s.notifyRevivedParents(watch, lead)
+					})
+				default:
+				}
 			}
 		}
 	}

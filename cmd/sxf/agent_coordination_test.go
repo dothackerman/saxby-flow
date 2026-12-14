@@ -1,37 +1,9 @@
 package main
 
 import (
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 )
-
-func coordinationCLI(t *testing.T, hc *fakeHC) func(string, ...string) (string, error) {
-	t.Helper()
-	dir := t.TempDir()
-	binary := filepath.Join(dir, "sxf")
-	buildSxf(t, binary)
-	socket := hc.serveCLI(t, dir)
-	return func(caller string, args ...string) (string, error) {
-		cmd := exec.CommandContext(t.Context(), binary, append([]string{"agent"}, args...)...)
-		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "SXF_TEST_HC_SOCKET=" + socket, "GORACE=atexit_sleep_ms=0", "HC_TERMINAL_ID=" + caller}
-		output, err := cmd.CombinedOutput()
-		return string(output), err
-	}
-}
-
-func requireCoordinationOutput(t *testing.T, output string, err error, parts ...string) {
-	t.Helper()
-	if err != nil {
-		t.Fatalf("agent command: %v\n%s", err, output)
-	}
-	for _, part := range parts {
-		if !strings.Contains(output, part) {
-			t.Errorf("agent output missing %q:\n%s", part, output)
-		}
-	}
-}
 
 func TestBuiltLeadInspectsInvestigatorUnderExitedParent(t *testing.T) {
 	hc, _ := nestedDelegationFixture(t)

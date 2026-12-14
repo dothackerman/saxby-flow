@@ -18,6 +18,9 @@ func runLabels(t terminal) map[string]string {
 			labels[key] = value
 		}
 	}
+	for _, key := range t.reportHistory() {
+		labels[key] = t.Labels[key]
+	}
 	return labels
 }
 
@@ -84,6 +87,9 @@ func (s phaseSupervisor) reviveLead(ctx context.Context, run runInfo, p phase, a
 	if old.lost() {
 		revival, err := s.revival(ctx, old)
 		if err == nil {
+			if revival.labels[labelInterrupted] == continuationSubmitted {
+				revival.labels[labelInterrupted] = continuationReady
+			}
 			revived, err = s.startTerminal(ctx, revival)
 		}
 		if err != nil {
@@ -241,7 +247,7 @@ func (s phaseSupervisor) subAgents(ctx context.Context, address string) (found [
 	return found, nil
 }
 
-func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeReport, lead string) {
+func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeReport, lead string, exited []agent) {
 	subs, err := s.subAgents(ctx, lead)
 	if err != nil {
 		report.fail("Some or all sub-agent continuation attempts skipped because sxf could not check their state", err)
@@ -253,7 +259,11 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 		failed   bool
 	}
 	var branches []branch
-	for _, parent := range s.reviveSubAgents(ctx, report, lead, subs) {
+	parents := s.reviveSubAgents(ctx, report, lead, subs)
+	for _, parent := range append(parents, exited...) {
+		if report.unsafeParents[parent.now.Address] {
+			continue
+		}
 		failures := report.failures
 		children, err := s.subAgents(ctx, parent.now.Address)
 		if err != nil {
@@ -281,7 +291,7 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 			report.fail("Sub-agent "+address+": Could not write the continue message", err)
 			continue
 		}
-		if !group.failed && report.failures == failures {
+		if sub.now.State == "live" && !group.failed && report.failures == failures {
 			s.continueSubAgent(ctx, report, sub.now, message)
 		}
 	}
@@ -301,6 +311,9 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 	var starting []started
 	for _, sub := range subs {
 		old := sub.now
+		if report.unsafeParents[old.Address] {
+			continue
+		}
 		if old.cancelledAssignment() {
 			if old.Labels[labelStopCascade] != "" || old.taskState() == taskStopping {
 				s.output.say("Sub-agent %s: cancellation pending. Inspect with sxf agent status and retry sxf agent stop %s.", old.Labels["sxf-name"], old.Labels["sxf-name"])

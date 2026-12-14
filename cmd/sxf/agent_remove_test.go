@@ -187,27 +187,22 @@ func TestBuiltAgentRemoveSurvivesRestartAndReservesNameForOneAttempt(t *testing.
 	if output, err := r.run(); err == nil || !strings.Contains(output, "reported no status") {
 		t.Fatalf("expected unfinished phase: %v, %s", err, output)
 	}
-	agent := func(address string, args ...string) (string, error) {
-		cmd := r.command(r.worktree, r.older, append([]string{"agent"}, args...)...)
-		cmd.Env = append(cmd.Env, "HC_TERMINAL_ID="+address)
-		output, err := cmd.CombinedOutput()
-		return string(output), err
-	}
+
 	r.hc.expect(turnEnds("t2", "error"))
-	output, err := agent("t1", "start", "--role", "reviewer", "first attempt")
+	output, err := r.agent("t1", "start", "--role", "reviewer", "first attempt")
 	if err == nil || !strings.Contains(output, "harness reported an error") {
 		t.Fatalf("start: %v, %s", err, output)
 	}
-	output, err = agent("t1", "remove", "reviewer")
+	output, err = r.agent("t1", "remove", "reviewer")
 	requireCoordinationOutput(t, output, err, "reviewer: removed")
 	r.hc.stopHerdr("stopped_by_restart")
 	r.hc.expect(startsIdle("t3"), turnEnds("t3", "blocked"))
 	if output, err = r.run("--resume"); err == nil || !strings.Contains(output, "waiting for a human") {
 		t.Fatalf("expected resumed lead: %v, %s", err, output)
 	}
-	output, err = agent("t3", "status")
+	output, err = r.agent("t3", "status")
 	requireCoordinationOutput(t, output, err, "reviewer: removed", "Model example is not supported")
-	if output, err = agent("t3", "start", "--role", "reviewer", "--name", "reviewer", "duplicate"); err == nil || !strings.Contains(output, "already in use") {
+	if output, err = r.agent("t3", "start", "--role", "reviewer", "--name", "reviewer", "duplicate"); err == nil || !strings.Contains(output, "already in use") {
 		t.Fatalf("reserved name after restart: %v, %s", err, output)
 	}
 	if calls := r.hc.runCommands(); len(calls) != 3 {
@@ -219,11 +214,11 @@ func TestBuiltAgentRemoveSurvivesRestartAndReservesNameForOneAttempt(t *testing.
 		t.Fatalf("expected fresh lead: %v, %s", err, output)
 	}
 	r.hc.expect(startsIdle("t5"))
-	output, err = agent("t4", "start", "--role", "reviewer", "--name", "reviewer", "fresh attempt")
+	output, err = r.agent("t4", "start", "--role", "reviewer", "--name", "reviewer", "fresh attempt")
 	requireCoordinationOutput(t, output, err)
-	if output, err = agent("t3", "remove", "reviewer"); err == nil || !strings.Contains(output, "stale run or phase") {
+	if output, err = r.agent("t3", "remove", "reviewer"); err == nil || !strings.Contains(output, "stale run or phase") {
 		t.Fatalf("old lead retry: %v, %s", err, output)
 	}
-	output, err = agent("t4", "status")
+	output, err = r.agent("t4", "status")
 	requireCoordinationOutput(t, output, err, "reviewer: idle (task submitted)")
 }

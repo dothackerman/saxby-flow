@@ -256,7 +256,9 @@ type herdrError struct{ Kind, Message, Hint string }
 func reportedHerdrError(err error) herdrError {
 	var result struct{ Error herdrError }
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-		_ = json.Unmarshal(exit.Stderr, &result)
+		if err := json.Unmarshal(exit.Stderr, &result); err != nil {
+			return herdrError{}
+		}
 	}
 	return result.Error
 }

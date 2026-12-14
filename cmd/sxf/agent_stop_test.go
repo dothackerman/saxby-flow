@@ -75,24 +75,19 @@ func TestBuiltResumeLeavesCancellationStoppedUntilParentAssignsNewWork(t *testin
 	if output, err := r.run(); err == nil || !strings.Contains(output, "reported no status") {
 		t.Fatalf("expected unfinished phase: %v, %s", err, output)
 	}
-	agent := func(address string, args ...string) (string, error) {
-		cmd := r.command(r.worktree, r.older, append([]string{"agent"}, args...)...)
-		cmd.Env = append(cmd.Env, "HC_TERMINAL_ID="+address)
-		output, err := cmd.CombinedOutput()
-		return string(output), err
-	}
+
 	for _, step := range []struct{ caller, terminal, name string }{
 		{"t1", "t2", "implementer"},
 		{"t2", "t3", "investigator"},
 		{"t1", "t4", "peer"},
 	} {
 		r.hc.expect(startsIdle(step.terminal))
-		output, err := agent(step.caller, "start", "--model", "opus", "--effort", "high", "--name", step.name, "old assignment")
+		output, err := r.agent(step.caller, "start", "--model", "opus", "--effort", "high", "--name", step.name, "old assignment")
 		requireCoordinationOutput(t, output, err)
 		r.hc.behave(step.terminal, "working")
 	}
 	r.hc.behave("t3", "ignores-interrupt")
-	if output, err := agent("t1", "stop", "implementer"); err == nil || !strings.Contains(output, "investigator: stop unresolved") {
+	if output, err := r.agent("t1", "stop", "implementer"); err == nil || !strings.Contains(output, "investigator: stop unresolved") {
 		t.Fatalf("expected partial stop: %v, %s", err, output)
 	}
 	r.hc.finish("t2")
@@ -119,17 +114,22 @@ func TestBuiltResumeLeavesCancellationStoppedUntilParentAssignsNewWork(t *testin
 	if launches := r.hc.runCommands(); len(launches) != 6 {
 		t.Fatalf("resume relaunched cancelled agents: %q", launches)
 	}
-	output, err := agent("t5", "stop", "implementer")
+	output, err := r.agent("t5", "stop", "implementer")
 	requireCoordinationOutput(t, output, err, "investigator: stopped")
-	output, err = agent("t5", "status")
+	output, err = r.agent("t5", "status")
 	requireCoordinationOutput(t, output, err, "implementer: stopped", "investigator: stopped")
 
 	r.hc.expect(startsIdle("t7"))
-	output, err = agent("t5", "send", "implementer", "new implementation")
+	output, err = r.agent("t5", "send", "implementer", "new implementation")
 	requireCoordinationOutput(t, output, err, "Follow-up submitted")
 	r.hc.expect(startsIdle("t8"))
-	output, err = agent("t7", "send", "investigator", "new investigation")
+	output, err = r.agent("t7", "send", "investigator", "new investigation")
 	requireCoordinationOutput(t, output, err, "Follow-up submitted")
+	output, err = r.agent("t7", "done", "second implementation finished")
+	requireCoordinationOutput(t, output, err)
+	r.hc.finish("t7")
+	output, err = r.agent("t8", "done", "findings after reopening")
+	requireCoordinationOutput(t, output, err, "the lead")
 	for address, want := range map[string]string{"t7": "new implementation", "t8": "new investigation"} {
 		if got := r.hc.sent(address); len(got) != 1 || got[0] != want {
 			t.Fatalf("%s received %q, want %q", address, got, want)
@@ -185,4 +185,30 @@ func TestBuiltAgentStopCancelsAnAssignmentWaitingForReadiness(t *testing.T) {
 	if messages := hc.sent("t3"); len(messages) != 0 {
 		t.Fatalf("the cancelled assignment reached the terminal: %q", messages)
 	}
+}
+
+func TestStopWithLostConfirmationReservesTheAssignment(t *testing.T) {
+	hc, _ := nestedDelegationFixture(t)
+	cli := coordinationCLI(t, hc)
+	const confirm = "hc label t2 sxf-removed-failure= sxf-task=stopped interrupted="
+	hc.breaks(confirm, hc.exitErr(9))
+	hc.onCall(func(call string) {
+		if call == confirm {
+			hc.onCall(nil)
+			hc.breaks(confirm, nil)
+			if err := hc.client().label(t.Context(), "t2", map[string]string{labelTask: taskStopped, labelRemovedFailure: "", labelInterrupted: ""}); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if out, err := cli("lead", "stop", "agent"); err == nil || !strings.Contains(out, "stop unresolved") {
+		t.Fatalf("want unresolved stop, got %s %v", out, err)
+	}
+	if out, err := cli("t1", "send", "agent", "replacement"); err == nil || !strings.Contains(out, "cancellation") {
+		t.Fatalf("want pending cancellation, got %s %v", out, err)
+	}
+	out, err := cli("lead", "stop", "agent")
+	requireCoordinationOutput(t, out, err, "agent: stopped")
+	out, err = cli("t1", "send", "agent", "replacement")
+	requireCoordinationOutput(t, out, err, "Follow-up submitted")
 }

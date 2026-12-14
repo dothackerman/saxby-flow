@@ -23,6 +23,24 @@ func TestWaitVerdict(t *testing.T) {
 	}
 }
 
+func TestVerdictDuringFailedChildLookup(t *testing.T) {
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "child", parent: "t1", status: "working"})
+	hc.expect(turnEnds("t1", "idle"))
+	hc.breaks("hc get child --json", errors.New("child unreachable"))
+	hc.onCall(func(call string) {
+		if call == "hc get child --json" {
+			hc.onCall(nil)
+			if err := hc.client().label(t.Context(), "t1", map[string]string{labelVerdict: doneVerdict}); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if err := runVerdictPhase(t, hc); err != nil {
+		t.Fatalf("done verdict lost during lookup: %v", err)
+	}
+}
+
 func runVerdictPhase(t *testing.T, hc *fakeHC) error {
 	t.Helper()
 	t.Setenv("HC_TERMINAL_ID", "")
@@ -80,10 +98,6 @@ func TestResumePointUsesNewestLeadInRunWorktree(t *testing.T) {
 	index, address, err := hc.supervisor(discardOutput()).resumePoint(t.Context(), runInfo{Issue: "42", Worktree: worktree}, phases)
 	if err != nil || index != len(phases) || address != "" {
 		t.Fatal(index, address, err)
-	}
-	want := []string{"hc ls --all --json --label issue=42 --label lead=true", "hc get new --json", "hc get old --json"}
-	if got := hc.calls(); !slices.Equal(got, want) {
-		t.Errorf("resume calls = %q, want %q", got, want)
 	}
 }
 

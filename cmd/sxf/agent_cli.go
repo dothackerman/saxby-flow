@@ -160,7 +160,12 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 func agentCoordinationHelp(operation string, hc hcClient, out *terminalOutput) error {
 	_, _, depth, _, err := resolveCaller(context.Background(), hc)
 	if err != nil {
-		return err
+		switch operation {
+		case "status", "read", "wait":
+			depth = 1
+		default:
+			return err
+		}
 	}
 	if operation == "message" {
 		if depth == 0 {
@@ -342,6 +347,21 @@ func currentSubAgentParent(ctx context.Context, hc hcClient, record *runRecord, 
 		candidates, err = hc.listAll(ctx, filter)
 		if err != nil {
 			return terminal{}, err
+		}
+		if len(candidates) > 1 && !oldParent.canHaveReplacement() {
+			for _, candidate := range candidates {
+				if candidate.Address == oldParent.Address {
+					continue
+				}
+				prior, err := hc.get(ctx, candidate.Address)
+				if err != nil {
+					return terminal{}, err
+				}
+				if !prior.canHaveReplacement() || prior.CreatedMS > oldParent.CreatedMS || prior.Labels["sxf-name"] != oldParent.Labels["sxf-name"] || prior.Labels["sxf-parent-id"] != oldParent.Labels["sxf-parent-id"] {
+					return terminal{}, errors.New("ambiguous current parent; ask for recovery")
+				}
+			}
+			return oldParent, nil
 		}
 	}
 	if len(candidates) != 1 {

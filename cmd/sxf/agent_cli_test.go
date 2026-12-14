@@ -12,6 +12,32 @@ import (
 	"time"
 )
 
+func coordinationCLI(t *testing.T, hc *fakeHC) func(string, ...string) (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "sxf")
+	buildSxf(t, binary)
+	socket := hc.serveCLI(t, dir)
+	return func(caller string, args ...string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), binary, append([]string{"agent"}, args...)...)
+		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "SXF_TEST_HC_SOCKET=" + socket, "GORACE=atexit_sleep_ms=0", "HC_TERMINAL_ID=" + caller}
+		output, err := cmd.CombinedOutput()
+		return string(output), err
+	}
+}
+
+func requireCoordinationOutput(t *testing.T, output string, err error, parts ...string) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("agent command: %v\n%s", err, output)
+	}
+	for _, part := range parts {
+		if !strings.Contains(output, part) {
+			t.Errorf("agent output missing %q:\n%s", part, output)
+		}
+	}
+}
+
 func TestAgentReportRejectsConflictingMessageSources(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "sxf")
 	buildSxf(t, binary)
@@ -374,7 +400,6 @@ func TestBuiltAgentReportsThroughRecordedHerdrReplies(t *testing.T) {
 	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
 		t.Fatal(err)
 	}
-	hc, socket := serveAgentCLI(t, dir, record, root)
 	for _, tc := range []struct {
 		name    string
 		args    []string
@@ -386,6 +411,8 @@ func TestBuiltAgentReportsThroughRecordedHerdrReplies(t *testing.T) {
 		{"limit", []string{"done", "--stdin"}, strings.Repeat("é", 16384), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			hc, socket := serveAgentCLI(t, dir, record, root)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binary, append([]string{"agent"}, tc.args...)...)

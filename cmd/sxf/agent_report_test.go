@@ -105,37 +105,37 @@ func TestBuiltAgentKeepsLateReportsAcrossNamedRestart(t *testing.T) {
 	if output, err := r.run(); err == nil || !strings.Contains(output, "reported no status") {
 		t.Fatalf("expected unfinished implement phase: %v, %s", err, output)
 	}
-	agent := func(address string, args ...string) (string, error) {
-		cmd := r.command(r.worktree, r.older, append([]string{"agent"}, args...)...)
-		cmd.Env = append(cmd.Env, "HC_TERMINAL_ID="+address)
-		output, err := cmd.CombinedOutput()
-		return string(output), err
-	}
+
 	r.hc.expect(startsIdle("t2"), startsIdle("t3"))
-	output, err := agent("t1", "start", "--role", "reviewer", "--name", "reviewer", "original review")
+	output, err := r.agent("t1", "start", "--role", "reviewer", "--name", "reviewer", "original review")
 	requireCoordinationOutput(t, output, err)
-	output, err = agent("t2", "start", "--model", "opus", "--effort", "high", "--name", "investigator", "original investigation")
+	output, err = r.agent("t2", "start", "--model", "opus", "--effort", "high", "--name", "investigator", "original investigation")
 	requireCoordinationOutput(t, output, err)
-	output, err = agent("t1", "done", "original verdict")
+	output, err = r.agent("t1", "done", "original verdict")
 	requireCoordinationOutput(t, output, err)
-	output, err = agent("t3", "blocked", "original blocker")
+	if output, err := r.agent("t1", "blocked", "late blocker"); err == nil || !strings.Contains(output, "already reported done") {
+		t.Fatalf("expected completed verdict to be final: %s %v", output, err)
+	}
+	output, err = r.agent("t3", "done", "earlier findings")
 	requireCoordinationOutput(t, output, err, "original phase attempt")
-	output, err = agent("t1", "status")
-	requireCoordinationOutput(t, output, err, "original blocker")
+	output, err = r.agent("t3", "blocked", "original blocker")
+	requireCoordinationOutput(t, output, err, "original phase attempt")
+	output, err = r.agent("t1", "status")
+	requireCoordinationOutput(t, output, err, "original blocker", "earlier findings")
 
 	r.hc.finish("t1")
 	if output, err := r.run("--resume", "implement"); err == nil || !strings.Contains(output, "reported no status") {
 		t.Fatalf("expected fresh implement attempt: %v, %s", err, output)
 	}
 	r.hc.expect(startsIdle("t5"))
-	output, err = agent("t4", "start", "--role", "reviewer", "--name", "reviewer", "fresh review")
+	output, err = r.agent("t4", "start", "--role", "reviewer", "--name", "reviewer", "fresh review")
 	requireCoordinationOutput(t, output, err)
-	output, err = agent("t3", "done", "original investigation findings")
+	output, err = r.agent("t3", "done", "original investigation findings")
 	requireCoordinationOutput(t, output, err, "original phase attempt")
-	output, err = agent("t2", "done", "original review findings")
+	output, err = r.agent("t2", "done", "original review findings")
 	requireCoordinationOutput(t, output, err, "original phase attempt")
 
-	output, err = agent("t4", "status")
+	output, err = r.agent("t4", "status")
 	requireCoordinationOutput(t, output, err, "reviewer: idle (task submitted)")
 	if strings.Contains(output, "original") {
 		t.Fatalf("old findings leaked into the restarted attempt: %s", output)

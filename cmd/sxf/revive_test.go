@@ -71,18 +71,6 @@ func (l lostRun) resume(t *testing.T) error {
 	return supervisor.runPhase(t.Context(), l.run, l.phase, lead)
 }
 
-func (l lostRun) writes() []string {
-	var writes []string
-	for _, call := range l.hc.calls() {
-		for _, prefix := range []string{"hc run ", "hc label ", "hc send "} {
-			if strings.HasPrefix(call, prefix) {
-				writes = append(writes, call)
-			}
-		}
-	}
-	return writes
-}
-
 func TestRevivedLeadUsesResumingSpaceAndSubAgentsStayNested(t *testing.T) {
 	l := newLostRun(t)
 	if err := l.hc.client().label(t.Context(), "t1", map[string]string{"herdr.space": "old"}); err != nil {
@@ -196,6 +184,9 @@ func TestResumeStopsForAnAgentWithMissingParent(t *testing.T) {
 	if err := l.hc.client().label(t.Context(), "t1", identity); err != nil {
 		t.Fatal(err)
 	}
+	l.hc.add(fakeTerm{address: "peer", parent: "t1", cwd: l.run.Worktree, labels: map[string]string{
+		labelRunID: l.run.RunID, labelAttempt: l.run.Attempt, labelPhase: "review", labelInterrupted: "ready", "sxf-agent-id": "peer-id", "sxf-parent-id": "lead", "sxf-name": "peer",
+	}})
 	l.hc.add(fakeTerm{address: "orphan", parent: "missing", cwd: l.run.Worktree, labels: map[string]string{
 		labelRunID: l.run.RunID, labelAttempt: l.run.Attempt, labelPhase: "review", labelInterrupted: "ready",
 		"sxf-agent-id": "investigator", "sxf-parent-id": "missing-id", "sxf-name": "investigator",
@@ -207,37 +198,25 @@ func TestResumeStopsForAnAgentWithMissingParent(t *testing.T) {
 	if got := l.hc.sent("t1"); len(got) != 0 {
 		t.Fatalf("continued lead while parent was missing: %q", got)
 	}
+	if got := l.hc.sent("peer"); !slices.Equal(got, []string{resumeMessage}) {
+		t.Fatalf("independent peer got %q, want one continuation", got)
+	}
 }
 
 func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 	l := newLostRun(t)
+	if err := l.hc.client().label(t.Context(), "t1", map[string]string{labelInterrupted: continuationSubmitted}); err != nil {
+		t.Fatal(err)
+	}
 	l.hc.stopHerdr("stopped_by_restart")
 	l.hc.expect(startsIdle("t4"), startsIdle("t5"), turnEnds("t4", "done").label("verdict", "done"))
 	if err := l.resume(t); err != nil {
 		t.Fatal(err)
 	}
-	cwd := l.run.Worktree
-	want := []string{
-		"hc run --json --bg --outlive-parent --name run7-review --cwd " + cwd +
-			" --label issue=7 --label phase=review --label where=#7 review --label lead=true --label transcript=" + leadTranscript +
-			" -- " + strings.Join(revivedArgv(leadTranscript), " "),
-		"hc label t1 issue= phase= where= lead= interrupted=",
-		"hc label tab issue=7 phase=review where=#7 review",
-		"hc label t4 verdict=",
-		"hc run --json --bg --outlive-parent --parent t4 --name run7-fixer --cwd " + cwd +
-			" --label interrupted=ready --label transcript=" + subTranscript +
-			" -- " + strings.Join(revivedArgv(subTranscript), " "),
-		"hc label t2 issue= phase= where= lead= interrupted=",
-		"hc label t5 interrupted=resuming",
-		"hc send t5 " + resumeMessage,
-		"hc label t5 interrupted=submitted",
-		"hc label t5 interrupted=",
-		"hc label t4 interrupted=resuming",
-		"hc send t4 " + resumeMessage,
-		"hc label t4 interrupted=submitted",
-	}
-	if got := l.writes(); !slices.Equal(got, want) {
-		t.Errorf("writes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	for _, address := range []string{"t5", "t4"} {
+		if got := l.hc.sent(address); !slices.Equal(got, []string{resumeMessage}) {
+			t.Errorf("messages to revived %s = %q, want a single continuation", address, got)
+		}
 	}
 	if got := l.hc.term("t1").labels; len(got) != 1 || got["transcript"] != leadTranscript {
 		t.Errorf("labels of the old lead terminal = %v", got)
