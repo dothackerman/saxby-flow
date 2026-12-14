@@ -74,7 +74,7 @@ func (t terminal) confirmedAgentFailure() string {
 }
 
 func (t terminal) hasCurrentReport() bool {
-	return t.Labels["sxf-outcome"] != "" && (t.taskState() == taskReported || t.Labels["sxf-report-state"] != "")
+	return t.Labels["sxf-outcome"] != "" && (t.taskState() == taskReported || t.Labels[labelReportState] != "")
 }
 
 func checkAssignmentReadiness(term terminal, event waitResult) error {

@@ -723,11 +723,15 @@ func TestAgentReportsAndDepthLimitAfterTreeRevival(t *testing.T) {
 	if _, err := runAgentCommand([]string{"agent", "blocked", "investigation needs input"}, l.hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
-	if got := l.hc.sent("t5"); len(got) != 2 || !strings.Contains(got[1], "investigation needs input") {
-		t.Fatalf("direct parent messages: %q", got)
+	if got := l.hc.sent("t5"); len(got) != 1 {
+		t.Fatalf("late report reached the revived parent: %q", got)
 	}
 	if len(l.hc.sent("t4")) != 1 || l.hc.term("t4").labels[labelVerdict] != "done" {
 		t.Fatal("grandchild reached lead or changed verdict")
+	}
+	reporter, err := l.hc.client().get(t.Context(), "t6")
+	if err != nil || reporter.Labels["sxf-outcome"] != "blocked" || reporter.Labels["sxf-report"] != "investigation needs input" {
+		t.Fatalf("late blocker was not recorded: %v, %v", reporter.Labels, err)
 	}
 }
 

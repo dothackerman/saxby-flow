@@ -499,7 +499,7 @@ func TestReportDoesNotFallBackWhenParentIsMissing(t *testing.T) {
 	if _, err := runAgentCommand([]string{"agent", "start", "--model", "gpt-test", "--effort", "high", "two"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
-	hc.finish("t1")
+	hc.remove("t1")
 	t.Setenv("HC_TERMINAL_ID", "t2")
 	if _, err := runAgentCommand([]string{"agent", "done", "finding"}, hc.client(), discardOutput()); err == nil {
 		t.Fatal("accepted report with a missing parent")

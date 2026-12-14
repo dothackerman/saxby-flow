@@ -303,11 +303,16 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 			line += "\nHarness blocker: " + child.humanWaitDetail() + ". " + inspectAgent(child.Labels["sxf-name"])
 		}
 		if outcome := child.Labels["sxf-outcome"]; outcome != "" {
-			if child.Labels["sxf-report-state"] == "preparing" {
+			switch {
+			case child.Labels[labelReportState] == reportAttempted:
 				line += "\nReport (submission unconfirmed): " + outcome
-			} else if child.hasCurrentReport() || child.taskState() == taskStopped {
+			case child.Labels[labelReportState] == reportRecorded:
+				line += "\nReport (notification not submitted): " + outcome
+			case child.Labels[labelReportState] == reportRetained:
+				line += "\nReport (retained after phase completion): " + outcome
+			case child.hasCurrentReport() || child.taskState() == taskStopped:
 				line += "\nReport: " + outcome
-			} else {
+			default:
 				line += "\nPrevious report: " + outcome
 			}
 			if report := child.Labels["sxf-report"]; report != "" {
@@ -470,19 +475,19 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
-	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSending, labelAssignment: assignment}); err != nil {
+	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSending, labelAssignment: assignment, labelReportState: ""}); err != nil {
 		return fmt.Errorf("follow-up was not sent: %w", err)
 	}
 	if err := hc.send(ctx, child.Address, message); err != nil {
 		if classifySend(err) == sendUncertain {
 			return fmt.Errorf("follow-up delivery is uncertain; inspect the sub-agent before retrying: %w", err)
 		}
-		if labelErr := hc.label(ctx, child.Address, map[string]string{labelTask: previous, labelAssignment: child.Labels[labelAssignment]}); labelErr != nil {
+		if labelErr := hc.label(ctx, child.Address, map[string]string{labelTask: previous, labelAssignment: child.Labels[labelAssignment], labelReportState: child.Labels[labelReportState]}); labelErr != nil {
 			return errors.Join(fmt.Errorf("follow-up was not sent: %w", err), labelErr)
 		}
 		return fmt.Errorf("follow-up was not sent: %w", err)
 	}
-	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSubmitted, labelTaskDetail: "", "sxf-report-state": ""}); err != nil {
+	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSubmitted, labelTaskDetail: ""}); err != nil {
 		return fmt.Errorf("follow-up was submitted but tracking failed; inspect before retrying: %w", err)
 	}
 	out.plain("Follow-up submitted; check activity to see whether the sub-agent acted on it.")

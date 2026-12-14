@@ -135,6 +135,10 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		out.say("phase %s: %s", p.Name, strings.Join(settings, ", "))
 	}
 	supervisor := newPhaseSupervisor(hc, out, pause)
+	var previousRunID, previousAttempt string
+	if record != nil {
+		previousRunID, previousAttempt = record.RunID, record.Attempt
+	}
 	if record == nil || !inv.Resume {
 		id, err := newIdentity()
 		if err != nil {
@@ -148,10 +152,18 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err != nil {
 			return err
 		}
+		if previousAttempt != "" {
+			lock, err := lockAgentPhase(run.GitDir, previousRunID, previousAttempt)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = lock.Close() }()
+		}
 		record.Phase, record.Attempt, record.Completed = p, attempt, false
 		if err := saveRunRecord(root, inv, record); err != nil {
 			return err
 		}
+		previousRunID, previousAttempt = record.RunID, attempt
 		labels[labelRunID], labels[labelAttempt] = record.RunID, attempt
 		labels["sxf-checkout"], labels["sxf-kind"] = root, inv.Kind
 		return nil

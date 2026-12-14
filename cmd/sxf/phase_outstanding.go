@@ -20,11 +20,7 @@ func (s phaseSupervisor) noticeOutstandingWork(ctx context.Context, lead termina
 	}
 	var outstanding []string
 	for _, agent := range agents {
-		if agent.taskState() == taskStopped && agent.Labels[labelStopCascade] == "" {
-			continue
-		}
-		if agent.taskState() == taskReported && agent.Labels["sxf-outcome"] != blockedVerdict &&
-			(agent.State != "live" || agent.Status.State != "working") && !agent.cancelledAssignment() {
+		if !agent.unresolvedAssignment() {
 			continue
 		}
 		name := agent.Labels["sxf-name"]
@@ -65,4 +61,12 @@ func (s phaseSupervisor) noticeOutstandingWork(ctx context.Context, lead termina
 	slices.Sort(outstanding)
 	s.output.say("phase %s: outstanding sub-agent work after the lead reported done. Live agents can still write.\n  %s",
 		lead.Labels[labelPhase], strings.Join(outstanding, "\n  "))
+}
+
+func (t terminal) unresolvedAssignment() bool {
+	if t.taskState() == taskStopped && t.Labels[labelStopCascade] == "" {
+		return false
+	}
+	return t.taskState() != taskReported || t.Labels["sxf-outcome"] == blockedVerdict ||
+		t.State == "live" && t.Status.State == "working" || t.cancelledAssignment()
 }

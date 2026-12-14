@@ -75,8 +75,8 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
   blocked  Report the phase as blocked.
   message  Ask sub-agents at either depth a question with --to NAME.`)
 		} else {
-			out.plain(`  done     Report completion to your parent.
-  blocked  Report a blocker to your parent.
+			out.plain(`  done     Report completion. sxf normally notifies your parent.
+  blocked  Report a blocker. sxf normally notifies your parent.
   message  Send progress to your parent or reply to the lead with --lead.`)
 		}
 		if canDelegate(depth) {
@@ -148,67 +148,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		if err != nil {
 			return err
 		}
-		caller, record, depth, _, err := resolveCaller(context.Background(), hc)
-		if err != nil {
-			return err
-		}
-		if depth > 0 {
-			lock, err := lockAgentCoordination(context.Background(), record)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = lock.Close() }()
-			previous := caller
-			caller, _, depth, parent, err := resolveCaller(context.Background(), hc)
-			if err != nil {
-				return err
-			}
-			if depth == 0 || !sameAssignment(previous, caller) {
-				return errors.New("agent assignment changed; check status before reporting")
-			}
-			if caller.cancelledAssignment() || parent.cancelledAssignment() {
-				return errors.New("this assignment was cancelled; ask your parent for a new assignment")
-			}
-			if parent.State != "live" {
-				return errors.New("missing or unrelated current parent; ask for recovery")
-			}
-			if parent.taskState() != "" {
-				if err := parent.acceptsMessage(); err != nil {
-					return err
-				}
-			}
-			text := fmt.Sprintf("Sub-agent %s: %s", caller.Labels["sxf-name"], args[0])
-			if message != "" {
-				text += "\n" + message
-			}
-			report := map[string]string{"sxf-outcome": args[0], "sxf-report": message, "sxf-report-state": "preparing"}
-			finished := map[string]string{"sxf-report-state": "submitted"}
-			switch caller.taskState() {
-			case "", taskSubmitted, taskReported:
-				report[labelTask] = taskSending
-				finished = map[string]string{labelTask: taskReported, "sxf-report-state": ""}
-			}
-			if err := hc.label(context.Background(), caller.Address, report); err != nil {
-				return fmt.Errorf("report was not sent because its content could not be recorded: %w", err)
-			}
-			if err := hc.send(context.Background(), parent.Address, text); err != nil {
-				if classifySend(err) == sendUncertain {
-					return fmt.Errorf("report delivery is uncertain; ask your parent to inspect before retrying: %w", err)
-				}
-				return fmt.Errorf("could not deliver report to parent: %w", err)
-			}
-			if err := hc.label(context.Background(), caller.Address, finished); err != nil {
-				return fmt.Errorf("report was delivered but tracking could not be recorded; do not resend: %w", err)
-			}
-			out.plain("Report submitted; your parent may not have read it yet.")
-			return nil
-		}
-		lead := caller
-		verdict := args[0]
-		if verdict == "blocked" {
-			verdict += ": " + message
-		}
-		return hc.label(context.Background(), lead.Address, map[string]string{labelVerdict: verdict, "sxf-report": message})
+		return reportAgent(context.Background(), hc, out, args[0], message)
 	default:
 		return errors.New("unknown operation; see sxf agent --help")
 	}
@@ -301,25 +241,34 @@ func verifyCurrentSubAgent(ctx context.Context, hc hcClient, record *runRecord, 
 	return nil
 }
 
-func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int, terminal, error) {
+func agentRunRecord(ctx context.Context, hc hcClient) (terminal, *runRecord, error) {
 	address := os.Getenv("HC_TERMINAL_ID")
 	if address == "" {
-		return terminal{}, nil, 0, terminal{}, errors.New("no agent terminal association; run this command in an agent terminal")
+		return terminal{}, nil, errors.New("no agent terminal association; run this command in an agent terminal")
 	}
 	caller, err := hc.get(ctx, address)
 	if err != nil {
-		return terminal{}, nil, 0, terminal{}, fmt.Errorf("cannot identify agent terminal: %w", err)
+		return terminal{}, nil, fmt.Errorf("cannot identify agent terminal: %w", err)
 	}
 	labels := caller.Labels
 	root, kind, issue := labels["sxf-checkout"], labels["sxf-kind"], labels[labelIssue]
 	number, numberErr := strconv.ParseUint(issue, 10, 64)
 	if caller.State != "live" || !filepath.IsAbs(root) || (kind != "ticket" && kind != "spec") || numberErr != nil || number == 0 || strconv.FormatUint(number, 10) != issue {
-		return terminal{}, nil, 0, terminal{}, errors.New("this terminal is not a current run agent")
+		return terminal{}, nil, errors.New("this terminal is not a current run agent")
 	}
 	record, err := loadRunRecord(root, invocation{Kind: kind, Issue: issue})
 	if err != nil {
+		return terminal{}, nil, err
+	}
+	return caller, record, nil
+}
+
+func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int, terminal, error) {
+	caller, record, err := agentRunRecord(ctx, hc)
+	if err != nil {
 		return terminal{}, nil, 0, terminal{}, err
 	}
+	labels := caller.Labels
 	if record == nil || record.Completed || record.RunID != labels[labelRunID] || record.Attempt != labels[labelAttempt] || record.Phase.Name != labels[labelPhase] {
 		return terminal{}, nil, 0, terminal{}, errors.New("this agent belongs to a missing or stale run or phase")
 	}
@@ -332,30 +281,35 @@ func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int,
 			return terminal{}, nil, 0, terminal{}, err
 		}
 	}
+	depth, parent, err := callerRelationship(ctx, hc, record, caller, lead)
+	return caller, record, depth, parent, err
+}
+
+func callerRelationship(ctx context.Context, hc hcClient, record *runRecord, caller, lead terminal) (int, terminal, error) {
 	current := caller
 	var immediate terminal
 	depth := 0
 	for current.Labels[labelLead] != "true" {
 		if depth >= 2 || current.Parent == "" || current.Labels["sxf-agent-id"] == "" || current.Labels["sxf-parent-id"] == "" {
-			return terminal{}, nil, 0, terminal{}, errors.New("invalid agent relationship; ask your parent for help")
+			return 0, terminal{}, errors.New("invalid agent relationship; ask your parent for help")
 		}
 		oldParent, err := hc.get(ctx, current.Parent)
 		if err != nil {
-			return terminal{}, nil, 0, terminal{}, fmt.Errorf("cannot identify immediate parent: %w", err)
+			return 0, terminal{}, fmt.Errorf("cannot identify immediate parent: %w", err)
 		}
 		id := oldParent.agentID()
 		if id != current.Labels["sxf-parent-id"] || !oldParent.matchesAttempt(record) {
-			return terminal{}, nil, 0, terminal{}, errors.New("missing or unrelated parent; ask for recovery")
+			return 0, terminal{}, errors.New("missing or unrelated parent; ask for recovery")
 		}
 		parent := lead
 		if id != "lead" {
 			parent, err = currentSubAgentParent(ctx, hc, record, oldParent, id)
 			if err != nil {
-				return terminal{}, nil, 0, terminal{}, err
+				return 0, terminal{}, err
 			}
 		}
 		if (oldParent.Address != parent.Address && !oldParent.canHaveReplacement()) || parent.agentID() != id || !parent.matchesAttempt(record) {
-			return terminal{}, nil, 0, terminal{}, errors.New("missing or unrelated current parent; ask for recovery")
+			return 0, terminal{}, errors.New("missing or unrelated current parent; ask for recovery")
 		}
 		if depth == 0 {
 			immediate = parent
@@ -364,9 +318,9 @@ func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int,
 		depth++
 	}
 	if current.Address != lead.Address {
-		return terminal{}, nil, 0, terminal{}, errors.New("ambiguous or unrelated lead terminal; inspect the run")
+		return 0, terminal{}, errors.New("ambiguous or unrelated lead terminal; inspect the run")
 	}
-	return caller, record, depth, immediate, nil
+	return depth, immediate, nil
 }
 
 func currentSubAgentParent(ctx context.Context, hc hcClient, record *runRecord, oldParent terminal, id string) (terminal, error) {
@@ -389,7 +343,7 @@ func currentSubAgentParent(ctx context.Context, hc hcClient, record *runRecord, 
 	if err != nil {
 		return terminal{}, fmt.Errorf("cannot identify current parent: %w", err)
 	}
-	if parent.State != "live" && (parent.State != "finished" || parent.lost()) {
+	if parent.State != "live" && parent.State != "finished" {
 		return terminal{}, errors.New("missing or unrelated current parent; ask for recovery")
 	}
 	return parent, nil
