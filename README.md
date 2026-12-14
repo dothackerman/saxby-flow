@@ -87,9 +87,16 @@ saxby-flow runs on Linux amd64 and on macOS with Apple silicon or Intel.
 Start a run from the checkout or a subfolder, in any terminal:
 
 ```sh
-sxf ticket 42     # one issue that stands alone
-sxf spec 17       # an issue describing a feature, with tickets attached as sub-issues
+sxf ticket 42     # an issue with no sub-issues
+sxf spec 17       # an issue with one or more sub-issues
 ```
+
+For a fresh `ticket` or `spec` start, sxf checks that the issue is open and reads its native GitHub parent and sub-issue relationships before it creates or adopts a branch, prepares a run worktree, or starts agents. This includes starts with `--adopt` and named starts with `--resume <phase>` when there is no local run record. The same check applies when you configure your own phases or skills.
+
+- Use `sxf spec` for an issue with any sub-issues, even if all its sub-issues are closed or the issue itself has a parent.
+- Use `sxf ticket` for an issue with no sub-issues. If the ticket has a parent, sxf identifies the parent in a warning and runs the ticket individually without prompting.
+
+If the selected workflow does not match the issue, sxf stops and prints the command to use, keeping any `--adopt` and `--resume <phase>` options you supplied. Check that the named phase exists in the suggested workflow. If the relationship lookup fails, sxf stops and reports the error.
 
 ## What it does on its own
 
@@ -176,7 +183,9 @@ A phase can also stop by itself. sxf reports what it saw, whether agents may sti
 
 sxf keeps a local, Git-ignored record in `.sxf/runs/` of the checkout that started the run. It holds the run and phase settings, including roles and environment variable names, but no values or transcripts. Keep it to resume on this machine. One supervisor runs per work item at a time. If an unfinished run exists, a plain start asks how to recover it.
 
-Both forms of resume use the run's recorded sxf release, even after the checkout is upgraded. sxf reports a differing checkout pin, and downloads and verifies the recorded release if needed. A plain `--resume` keeps the saved phase settings and access scope. Later phases use the workflow as read at resume, including role changes. A named phase restart uses the current workflow settings and the saved access scope. A completed record still allows a named restart. After completion, a start without `--resume` begins a new run with current settings. If the record is missing or damaged, sxf stops instead of guessing. On another machine without local agents or a record, name a phase and follow the branch adoption guidance.
+With a local run record, both `--resume` and `--resume <phase>` keep the recorded workflow even if the issue's GitHub relationships have changed. Both forms also use the run's recorded sxf release, even after the checkout is upgraded. sxf reports a differing checkout pin, and downloads and verifies the recorded release if needed. A plain `--resume` keeps the saved phase settings and access scope. Later phases use the workflow as read at resume, including role changes. A named phase restart uses the current workflow settings and the saved access scope. A completed record still allows a named restart. After completion, a start without `--resume` begins a new run with current settings.
+
+sxf stops if the record is damaged or if you use plain `--resume` without a record. On another machine without local agents or a record, use `--resume <phase>` and follow the branch adoption guidance. The fresh-start checks apply to that run.
 
 Use `--resume` to continue with a lead agent that is open in herdr or that herdr lost in a restart. Use `--resume <phase>` to restart the phase with a new lead agent when its lead exited or never started. If sxf cannot tell, check herdr first.
 
