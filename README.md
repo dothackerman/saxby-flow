@@ -55,7 +55,15 @@ Setup converts `.sxf/config/env.md` to `.sxf/config/access` when the shared file
 
 Review the setup report for the paths to stage, commit and push. Include the new release pin, updated shipped skills and harness links, any settings setup added or converted, and the deleted tracked launcher or `env.md` when applicable. Push before starting a run so its branch picks up the published skills and pin.
 
-The shared command uses the nearest `.sxf/version` from any subfolder or linked worktree. It downloads and verifies missing releases. To repair a damaged pin, restore a valid release tag from Git, then run `sxf install`.
+### Retry a failed or interrupted upgrade
+
+If a required checkout change fails, setup restores the previous files. Correct the path or setting named in the error and rerun the published installer from the repository root. For an invalid pin, restore a file containing a valid release tag, for example from Git. A v0.3.0 checkout can start without a pin.
+
+If the installer was interrupted, rerunning it restores the previous checkout before it checks the pin or attempts an upgrade. If recovery reports that it stopped, keep the recovery directory named in the error, correct the reported problem and rerun the installer. Recovery files live in Git's metadata for that worktree and are removed when setup finishes. Wait for any other installer working in that checkout to finish before retrying.
+
+If setup reports that the checkout upgrade completed and a dev-tool needs attention, fix the reported problem and run `sxf configure`.
+
+The shared command uses the nearest `.sxf/version` from any subfolder or linked worktree. It downloads and verifies missing releases.
 
 ## Configure dev-tool folders
 

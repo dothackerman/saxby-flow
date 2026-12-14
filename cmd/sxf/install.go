@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 )
 
 func checkRoot(ctx context.Context, dir string) error {
@@ -63,7 +65,130 @@ func originURL(ctx context.Context, dir string) (string, error) {
 	return "ssh://" + user + host + port + "/" + path, nil
 }
 
-func install(ctx context.Context, dir string, out *terminalOutput) error {
+func installCheckout(ctx context.Context, dir string, args []string, upgrade bool, out *terminalOutput) error {
+	if err := checkRoot(ctx, dir); err != nil {
+		return err
+	}
+	gitDir, err := command(ctx, dir, "git", "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	lock, err := lockCheckout(gitDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	transaction := checkoutTransaction{root: dir, gitDir: gitDir}
+	recovered, err := transaction.recover()
+	if err != nil {
+		return err
+	}
+	if recovered {
+		out.plain("Restored the previous checkout after an interrupted migration.")
+	}
+	if _, err := missingCheckoutDirectories(dir, checkoutParents); err != nil {
+		return fmt.Errorf("correct the checkout location and rerun the installer: %w", err)
+	}
+	pin, err := readInstallPin(dir)
+	if err != nil {
+		return err
+	}
+	if pin != "" && !upgrade {
+		if err := selectInstallRelease(pin, args, lock); err != nil {
+			return fmt.Errorf("cannot repair %s at %s; restore a published release tag or retry the download: %w", checkoutPinPath, pin, err)
+		}
+	}
+	return install(ctx, transaction, out)
+}
+
+func readInstallPin(dir string) (string, error) {
+	path := filepath.Join(dir, checkoutPinPath)
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+	}
+	if err == nil && info.Mode().IsRegular() {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("cannot read %s; restore the pin from Git and rerun the installer: %w", path, err)
+		}
+		if pin := strings.TrimSpace(string(data)); validRelease(pin) {
+			return pin, nil
+		}
+	}
+	return "", fmt.Errorf("invalid sxf version pin in %s; restore a file containing a published release tag and rerun the installer", path)
+}
+
+const checkoutLockEnv = "SXF_CHECKOUT_LOCK_FD"
+
+func lockCheckout(gitDir string) (*os.File, error) {
+	path := filepath.Join(gitDir, "sxf-install.lock")
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if value, ok := os.LookupEnv(checkoutLockEnv); ok {
+		_ = os.Unsetenv(checkoutLockEnv)
+		if err := inheritCheckoutLock(value, int(lock.Fd())); err != nil {
+			_ = lock.Close()
+			return nil, err
+		}
+		return lock, nil
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errors.New("another installer is migrating this checkout; wait for it to finish and rerun the installer")
+		}
+		return nil, fmt.Errorf("cannot lock checkout migration: %w", err)
+	}
+	return lock, nil
+}
+
+func inheritCheckoutLock(value string, expected int) error {
+	fd, err := strconv.Atoi(value)
+	if err != nil || fd < 3 || fd == expected {
+		return errors.New("invalid inherited checkout migration lock")
+	}
+	var actual, file syscall.Stat_t
+	if syscall.Fstat(fd, &actual) != nil || syscall.Fstat(expected, &file) != nil ||
+		actual.Dev != file.Dev || actual.Ino != file.Ino || syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return errors.New("invalid inherited checkout migration lock")
+	}
+	if err := syscall.Dup2(fd, expected); err != nil {
+		return err
+	}
+	syscall.CloseOnExec(expected)
+	return syscall.Close(fd)
+}
+
+func selectInstallRelease(pin string, args []string, lock *os.File) error {
+	path, err := ensureRelease(pin)
+	if err != nil {
+		return err
+	}
+	current, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	current, err = filepath.EvalSymlinks(current)
+	if err != nil || current == path {
+		return err
+	}
+	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, lock.Fd(), syscall.F_SETFD, 0)
+	if errno != 0 {
+		return errno
+	}
+	if err := os.Setenv(checkoutLockEnv, strconv.FormatUint(uint64(lock.Fd()), 10)); err != nil {
+		return err
+	}
+	return syscall.Exec(path, append([]string{path}, args...), os.Environ())
+}
+
+func install(ctx context.Context, transaction checkoutTransaction, out *terminalOutput) error {
+	dir := transaction.root
 	var checks []error
 	checks = append(checks, checkRoot(ctx, dir))
 	if _, err := command(ctx, dir, "gh", "auth", "status"); err != nil {
@@ -88,7 +213,7 @@ func install(ctx context.Context, dir string, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
-	return installProject(ctx, dir, executable, out)
+	return installProject(ctx, transaction, executable, out)
 }
 
 func replaceFile(path string, source io.Reader, mode fs.FileMode) error {

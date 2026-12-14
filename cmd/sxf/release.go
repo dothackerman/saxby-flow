@@ -9,16 +9,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
+const checkoutPinPath = ".sxf/version"
+
 func checkoutPin(dir string) (string, string, error) {
 	for {
-		data, err := os.ReadFile(filepath.Join(dir, ".sxf", "version"))
+		if err := checkCheckoutMigration(dir); err != nil {
+			return "", "", err
+		}
+		data, err := os.ReadFile(filepath.Join(dir, checkoutPinPath))
 		if err == nil {
 			pin := strings.TrimSpace(string(data))
 			if !validRelease(pin) {
@@ -145,41 +149,12 @@ func ensureReleaseEntry(path string) error {
 }
 
 func selectRelease(args []string) error {
-	if len(args) == 0 || args[0] == "agent" || args[0] == "agent-env" || args[0] == codexWatcherCommand || args[0] == "configure" || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+	if len(args) == 0 || args[0] == "agent" || args[0] == "agent-env" || args[0] == codexWatcherCommand || args[0] == "configure" || args[0] == "install" || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		return nil
 	}
 	dir, err := os.Getwd()
 	if err != nil {
 		return err
-	}
-	if args[0] == "install" {
-		data, e := os.ReadFile(filepath.Join(dir, ".sxf", "version"))
-		if e == nil && !validRelease(strings.TrimSpace(string(data))) {
-			return fmt.Errorf("invalid sxf version pin in %s; restore a published release tag", filepath.Join(dir, ".sxf", "version"))
-		}
-		if e != nil && !errors.Is(e, os.ErrNotExist) {
-			return e
-		}
-		if slices.Contains(args[1:], "--upgrade") || errors.Is(e, os.ErrNotExist) {
-			return nil
-		}
-		pin := strings.TrimSpace(string(data))
-		path, e := ensureRelease(pin)
-		if e != nil {
-			return e
-		}
-		current, e := os.Executable()
-		if e != nil {
-			return e
-		}
-		current, e = filepath.EvalSymlinks(current)
-		if e != nil {
-			return e
-		}
-		if current != path {
-			return syscall.Exec(path, append([]string{path}, args...), os.Environ())
-		}
-		return nil
 	}
 	root, pin, err := checkoutPin(dir)
 	if err != nil {

@@ -25,7 +25,7 @@ func put(t *testing.T, path, contents string, mode os.FileMode) {
 func TestInstallPreflightWritesNothing(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
-	err := install(t.Context(), dir, discardOutput())
+	err := install(t.Context(), checkoutTransaction{root: dir}, discardOutput())
 	if err == nil {
 		t.Fatal("expected failed checks")
 	}
@@ -44,7 +44,7 @@ func TestInstallConvertsLegacyEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	legacy := filepath.Join(dir, ".sxf/config/env.md")
 	put(t, legacy, "# Environment\n\n    A note about names.\nGOPRIVATE\nGOPRIVATE\n", 0o644)
-	if err := (&checkoutMigration{out: discardOutput()}).apply(dir, "v1"); err != nil {
+	if err := (&checkoutMigration{out: discardOutput()}).apply(t.Context(), checkoutTransaction{root: dir, gitDir: t.TempDir()}, "v1"); err != nil {
 		t.Fatal(err)
 	}
 	access := filepath.Join(dir, ".sxf/config/access")
@@ -67,7 +67,7 @@ func TestInstallKeepsExistingAccessAndIgnoresLocalAccess(t *testing.T) {
 	legacy := filepath.Join(dir, ".sxf/config/env.md")
 	put(t, access, "[variables]\nKEPT\n", 0o644)
 	put(t, legacy, "LEGACY\n", 0o644)
-	if err := (&checkoutMigration{out: discardOutput()}).apply(dir, "v1"); err != nil {
+	if err := (&checkoutMigration{out: discardOutput()}).apply(t.Context(), checkoutTransaction{root: dir, gitDir: t.TempDir()}, "v1"); err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{access: "[variables]\nKEPT\n", legacy: "LEGACY\n"} {
@@ -83,7 +83,7 @@ func TestInstallAndReinstall(t *testing.T) {
 	dir := t.TempDir()
 	put(t, filepath.Join(dir, ".agents/skills/other/SKILL.md"), "user", 0o644)
 	for i := range 2 {
-		if err := (&checkoutMigration{out: discardOutput()}).apply(dir, "v1"); err != nil {
+		if err := (&checkoutMigration{out: discardOutput()}).apply(t.Context(), checkoutTransaction{root: dir, gitDir: t.TempDir()}, "v1"); err != nil {
 			t.Fatal(err)
 		}
 		if i == 0 {
@@ -150,7 +150,7 @@ func TestFailedSkillUpdateRestoresEarlierSkillsAndPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(last, 0o755) })
-	if err := (&checkoutMigration{out: discardOutput()}).apply(dir, "v2"); err == nil {
+	if err := (&checkoutMigration{out: discardOutput()}).apply(t.Context(), checkoutTransaction{root: dir, gitDir: t.TempDir()}, "v2"); err == nil {
 		t.Fatal("installed over a read-only skill")
 	}
 	for path, want := range map[string]string{pin: "v1", first: "original"} {
@@ -165,7 +165,7 @@ func TestFailedConversionKeepsPin(t *testing.T) {
 	pin := filepath.Join(dir, ".sxf/version")
 	put(t, pin, "v1\n", 0o644)
 	put(t, filepath.Join(dir, ".sxf/config/env.md"), "INVALID=VALUE\n", 0o644)
-	if err := (&checkoutMigration{out: discardOutput()}).apply(dir, "v2"); err == nil {
+	if err := (&checkoutMigration{out: discardOutput()}).apply(t.Context(), checkoutTransaction{root: dir, gitDir: t.TempDir()}, "v2"); err == nil {
 		t.Fatal("converted invalid name")
 	}
 	if data, err := os.ReadFile(pin); err != nil || string(data) != "v1\n" {
@@ -182,7 +182,7 @@ func TestFailedPinUpdateRestoresSkills(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, ".sxf/version"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&checkoutMigration{out: discardOutput()}).apply(dir, "v2"); err == nil {
+	if err := (&checkoutMigration{out: discardOutput()}).apply(t.Context(), checkoutTransaction{root: dir, gitDir: t.TempDir()}, "v2"); err == nil {
 		t.Fatal("installed over an invalid pin")
 	}
 	if data, err := os.ReadFile(legacy); err != nil || string(data) != "KEEP_ME\n" {

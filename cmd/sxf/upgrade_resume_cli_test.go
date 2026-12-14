@@ -101,6 +101,18 @@ func TestPublishedInstallerUpgradesV040AndResumesRecordedRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pin := filepath.Join(r.root, ".sxf/version")
+	shippedSkill := filepath.Join(r.root, ".agents/skills/sxf-implement/SKILL.md")
+	put(t, shippedSkill, "previous instructions\n", 0o644)
+	put(t, pin, "../invalid\n", 0o644)
+	if out, err := r.invoke(r.root, "sh", installer, "--no-input"); err == nil ||
+		!strings.Contains(out, ".sxf/version") || !strings.Contains(out, "published release tag") {
+		t.Fatalf("installer should explain how to correct the pin: %v\n%s", err, out)
+	}
+	if data, err := os.ReadFile(shippedSkill); err != nil || string(data) != "previous instructions\n" {
+		t.Fatalf("invalid pin changed shipped instructions: %q %v", data, err)
+	}
+	put(t, pin, historicalResumeRelease+"\n", 0o644)
 	if out, err := r.invoke(r.root, "sh", installer); err != nil {
 		t.Fatalf("upgrade with the published installer: %v\n%s", err, out)
 	}

@@ -58,13 +58,14 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 				return nil
 			}
 		}
-		yes, noInput := false, false
+		yes, noInput, upgrade := false, false, false
 		for _, arg := range args[1:] {
 			switch arg {
 			case "--upgrade":
 				if configuring {
 					return errors.New("usage: " + commandUsage)
 				}
+				upgrade = true
 			case "--yes":
 				yes = true
 			case "--no-input":
@@ -81,12 +82,15 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 			return err
 		}
 		if configuring {
+			if err := checkCheckoutMigration(dir); err != nil {
+				return err
+			}
 			if err := checkConfigureCheckout(ctx, dir); err != nil {
 				return err
 			}
 			return configureDevTools(ctx, dir, yes, noInput, true, out)
 		}
-		if err := install(ctx, dir, out); err != nil {
+		if err := installCheckout(ctx, dir, args, upgrade, out); err != nil {
 			return err
 		}
 		return configureDevTools(ctx, dir, yes, noInput, false, out)
