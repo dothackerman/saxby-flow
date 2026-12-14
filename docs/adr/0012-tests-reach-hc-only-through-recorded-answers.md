@@ -1,19 +1,17 @@
-# Tests reach hc only through recorded answers
+# Use one fake based on recorded herdr responses
 
-Proposed for maintainer approval.
+A defect passed every test because hand-written responses missed a difference between two herdr commands. When a terminal reports a status, `hc ls --json` returns it as a string and `hc get --json` returns it as an object. Saxby's tests use one fake that builds responses from recordings of the real `hc` command.
 
-Tests of `sxf` use `hc` only through one fake in `cmd/sxf/fakehc_test.go`. Every answer of the fake is a copy of a sample recorded from the real `hc` in `cmd/sxf/testdata/hc/`. Only `TestRecordHC` and `TestHCContract` start the real `hc` program, and each starts it in a new, empty herdr session, so the herdr of the user is never touched. Built CLI tests also use this fake: a test-only process forwards CLI calls over a private socket to the same in-memory fake, which retains state between invocations.
+## Considered options
 
-A defect passed every test because the answers typed by hand did not match the real ones. `hc ls --json` gives a status as a string. `hc get --json` gives it as an object. `TestNoHCStandIns` fails when another test file builds or changes the fields of an `hcClient` or `phaseSupervisor` value. The test also catches scripts named `hc` and JSON answers typed by hand.
-
-## Considered Options
-
-- ADR 0002 kept the fake inside the test process. A separately built CLI could not use its state, so the test process now serves the same answers over a private socket.
-
-- Hand-typed stand-ins in each test. Three kinds existed: `scripted`, `phaseHerdr` and a shell script on `PATH`. Each could drift from `hc` unseen. Dropped.
-- A rule in `lint/`. A change to a rule needs a rebuild of the lint tool, and the rule cannot see a shell script or a JSON document typed in a test. Dropped.
-- The test binary playing `hc` itself. Initially dropped because it needed the most machinery. Later adopted as a thin transport to the existing fake so built CLI tests can exercise upgrades and recovery without a second source of answers.
+- Let each test supply its own responses. Independent scripts and JSON examples could drift from herdr and from each other.
+- Keep the fake entirely inside the test process, as originally proposed in ADR 0002. Tests that run the compiled Saxby executable would then need a separate way to simulate herdr.
 
 ## Consequences
 
-A change in `hc` shows up only when someone records again with `SXF_RECORD_HC=1 go test ./cmd/sxf -run TestRecordHC`. `SXF_REQUIRE_HC=1 go test ./cmd/sxf -run TestHCContract` checks the fake and the real `hc` against the same assertions. A plain `go test` never starts `hc`.
+For tests of the compiled executable, a test process forwards `hc` calls over a private socket to the same fake. This lets a test carry terminal state across separate invocations, including an upgrade followed by a resume. A guard test checks for competing fakes and hand-written responses.
+
+Ordinary tests never start the real `hc` command. Recordings can go stale, so two opt-in tests use it. Each verifies that its isolated herdr session is new and empty before exercising it.
+
+- To check the fake and real herdr against the same assertions, run `SXF_REQUIRE_HC=1 go test ./cmd/sxf -run TestHCContract`.
+- To refresh the recorded responses, run `SXF_RECORD_HC=1 go test ./cmd/sxf -run TestRecordHC`.

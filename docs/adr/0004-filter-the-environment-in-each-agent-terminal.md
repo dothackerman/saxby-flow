@@ -1,18 +1,18 @@
 # Filter the environment in each agent terminal
 
-A herdr terminal inherits the environment of the herdr core. A core started from Claude Desktop passed variables that disabled Claude Code transcripts and status reports. Codex also honors environment overrides for its login and config paths.
-
-Every lead agent and sub-agent starts through `sxf agent-env` in its own terminal. The command keeps the built-in names and the names supplied by the repo. It preserves their values, including the terminal's own `HC_*` variables, and replaces itself with the agent program. Both agent programs use the same rules.
-
-The launcher uses the terminal's unfiltered environment to label each agent's transcript (ADR 0013). For Claude Code, the transcript ID is known at launch. For Codex, the launcher starts a helper that writes the label when Codex opens its transcript. A label write failure leaves the agent running.
-
-The process that starts the run reads the variable names of the agent access scope once from its starting checkout, alongside the phase file. ADR 0016 describes the two files that hold the names. Each start command carries those names as arguments. The files hold names so each clone can share the same allow list in Git while values stay in the user's environment.
+A herdr core started from Claude Desktop once passed on settings that disabled Claude Code transcripts and status reports. Inherited settings can also change where Codex looks for login and configuration files. Saxby filters the environment in each agent's terminal before starting either harness.
 
 ## Considered options
 
-- Remove a list of known variables or prefixes. New markers would pass until the list caught up. Prefix removal could also strip login variables alongside session markers.
-- Filter in the process that calls `hc run`. herdr creates the terminal from the core's environment and adds terminal-specific variables there. Its launch API can add variables and has no way to remove inherited ones.
-- Use agent modes such as Claude Code's `--bare` or a separate config folder. These can drop login state, skills, or project instructions, or move transcripts.
-- Embed a shell filter in each command. The lead agent needs a one-line role command it can type. A Go command keeps the shared rules directly testable.
-- Put values in the committed file. This would put user-specific settings and potentially secrets in Git.
-- Read the files in each `agent-env` invocation or use the copy in the run worktree. An edit on the run branch or during a run could then give later agents a different allow list. Passing the names keeps them fixed for the run and lets role commands work from sub-agent worktrees.
+- Filter the environment of the process that calls `hc run`. The new terminal inherits its environment from the herdr core, which also supplies terminal-specific variables.
+- Exclude known session variables. New ones would pass through by default, while excluding entire prefixes could discard login settings.
+- Start each harness with a separate configuration. Agents could lose access to the user's login, skills or project instructions.
+- Read the access files at each launch. A change on the run branch could then expand access for later sub-agents.
+
+## Consequences
+
+Saxby keeps its built-in set of variables, including each terminal's own `HC_*` values. A new run reads additional variable names from the starting checkout's shared and local access files (ADR 0016). Those names stay fixed across delegation and resume (ADR 0011).
+
+Each terminal supplies the values. This lets repositories share variable names in Git while keeping user-specific values out of the access files and run record.
+
+The launcher uses the original terminal environment to record transcript identifiers for recovery (ADR 0013). If it cannot write a transcript label, the agent can still run, but Saxby may be unable to revive it.

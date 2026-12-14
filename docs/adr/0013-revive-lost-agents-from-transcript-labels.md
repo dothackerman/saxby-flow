@@ -1,20 +1,18 @@
 # Revive lost agents from transcript labels
 
-Proposed for maintainer approval.
+When herdr or the machine restarts, herdr retains terminal records and each harness keeps its transcripts. Several agents can start in the same worktree within a second, so the folder and start time cannot reliably identify a transcript. Saxby records the harness and transcript ID on the agent's terminal and uses that label with the recorded launch command to revive the agent.
 
-A restart of the machine or of herdr ends every agent terminal of a run. herdr keeps the finished terminals with their labels, parent links and start command, but not the agent programs. Claude Code and Codex keep each agent's transcript on disk.
+## Considered options
 
-Each agent terminal carries a `transcript=<harness>:<id>` label that points at its transcript. The agent launcher writes it, because every lead agent and sub-agent starts through the launcher, also the sub-agents that a lead agent starts. sxf chooses the Claude Code ID before the start. Codex chooses its own ID, so a short helper reads it from the transcript file that the Codex process opens. On `--resume`, sxf revives each lost agent in a new terminal from the start command in herdr's record, with the harness's resume arguments. Then it sends the continue messages as before.
-
-## Considered Options
-
-- ADR 0006 sent address changes in continuation messages. An agent could keep using a stale address after a second restart. Resolving the immediate parent at delivery time keeps the reporting relationship intact.
-
-- Keep a run file in the Git folder. sxf would have to keep it in step with herdr and delete it after the run. The labels already sit on the terminals that `--resume` reads, and go away with them.
-- Search the harness transcript folders by folder and start time. In spec 204, 17 transcripts shared the run worktree, and parallel Codex reviewers can start in the same second.
-- Let herdr restore agents in place. herdr restarts a kept terminal with the command that its program announces through OSC 7577. Claude Code and Codex do not announce one, and herdr does not document the format. With in-place restore, addresses would stay the same and the new terminals would not be needed.
-- Rebuild the agent command from `.sxf/config`. sxf cannot tell which role a sub-agent had. A continued lead agent also keeps its original command today.
+- Keep a separate index of transcripts in the repository's Git metadata. Saxby would have to keep the index in sync with herdr. The local run record serves a different purpose. It preserves settings that terminal records alone cannot supply (ADR 0011).
+- Rebuild the launch command from the current workflow. The settings may have changed, and a sub-agent may have started without a configured role.
+- Let herdr restore the original terminal. At the time of the decision, neither Claude Code nor Codex supplied the restart command herdr needed.
+- Send new terminal addresses in continue messages, as originally described in ADR 0006. A second restart could leave an agent using a stale address.
 
 ## Consequences
 
-A revived agent has a new address. sxf retains its logical identity and parent relationship and resolves current addresses internally. Continue messages need no address mapping. The run labels move to the new terminal, and the old terminal stays readable. The launcher of ADR 0004 now also writes this label.
+Saxby chooses the Claude Code transcript ID before launch. Codex chooses its own ID, so a helper identifies the transcript file that Codex opens. If the label is missing or Saxby cannot interpret the recorded command, it reports the problem and skips automatic revival.
+
+On resume, Saxby revives only the lost agents needed for recovery. An idle parent may be needed so a sub-agent can report. Saxby restores parent relationships from the lead down and sends continue messages to descendants before their parents.
+
+A revived agent gets a new terminal in the same folder. Its identity and parent relationship survive, and Saxby resolves the current terminal address when delivering a report. The old terminal remains readable.

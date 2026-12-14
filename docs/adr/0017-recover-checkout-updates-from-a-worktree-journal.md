@@ -1,15 +1,15 @@
 # Recover checkout updates from a worktree journal
 
-Proposed for maintainer approval.
-
-An upgrade replaces skills, harness links and the pin in several directories. A process can stop between any two replacements. Before the first replacement, setup records the affected paths in the worktree's Git metadata. Each installer takes the same worktree lock and restores pending changes before it reads the pin. Renaming the journal to its cleanup location marks completion so an interruption during cleanup cannot undo a successful upgrade.
+An installer can stop while replacing shipped skills, harness links and the checkout's release pin (ADR 0015). The pin itself may be missing, so each installer takes a per-worktree installation lock and recovers any interrupted update before reading the pin. Before replacing files, Saxby records the affected paths in a journal in that worktree's Git metadata.
 
 ## Considered options
 
-- Saving originals in memory would handle ordinary write failures but lose the originals on process exit.
-- A fixed backup directory inside the checkout could collide with project files or appear in a commit. Git metadata keeps recovery files out of the index and gives each linked worktree its own journal.
-- Moving files across filesystems requires a copy and a separate deletion. When Git metadata lives on another filesystem, setup records a randomly named staging directory under the checkout root and ignores its contents before moving any files into it. This keeps each replacement on one filesystem so a rename can complete atomically.
+- Keep the originals in memory. This would allow rollback after a write error, but the originals would disappear if the installer exited.
+- Use a fixed backup directory in the checkout. It could collide with project files or end up in a commit. Git gives each worktree its own place for recovery files outside the index.
+- Copy files between filesystems and delete the originals. An interruption could leave a partial copy. When Git metadata lives on another filesystem, Saxby uses a randomly named staging directory under the checkout root. It records the directory in the journal and tells Git to ignore its contents before moving files there. This keeps each rename on one filesystem.
 
 ## Consequences
 
-A later installer may be the first process to read an interrupted upgrade's journal. Changes to the journal format must account for pending migrations from earlier releases.
+After all replacements succeed, Saxby commits the update by renaming the journal from pending to cleanup. If the installer stops after replacing the last file but before that rename, the next installer restores the previous checkout. If it stops after the rename, the next installer finishes cleanup and keeps the update.
+
+A newer release may be the first to read a journal left by an older installer. Changes to the journal format must preserve recovery of pending updates from earlier releases.

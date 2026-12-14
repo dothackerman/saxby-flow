@@ -1,20 +1,18 @@
-# A run branch with commits needs `--adopt` before its first use
+# Require `--adopt` before creating a local run branch with work outside the default branch
 
-`prepareRun` takes the run branch from GitHub. It is the branch of an open pull request that closes the issue, or a branch linked to the issue. Every person who can push to the repo can make either one. The lead agent starts in the run worktree, follows the skills and instruction files there, and runs commands without a question. A person who can push could thus run commands on the computer of the person who starts the run.
+Anyone who can push to the run branch can change the instructions the lead agent follows while running commands unattended. Saxby assumes the repository protects its default branch through review. Before creating a local run branch from a remote branch with commits outside the default branch's history, Saxby requires `--adopt`.
 
-`checkAdopt` stops the run before `sxf` makes the local run branch from `origin/<run branch>`, if that branch has commits that are not in the default branch. The message names the pull request and its author. The run continues only with `--adopt`. `sxf` trusts the default branch with no question, because it is the branch that a repo protects with review.
+## Considered options
 
-The local run branch records the decision. When it exists, `sxf` uses it as it is and never moves it to a newer `origin/<run branch>`. One `--adopt` is thus enough for each run branch on each computer.
-
-## Considered Options
-
-- Use the branch only if the author of the pull request is the person who starts the run. A different person can push commits to that branch, so the author says nothing about the commits. Dropped.
-- Check the author or the signature of each commit. The author of a commit is free text, and signatures need setup in every repo. Dropped.
-- Ask a question on the terminal. A flag also works when a script starts the run. Dropped.
-- Never use a branch that exists, and always make a new one. A run then cannot continue work that a person started by hand or on a different computer. Dropped.
+- Trust the pull request author. Other contributors can push to the same branch.
+- Check commit authors or signatures. Authors are self-declared, and signature verification requires setup.
+- Ask for confirmation at the terminal. An explicit flag also works in scripts.
+- Always start a new branch. That would prevent continuing work started by hand or in another clone.
 
 ## Consequences
 
-`sxf` does not check what an agent pulls. If an agent runs `git pull` in the run worktree, later commits from `origin` arrive with no check.
+The rule applies whether Saxby found the branch through an open pull request that closes the issue or through a branch linked to the issue. The adoption message identifies the source and shows how to inspect the commits.
 
-This decision covers only the content of the run branch. The text of the issue also reaches the lead agent with no check.
+An existing local run branch is sufficient evidence of trust in that clone. Saxby reuses it without advancing it to the latest remote commit. A second clone on the same computer makes its own adoption decision.
+
+The check covers the initial branch contents. It leaves issue text and any commits an agent later pulls outside its scope.

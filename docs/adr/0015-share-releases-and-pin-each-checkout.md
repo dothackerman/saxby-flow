@@ -1,9 +1,8 @@
 # Share releases and pin each checkout
 
-Proposed for maintainer approval.
+Linked worktrees need access to Saxby without a separate installation in each worktree, and an interrupted run may need an older release after an upgrade. Saxby verifies each download and stores releases side by side in the user's data directory. Each checkout pins the release for new runs in a tracked `.sxf/version` file, while an existing run keeps its recorded release on resume (ADR 0011).
 
-Linked worktrees need access to the same executable, and an interrupted run may need an older release after the checkout upgrades. Store verified releases side by side in the user's data directory. Commit the version for new runs in each checkout and retain the selected release in the run record.
+## Considered options
 
-## Considered Options
-
-The checkout-local launcher depended on an ignored binary that linked worktrees lacked. Replacing that binary also changed what a recorded launch command would execute. A single global binary would solve discovery but still redirect old commands on upgrade.
+- Keep the launcher in each checkout. It depended on a Git-ignored executable that linked worktrees lacked. Replacing that executable also changed what a recorded launch command would run.
+- Replace a single shared executable on upgrade. Every worktree could find it, but an upgrade in one checkout would redirect recorded commands in all of them.
