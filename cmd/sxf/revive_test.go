@@ -232,7 +232,9 @@ func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 		"hc send t5 " + resumeMessage,
 		"hc label t5 interrupted=submitted",
 		"hc label t5 interrupted=",
+		"hc label t4 interrupted=resuming",
 		"hc send t4 " + resumeMessage,
+		"hc label t4 interrupted=submitted",
 	}
 	if got := l.writes(); !slices.Equal(got, want) {
 		t.Errorf("writes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -396,14 +398,6 @@ func TestResumeDoesNotReviveTheLeadAgentOfADonePhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.hc.stopHerdr("stopped_by_restart")
-	checkResumeReport(t, l.resume(t),
-		"Sub-agent t2: Lost. Recovery is pending in a completed phase",
-		"hc run --bg --outlive-parent --no-parent --name run7-fixer --cwd "+l.run.Worktree+" --label transcript="+subTranscript+" -- ",
-		"hc label t2 interrupted=",
-		"Run progression paused until sub-agent recovery is complete.")
-	if err := l.hc.client().label(t.Context(), "t2", map[string]string{"interrupted": ""}); err != nil {
-		t.Fatal(err)
-	}
 	if err := l.resume(t); err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +664,7 @@ func TestResumeRejectsMismatchedParentBeforeContinuingChild(t *testing.T) {
 	}
 }
 
-func TestResumingEarlyVerdictWaitsForOutstandingWork(t *testing.T) {
+func TestResumingRecordedVerdictLeavesOutstandingWorkAlone(t *testing.T) {
 	l := newLostRun(t)
 	l.run.RunID, l.run.Attempt, l.run.RecordedPhase = "run-id", "attempt-id", "review"
 	for address, id := range map[string]string{"t1": "lead", "t2": "fixer"} {
@@ -685,9 +679,11 @@ func TestResumingEarlyVerdictWaitsForOutstandingWork(t *testing.T) {
 		}
 	}
 	l.hc.add(fakeTerm{address: "child", parent: "t2", status: "working", labels: map[string]string{labelRunID: l.run.RunID, labelAttempt: l.run.Attempt, labelPhase: "review", "sxf-parent-id": "fixer", "sxf-agent-id": "child", "sxf-task": "submitted"}})
-	l.hc.expect(turnEnds("child", "done").label("sxf-task", taskReported))
-	if err := l.resume(t); err == nil || !strings.Contains(err.Error(), "outstanding") {
-		t.Fatalf("advanced past outstanding work or missing guidance: %v", err)
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	if len(l.hc.sent("t1"))+len(l.hc.sent("t2"))+len(l.hc.sent("child")) != 0 || l.hc.term("child").status != "working" {
+		t.Fatalf("acted on outstanding work: %v", l.hc.calls())
 	}
 }
 
@@ -735,16 +731,14 @@ func TestAgentReportsAndDepthLimitAfterTreeRevival(t *testing.T) {
 	}
 }
 
-func TestRestartRestoresReportingChainAfterEarlyVerdict(t *testing.T) {
+func TestRestartRestoresReportingChainBeforeVerdict(t *testing.T) {
 	for _, mark := range []string{"", "ready"} {
 		t.Run("interrupted="+mark, func(t *testing.T) {
 			l := newLostRun(t)
 			l.run.RunID, l.run.Attempt, l.run.RecordedPhase = "run", "attempt", "review"
 			for address, id := range map[string]string{"t1": "lead", "t2": "child"} {
 				labels := map[string]string{labelRunID: "run", labelAttempt: "attempt", labelPhase: "review", "sxf-agent-id": id}
-				if address == "t1" {
-					labels[labelVerdict] = "done"
-				} else {
+				if address != "t1" {
 					labels["sxf-parent-id"], labels[labelInterrupted], labels["sxf-task"] = "lead", mark, "submitted"
 				}
 				if err := l.hc.client().label(t.Context(), address, labels); err != nil {
@@ -752,12 +746,11 @@ func TestRestartRestoresReportingChainAfterEarlyVerdict(t *testing.T) {
 				}
 			}
 			l.hc.stopHerdr("stopped_by_restart")
-			l.hc.expect(startsIdle("t4"), startsIdle("t5"))
-			err := l.resume(t)
-			if err != nil && !strings.Contains(err.Error(), "outstanding") {
+			l.hc.expect(startsIdle("t4"), startsIdle("t5"), turnEnds("t4", "done").label(labelVerdict, "done"))
+			if err := l.resume(t); err != nil {
 				t.Fatal(err)
 			}
-			if l.hc.term("t5").parent != "t4" || len(l.hc.sent("t5")) != 1 || len(l.hc.sent("t4")) != 0 || l.hc.term("t4").labels[labelVerdict] != "done" {
+			if l.hc.term("t5").parent != "t4" || len(l.hc.sent("t5")) != 1 || len(l.hc.sent("t4")) != 1 || l.hc.term("t4").labels[labelVerdict] != "done" {
 				t.Fatalf("recovery did not preserve the verdict and parent: %v", l.hc.calls())
 			}
 		})
