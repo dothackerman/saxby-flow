@@ -35,7 +35,11 @@ func newDevToolInstall(t *testing.T) devToolInstall {
 }
 
 func (f devToolInstall) command(args ...string) *exec.Cmd {
-	cmd := exec.Command(f.program, append([]string{"install"}, args...)...)
+	return f.cli("install", args...)
+}
+
+func (f devToolInstall) cli(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(f.program, append([]string{name}, args...)...)
 	cmd.Dir = f.repo
 	cmd.Env = append(os.Environ(), "HOME="+f.home, "XDG_DATA_HOME="+filepath.Join(f.home, "data"), "PATH="+f.tools+":"+os.Getenv("PATH"))
 	return cmd
@@ -43,13 +47,18 @@ func (f devToolInstall) command(args ...string) *exec.Cmd {
 
 func (f devToolInstall) run(t *testing.T, args ...string) string {
 	t.Helper()
-	cmd := f.command(args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	out, err := cmd.CombinedOutput()
+	out, err := f.unattended("install", args...)
 	if err != nil {
 		t.Fatalf("install: %s: %v", out, err)
 	}
-	return string(out)
+	return out
+}
+
+func (f devToolInstall) unattended(name string, args ...string) (string, error) {
+	cmd := f.cli(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 func TestInstallSharedCache(t *testing.T) {
@@ -66,7 +75,9 @@ echo "$HOME/shared"
 echo "$HOME/modules"
 echo "$HOME/go"
 `, 0o755)
-	f.run(t, "--yes")
+	if out := f.run(t, "--yes"); strings.Count(out, "~/shared (will create)") != 1 || !strings.Contains(out, "uv (uv.lock), go (go.mod): ~/shared") {
+		t.Fatalf("expected one proposal naming both tools: %s", out)
+	}
 	local := filepath.Join(f.repo, ".sxf/config/access.local")
 	data, err := os.ReadFile(local)
 	if err != nil || strings.Count(string(data), "~/shared\n") != 1 {
@@ -177,7 +188,7 @@ func TestInstallUVProposalsAndExistingEntries(t *testing.T) {
 	put(t, local, original, 0o644)
 	for _, args := range [][]string{nil, {"--no-input"}} {
 		out := f.run(t, args...)
-		if !strings.Contains(out, "uv.lock") || !strings.Contains(out, "sxf install --yes") {
+		if !strings.Contains(out, "uv.lock") || !strings.Contains(out, "sxf configure --yes") {
 			t.Fatal(out)
 		}
 		data, _ := os.ReadFile(local)
@@ -285,11 +296,47 @@ echo "$HOME/modules"
 echo "$HOME/go"
 `, 0o755)
 	out := f.run(t, "--no-input")
-	if !strings.Contains(out, "~/modules") || !strings.Contains(out, "sxf install --yes") {
+	if !strings.Contains(out, "~/modules") || !strings.Contains(out, "sxf configure --yes") {
 		t.Fatal(out)
 	}
 	if _, err := os.Stat(filepath.Join(f.repo, ".sxf/config/access.local")); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestConfigurePrintsProposalsWithoutRecordingUnconfirmedChoices(t *testing.T) {
+	f := newDevToolInstall(t)
+	if out, err := f.unattended("--help"); err != nil || !strings.Contains(out, "sxf configure [--yes | --no-input]") {
+		t.Fatalf("help: %s %v", out, err)
+	}
+	f.run(t, "--no-input")
+	put(t, filepath.Join(f.repo, "uv.lock"), "", 0o644)
+	gitTest(t, f.repo, "add", "uv.lock")
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/.cache/uv\"\n", 0o755)
+	put(t, filepath.Join(f.tools, "gh"), "#!/bin/sh\nexit 1\n", 0o755)
+	pin := filepath.Join(f.repo, ".sxf/version")
+	put(t, pin, "v-other\n", 0o644)
+	local := filepath.Join(f.repo, ".sxf/config/access.local")
+	original := "# choice from first setup\n[declined]\nuv\n"
+	put(t, local, original, 0o644)
+	for _, args := range [][]string{nil, {"--no-input"}} {
+		out, err := f.unattended("configure", args...)
+		if err != nil || !strings.Contains(out, "uv (uv.lock): ~/.cache/uv (will create)") || !strings.Contains(out, "sxf configure --yes") || strings.Contains(out, "[all/choose/none]") {
+			t.Fatalf("configure %v: %s %v", args, out, err)
+		}
+		if data, err := os.ReadFile(local); err != nil || string(data) != original {
+			t.Fatalf("access.local = %q, %v", data, err)
+		}
+		if _, err := os.Stat(filepath.Join(f.home, ".cache/uv")); !os.IsNotExist(err) {
+			t.Fatalf("unconfirmed folder: %v", err)
+		}
+	}
+	out, err := f.unattended("configure", "--yes")
+	if err != nil || !strings.Contains(out, "Added ~/.cache/uv") {
+		t.Fatalf("apply proposals: %s %v", out, err)
+	}
+	if data, err := os.ReadFile(pin); err != nil || string(data) != "v-other\n" {
+		t.Fatalf("pin = %q, %v", data, err)
 	}
 }
 

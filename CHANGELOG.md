@@ -4,6 +4,10 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- `sxf configure` discovers dev-tool folders and revisits declined tools using the setup prompts. Confirmed choices stay in the Git-ignored `.sxf/config/access.local` and apply to new runs. Recorded runs keep their original access scope.
+
 ### Changed
 
 - Run the published installer from a Git repository root to install or upgrade that checkout in one command. It selects the latest verified release, sets up the shared `sxf` command, updates the pin and shipped skills, and runs repository configuration. Existing phase settings, roles, access settings, saved tool choices and other checkout pins are preserved. Shipped skill edits are overwritten. Outside a repository, the installer sets up the shared command.

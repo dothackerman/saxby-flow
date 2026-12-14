@@ -1,10 +1,10 @@
-# The folders of known dev-tools are found at install and kept on the machine
+# The folders of known dev-tools are found at install or configure and kept on the machine
 
 A Codex agent can write only in the folders that sxf passes to it. Package managers and build tools keep their caches in the home directory, so an agent that installs a dependency asks for an escalation each time (issue #66). The place of such a cache differs for each system and each user. The build cache of Go is `~/.cache/go-build` on Linux and `~/Library/Caches/go-build` on macOS.
 
 The agent access scope is written in two files in `.sxf/config/`. The file `access` is committed. It holds what is the same in every clone: variable names, and folders that the tooling of the repository itself needs. The file `access.local` is ignored by Git. It holds the folders of the known dev-tools on this machine, and the known dev-tools that the person declined.
 
-The installer fills `access.local`. At every install it looks for the marker files of the known dev-tools, such as `uv.lock` or `go.mod`, among the files that Git tracks. A marker file counts at any depth. It asks each tool that it finds for its folders, shows them, and writes them when the person confirms. It only adds entries.
+The installer and `sxf configure` fill `access.local`. They look for the marker files of known dev-tools, such as `uv.lock` or `go.mod`, among the files that Git tracks. A marker file counts at any depth. They ask each tool they find for its folders, show them, and write them when the person confirms. The installer skips declined tools. `sxf configure` revisits them and removes a saved decline when the person accepts that tool's folders.
 
 A run reads both files once from the checkout where it starts, and passes the union to its agents. A run finds no folders and creates none.
 
@@ -27,7 +27,7 @@ The installer does not read folders that Git ignores, so a lock file inside `nod
 
 No pull request shows the folders of the known dev-tools. The person at the machine confirms them.
 
-An entry stays when the repository stops using the tool, or when the tool moves its cache. The owner of the repository removes old entries. A tool that moves its cache gets the new folder at the next install.
+An entry stays when the repository stops using the tool, or when the tool moves its cache. The owner of the repository removes old entries. A tool that moves its cache can get the new folder at the next install or configuration.
 
 The installer creates a missing folder only after it showed the folder and the person confirmed. During a run, sxf warns about a missing folder and continues, because the Codex sandbox cannot create it. The agent then asks for an escalation, as it did before.
 
