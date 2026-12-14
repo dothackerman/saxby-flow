@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,7 +25,7 @@ func agentRead(args []string, hc hcClient, out *terminalOutput) error {
 	if depth >= 2 {
 		return errors.New("you have no sub-agents to inspect; ask your parent for help")
 	}
-	child, err := directAgent(ctx, hc, caller, record, args[0], false)
+	child, err := visibleAgent(ctx, hc, caller, record, depth, args[0])
 	if err != nil {
 		return err
 	}
@@ -37,6 +40,7 @@ func agentRead(args []string, hc hcClient, out *terminalOutput) error {
 	if err := json.Unmarshal([]byte(data), &result); err != nil {
 		return err
 	}
+	out.plain(fmt.Sprintf("Activity for %s (parent %s)", child.Labels["sxf-name"], child.parentName))
 	if !result.Complete {
 		out.plain("Activity may be incomplete.")
 	}
@@ -64,46 +68,128 @@ func agentWait(args []string, hc hcClient, out *terminalOutput) error {
 	if depth >= 2 {
 		return errors.New("you have no sub-agents to wait for; ask your parent for help")
 	}
-	children, err := directAgents(ctx, hc, caller, record, "")
+	children, err := visibleAgents(ctx, hc, caller, record, depth, "")
 	if err != nil {
 		return err
 	}
-	event, err := waitForDirectAgents(ctx, hc, caller, children, seconds)
+	event, err := waitForAgents(ctx, hc, children, seconds)
 	if err != nil {
 		return fmt.Errorf("could not wait for sub-agent activity: %w", err)
 	}
-	if event.Reason == "timeout" {
+	switch event.Reason {
+	case "none":
+		out.plain("No active sub-agents to wait for; current status follows.")
+	case "timeout":
 		out.plain("Timed out waiting for activity; current status follows.")
-	} else {
+	default:
 		out.plain("Sub-agent activity; current status follows.")
 	}
 	return agentStatus(nil, hc, out)
 }
 
-func waitForDirectAgents(ctx context.Context, hc hcClient, caller terminal, children map[string]terminal, seconds int) (waitResult, error) {
-	var live []terminal
-	moved := false
+func waitForAgents(ctx context.Context, hc hcClient, children map[string]visibleSubAgent, seconds int) (waitResult, error) {
+	var addresses []string
 	for _, child := range children {
-		if child.State == "live" {
-			live = append(live, child)
-			moved = moved || child.Parent != caller.Address
+		state := child.Status.State
+		if child.State != "live" || (state != "working" && child.taskState() == taskReported) {
+			continue
 		}
-	}
-	if !moved {
-		return hc.wait(ctx, caller.Address, time.Duration(seconds)*time.Second, true)
-	}
-	for _, child := range live {
-		if child.Status.State != "working" {
+		if state != "working" && state != "" {
 			return waitResult{Reason: "status"}, nil
 		}
+		addresses = append(addresses, child.Address)
 	}
-	for i := range seconds {
-		event, err := hc.wait(ctx, live[i%len(live)].Address, time.Second, false)
-		if err != nil || event.Reason != "timeout" {
-			return event, err
+	timeout := time.Duration(seconds) * time.Second
+	switch len(addresses) {
+	case 0:
+		return waitResult{Reason: "none"}, nil
+	case 1:
+		return hc.wait(ctx, addresses[0], timeout, false)
+	}
+	type observation struct {
+		event waitResult
+		err   error
+	}
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	observed := make(chan observation)
+	for _, address := range addresses {
+		go func() {
+			event, err := hc.wait(waitCtx, address, timeout, false)
+			observed <- observation{event, err}
+		}()
+	}
+	result := observation{event: waitResult{Reason: "timeout"}}
+	for range addresses {
+		next := <-observed
+		if result.err == nil && result.event.Reason == "timeout" && (next.err != nil || next.event.Reason != "timeout") {
+			result = next
+			cancel()
 		}
 	}
-	return waitResult{Reason: "timeout"}, nil
+	return result.event, result.err
+}
+
+type visibleSubAgent struct {
+	terminal
+	parentName string
+}
+
+func visibleAgent(ctx context.Context, hc hcClient, caller terminal, record *runRecord, depth int, name string) (visibleSubAgent, error) {
+	children, err := visibleAgents(ctx, hc, caller, record, depth, name)
+	if err != nil {
+		return visibleSubAgent{}, err
+	}
+	child, ok := children[name]
+	if !ok {
+		return visibleSubAgent{}, errors.New("no unique current sub-agent by that name within your scope")
+	}
+	if child.State == "live" {
+		if err := verifyCurrentSubAgent(ctx, hc, record, child.terminal); err != nil {
+			return visibleSubAgent{}, err
+		}
+	}
+	return child, nil
+}
+
+func visibleAgents(ctx context.Context, hc hcClient, caller terminal, record *runRecord, depth int, name string) (map[string]visibleSubAgent, error) {
+	parentName, directName := caller.Labels["sxf-name"], name
+	if depth == 0 {
+		parentName, directName = "lead agent", ""
+	}
+	direct, err := directAgents(ctx, hc, caller, record, directName)
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[string]visibleSubAgent, len(direct))
+	for childName, child := range direct {
+		if name == "" || childName == name {
+			visible[childName] = visibleSubAgent{child, parentName}
+		}
+	}
+	if depth == 0 {
+		for childName, child := range direct {
+			nested, err := directAgents(ctx, hc, child, record, name)
+			if err != nil {
+				return nil, err
+			}
+			for nestedName, investigator := range nested {
+				if _, exists := visible[nestedName]; exists {
+					return nil, errors.New("ambiguous sub-agent; ask for recovery")
+				}
+				visible[nestedName] = visibleSubAgent{investigator, childName}
+			}
+		}
+	}
+	ids := make(map[string]bool, len(visible))
+	for _, child := range visible {
+		id := child.agentID()
+		if ids[id] {
+			return nil, errors.New("ambiguous sub-agent; ask for recovery")
+		}
+		ids[id] = true
+	}
+	return visible, nil
 }
 
 func directAgent(ctx context.Context, hc hcClient, caller terminal, record *runRecord, name string, requireLive bool) (terminal, error) {
@@ -114,6 +200,11 @@ func directAgent(ctx context.Context, hc hcClient, caller terminal, record *runR
 	child, ok := children[name]
 	if !ok || name == "" || requireLive && child.State != "live" {
 		return terminal{}, errors.New("no unique current direct sub-agent by that name; ask your parent to coordinate other agents")
+	}
+	if child.State == "live" {
+		if err := verifyCurrentSubAgent(ctx, hc, record, child); err != nil {
+			return terminal{}, err
+		}
 	}
 	return child, nil
 }
@@ -134,14 +225,14 @@ func directAgents(ctx context.Context, hc hcClient, caller terminal, record *run
 		if err != nil {
 			return nil, err
 		}
-		if !child.matchesAttempt(record) || child.Labels[labelPhase] == "" || child.Labels["sxf-parent-id"] != parentID || child.Labels["sxf-agent-id"] == "" {
+		if !child.matchesAttempt(record) || child.Labels[labelPhase] == "" || child.Labels["sxf-parent-id"] != parentID || child.Labels["sxf-agent-id"] == "" || child.agentID() == "lead" || !agentNamePattern.MatchString(child.Labels["sxf-name"]) {
 			continue
 		}
 		oldParent, err := hc.get(ctx, child.Parent)
 		if err != nil {
 			return nil, fmt.Errorf("cannot inspect sub-agent parent; ask for recovery: %w", err)
 		}
-		if oldParent.agentID() != parentID || !oldParent.matchesAttempt(record) || (oldParent.State == "live" && oldParent.Address != caller.Address) || (oldParent.State != "live" && !oldParent.lost()) {
+		if oldParent.agentID() != parentID || !oldParent.matchesAttempt(record) || (oldParent.Address != caller.Address && !oldParent.lost()) {
 			return nil, errors.New("sub-agent parent relationship needs recovery; ask your parent for help")
 		}
 		childName := child.Labels["sxf-name"]
@@ -168,24 +259,26 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 	if depth >= 2 {
 		return errors.New("you have no sub-agents to inspect; ask your parent for help")
 	}
-	chosen, err := directAgents(ctx, hc, caller, record, "")
+	chosen, err := visibleAgents(ctx, hc, caller, record, depth, "")
 	if err != nil {
 		return err
 	}
 	if len(chosen) == 0 {
-		out.plain("No direct sub-agents.")
+		out.plain("No sub-agents.")
 	}
-	for _, child := range chosen {
+	for _, name := range slices.Sorted(maps.Keys(chosen)) {
+		child := chosen[name]
 		state := child.Status.State
 		if child.State != "live" {
 			state = "exited"
 		} else if state == "" || state == "done" {
 			state = "idle"
 		}
-		line := child.Labels["sxf-name"] + ": " + state
+		line := name + ": " + state
 		if task := child.Labels[labelTask]; task != "" {
 			line += " (task " + task + ")"
 		}
+		line += " (parent " + child.parentName + ")"
 		if outcome := child.Labels["sxf-outcome"]; outcome != "" {
 			if child.Labels["sxf-report-state"] == "preparing" {
 				line += "\nReport (submission unconfirmed): " + outcome
@@ -200,6 +293,89 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 		}
 		out.plain(line)
 	}
+	return nil
+}
+
+func sendAgentMessage(args []string, hc hcClient, out *terminalOutput) error {
+	var to string
+	var reply bool
+	if len(args) > 0 {
+		switch args[0] {
+		case "--to":
+			if len(args) < 2 || !agentNamePattern.MatchString(args[1]) {
+				return errors.New("--to requires a sub-agent name")
+			}
+			to, args = args[1], args[2:]
+		case "--lead":
+			reply, args = true, args[1:]
+		}
+	}
+	if len(args) > 0 && strings.HasPrefix(args[0], "--") && args[0] != "--" && args[0] != "--stdin" {
+		return fmt.Errorf("unknown message option %q; put -- before a literal message that starts with --", args[0])
+	}
+	message, err := agentMessage(args, os.Stdin, true)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	caller, record, depth, parent, err := resolveCaller(ctx, hc)
+	if err != nil {
+		return err
+	}
+	if depth == 0 && to == "" {
+		return errors.New("use sxf agent message --to NAME to contact a sub-agent")
+	}
+	if depth != 0 && to != "" {
+		return errors.New("only the lead can use sxf agent message --to NAME")
+	}
+	recipient, destination := parent, "your parent"
+	name := caller.Labels["sxf-name"]
+	text := fmt.Sprintf("Sub-agent %s update:\n%s", name, message)
+	switch {
+	case to != "":
+		child, err := visibleAgent(ctx, hc, caller, record, depth, to)
+		if err != nil {
+			return err
+		}
+		recipient, destination = child.terminal, child.Labels["sxf-name"]
+		text = "Lead agent question:\n" + message + "\n\nReply with `sxf agent message --lead 'your reply'`."
+	case reply:
+		recipient, err = currentLead(ctx, hc, record)
+		if err != nil {
+			return err
+		}
+		destination = "the lead"
+		text = fmt.Sprintf("Sub-agent %s reply to the lead:\n%s", name, message)
+	}
+	if recipient.State != "live" {
+		return fmt.Errorf("cannot deliver message to %s because the terminal has exited", destination)
+	}
+	if recipient.agentID() != "lead" {
+		switch recipient.taskState() {
+		case taskSubmitted, taskReported:
+		default:
+			return fmt.Errorf("cannot deliver message to %s until the assignment has been submitted", destination)
+		}
+		switch recipient.Status.State {
+		case "idle", "done", "working":
+		default:
+			return fmt.Errorf("cannot deliver message to %s until the agent is ready", destination)
+		}
+	}
+	current, err := loadRunRecord(record.Checkout, invocation{Kind: record.Kind, Issue: record.Issue})
+	if err != nil {
+		return err
+	}
+	if current == nil || current.Completed || !caller.matchesAttempt(current) {
+		return errors.New("this agent belongs to a missing or stale run or phase")
+	}
+	if err := hc.send(ctx, recipient.Address, text); err != nil {
+		if classifySend(err) == sendUncertain {
+			return fmt.Errorf("message delivery to %s is uncertain; check activity before retrying: %w", destination, err)
+		}
+		return fmt.Errorf("could not deliver message to %s: %w", destination, err)
+	}
+	out.plain(fmt.Sprintf("Message submitted to %s. Check activity for a response.", destination))
 	return nil
 }
 

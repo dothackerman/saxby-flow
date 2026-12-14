@@ -44,7 +44,7 @@ func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
 		canDelegate   bool
 		wantRolesLine string
 	}{
-		{"lead", map[string]string{"done": "done", "blocked": "block"}, true, "Configured roles: reviewer"},
+		{"lead", map[string]string{"done": "done", "blocked": "block", "message": "--to name"}, true, "Configured roles: reviewer"},
 		{"t1", reportsToParent, true, ""},
 		{"t2", reportsToParent, false, ""},
 	} {
@@ -66,7 +66,9 @@ func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
 			for line := range strings.SplitSeq(commands, "\n") {
 				name, description, _ := strings.Cut(strings.TrimSpace(line), " ")
 				target := "phase"
-				if _, direct := directCommands[name]; direct {
+				if tc.caller == "lead" && (name == "wait" || name == "status" || name == "read" || name == "message") {
+					target = "either depth"
+				} else if _, direct := directCommands[name]; direct {
 					target = "direct sub-agent"
 				} else if tc.caller != "lead" {
 					target = "parent"
@@ -118,6 +120,31 @@ func TestAgentHelpAliases(t *testing.T) {
 				t.Errorf("%s: help form %v = %q, want %q", caller, alias, got, help)
 			}
 		}
+	}
+}
+
+func TestAgentContactAndInspectionHelpByDepth(t *testing.T) {
+	hc, _ := nestedDelegationFixture(t)
+	for _, tc := range []struct {
+		caller, inspect, message, forbidden string
+	}{
+		{"lead", "either depth", "message --to NAME", "message --lead"},
+		{"t1", "direct sub-agents", "message --lead", "message --to NAME"},
+		{"t2", "no sub-agents to inspect", "message --lead", "message --to NAME"},
+	} {
+		t.Run(tc.caller, func(t *testing.T) {
+			t.Setenv("HC_TERMINAL_ID", tc.caller)
+			for _, command := range []string{"status", "wait", "read"} {
+				help := agentHelpText(t, hc, command, "--help")
+				if !strings.Contains(help, tc.inspect) {
+					t.Errorf("%s help missing %q: %s", command, tc.inspect, help)
+				}
+			}
+			help := agentHelpText(t, hc, "message", "--help")
+			if !strings.Contains(help, tc.message) || strings.Contains(help, tc.forbidden) {
+				t.Errorf("message help missing %q or includes %q: %s", tc.message, tc.forbidden, help)
+			}
+		})
 	}
 }
 
@@ -458,8 +485,8 @@ func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
 		t.Fatalf("read activity: %v", err)
 	}
 	t.Setenv("HC_TERMINAL_ID", "lead")
-	if _, err := runAgentCommand([]string{"agent", "read", "reviewer-2"}, hc.client(), discardOutput()); err == nil {
-		t.Fatal("lead inspected a grandchild")
+	if _, err := runAgentCommand([]string{"agent", "read", "reviewer-2"}, hc.client(), discardOutput()); err != nil {
+		t.Fatalf("lead could not inspect investigator: %v", err)
 	}
 	sent := hc.sent("revived-parent")
 	if len(sent) != 1 || !strings.Contains(sent[0], "coverage: all files") {
