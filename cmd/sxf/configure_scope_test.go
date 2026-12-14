@@ -4,6 +4,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -28,14 +30,21 @@ func TestBuiltCLIConfigureUpdatesFreshRunScopeOnly(t *testing.T) {
 	gitTest(t, r.root, "push", "origin", "main", "HEAD:refs/heads/issue-7")
 
 	original := realTempDir(t)
-	put(t, filepath.Join(r.root, ".sxf/config/access.local"), "[folders]\n"+original+"\n", 0o644)
+	local := filepath.Join(r.root, ".sxf/config/access.local")
+	previousChoices := "[folders]\n" + original + "\n[declined]\nuv\n"
+	put(t, local, previousChoices, 0o644)
 	configured := filepath.Join(r.home, "uv-cache")
-	runCLI := func(args ...string) {
-		t.Helper()
+	run := func(args ...string) (string, error) {
 		cmd := exec.CommandContext(t.Context(), r.v1, args...)
 		cmd.Dir = r.root
 		cmd.Env = append(hcEnvironment("sxf-test", r.home), "HOME="+r.home, "PATH="+r.bin+string(os.PathListSeparator)+os.Getenv("PATH"), "SXF_TEST_HC_SOCKET="+r.socket)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	runCLI := func(args ...string) {
+		t.Helper()
+		if out, err := run(args...); err != nil {
 			t.Fatalf("sxf %q: %s: %v", args, out, err)
 		}
 	}
@@ -65,8 +74,19 @@ func TestBuiltCLIConfigureUpdatesFreshRunScopeOnly(t *testing.T) {
 
 	put(t, filepath.Join(r.root, "nested/uv.lock"), "", 0o644)
 	gitTest(t, r.root, "add", "nested/uv.lock")
+	put(t, filepath.Join(r.bin, "uv"), "#!/bin/sh\nexit 3\n", 0o755)
+	if out, err := run("configure"); err == nil || !strings.Contains(out, "uv (nested/uv.lock): cache query failed") ||
+		!strings.Contains(out, "run sxf configure") || strings.Contains(out, "[all/choose/none]") {
+		t.Fatalf("unattended configuration with a failed query: %s %v", out, err)
+	}
+	if choices, err := os.ReadFile(local); err != nil || string(choices) != previousChoices {
+		t.Fatalf("choices after failure: %q %v", choices, err)
+	}
 	put(t, filepath.Join(r.bin, "uv"), "#!/bin/sh\n[ \"$*\" = 'cache dir' ] || exit 1\nprintf '%s\\n' \"$HOME/uv-cache\"\n", 0o755)
 	runCLI("configure", "--yes")
+	if choices, err := os.ReadFile(local); err != nil || string(choices) != "[folders]\n"+original+"\n~/uv-cache\n[declined]\n" {
+		t.Fatalf("choices after retry: %q %v", choices, err)
+	}
 
 	r.hc.expect(turnEnds("t2", "done").label("verdict", "done"))
 	runCLI("ticket", "7", "--resume", "review")

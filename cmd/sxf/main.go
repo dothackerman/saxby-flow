@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"time"
@@ -88,12 +89,18 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 			if err := checkConfigureCheckout(ctx, dir); err != nil {
 				return err
 			}
-			return configureDevTools(ctx, dir, yes, noInput, true, out)
-		}
-		if err := installCheckout(ctx, dir, args, upgrade, out); err != nil {
+		} else if err := installCheckout(ctx, dir, args, upgrade, out); err != nil {
 			return err
 		}
-		return configureDevTools(ctx, dir, yes, noInput, false, out)
+		if err := configureDevTools(ctx, dir, yes, noInput, configuring, out); err != nil {
+			incomplete := fmt.Errorf("optional dev-tool configuration is incomplete\n%w\nAfter fixing the problems above, run sxf configure from the repository root", err)
+			if configuring {
+				return incomplete
+			}
+			out.plain("Repository installation succeeded.")
+			out.plainError(incomplete)
+		}
+		return nil
 	}
 	inv, err := parseArgs(args)
 	if err != nil {

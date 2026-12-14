@@ -59,7 +59,7 @@ Review the setup report for the paths to stage, commit and push. Include the new
 
 If a required checkout change fails, setup restores the previous files. Correct the path or setting named in the error and rerun the published installer from the repository root. For an invalid pin, restore a file containing a valid release tag, for example from Git. A v0.3.0 checkout can start without a pin.
 
-If the installer was interrupted, rerunning it restores the previous checkout before it checks the pin or attempts an upgrade. If recovery reports that it stopped, keep the recovery directory named in the error, correct the reported problem and rerun the installer. Recovery files live in Git's metadata for that worktree and are removed when setup finishes. Wait for any other installer working in that checkout to finish before retrying.
+If the installer was interrupted, rerunning it restores the previous checkout before it checks the pin or attempts an upgrade. If recovery reports that it stopped, keep the recovery directory named in the error, correct the reported problem and rerun the installer. Recovery files live in Git's metadata for that worktree and are removed when setup finishes. Keep the worktree and its Git metadata on the same filesystem so setup can move files atomically. Wait for any other installer working in that checkout to finish before retrying.
 
 If setup reports that the checkout upgrade completed and a dev-tool needs attention, fix the reported problem and run `sxf configure`.
 
@@ -68,6 +68,8 @@ The shared command uses the nearest `.sxf/version` from any subfolder or linked 
 ## Configure dev-tool folders
 
 Run `sxf configure` from the root of a configured checkout after adding a tracked dev-tool marker or to reconsider a previous decline. It uses the setup prompts and saves confirmed choices in `.sxf/config/access.local`. Accepting a previously declined tool removes its decline. To remove an accepted folder, edit `[folders]` in that file.
+
+Setup reports saved choices and explains how to fix tool query errors, invalid folders, creation failures and save errors. Installation and upgrade still succeed, so you can commit and push the checkout changes. After correcting the reported problem, run `sxf configure` to finish setup. Those errors cause `sxf configure` to exit with a nonzero status so scripts can detect incomplete configuration. Failed choices leave existing folders and declines in place.
 
 Use `sxf configure --no-input` to preview proposals or `sxf configure --yes` to accept them all, including proposals for previously declined tools. Without a terminal and without `--yes`, the command previews proposals and saves no choices. A new run reads the updated local access scope. A recorded run retains the scope it started with.
 
