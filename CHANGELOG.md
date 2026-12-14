@@ -4,6 +4,10 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- `sxf configure` discovers dev-tool folders and revisits declined tools using the setup prompts. Confirmed choices stay in the Git-ignored `.sxf/config/access.local` and apply to new runs. Recorded runs keep their original access scope.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

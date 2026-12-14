@@ -145,7 +145,7 @@ func ensureReleaseEntry(path string) error {
 }
 
 func selectRelease(args []string) error {
-	if len(args) == 0 || args[0] == "agent" || args[0] == "agent-env" || args[0] == codexWatcherCommand || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+	if len(args) == 0 || args[0] == "agent" || args[0] == "agent-env" || args[0] == codexWatcherCommand || args[0] == "configure" || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		return nil
 	}
 	dir, err := os.Getwd()
