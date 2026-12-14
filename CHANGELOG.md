@@ -10,6 +10,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Changed
 
+- `sxf agent --help` lists the available commands at each agent depth. The lead alone can list and use configured roles. In first-level sub-agent launches, replace `--role` with both `--model` and `--effort`. Both levels of sub-agents receive the same reporting instructions. ([#101](https://github.com/dothackerman/saxby-flow/issues/101))
 - Fresh `sxf ticket` and `sxf spec` starts check native GitHub relationships before preparing a run. Use `spec` for any issue with sub-issues, including closed sub-issues, and `ticket` for an issue with none. sxf prints the correct command if the workflow does not match. A ticket with a parent runs individually after a warning. Both forms of resume keep the recorded workflow when a local record exists. ([#92](https://github.com/dothackerman/saxby-flow/issues/92))
 - Run the published installer from a Git repository root to install or upgrade that checkout in one command. It selects the latest verified release, sets up the shared `sxf` command, updates the pin and shipped skills, and runs repository configuration. Existing phase settings, roles, access settings, saved tool choices and other checkout pins are preserved. Shipped skill edits are overwritten. Outside a repository, the installer sets up the shared command.
 

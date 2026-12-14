@@ -721,7 +721,7 @@ func TestAgentReportsAndDepthLimitAfterTreeRevival(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HC_TERMINAL_ID", "t6")
-	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "third"}, l.hc.client(), discardOutput()); err == nil || !strings.Contains(err.Error(), "parent") {
+	if _, err := runAgentCommand([]string{"agent", "start", "--model", "gpt-test", "--effort", "high", "third"}, l.hc.client(), discardOutput()); err == nil || !strings.Contains(err.Error(), "delegation is disabled for this agent") {
 		t.Fatalf("depth 3: %v", err)
 	}
 	if _, err := runAgentCommand([]string{"agent", "blocked", "investigation needs input"}, l.hc.client(), discardOutput()); err != nil {

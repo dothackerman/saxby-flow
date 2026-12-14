@@ -252,7 +252,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 			gitTest(t, r.root, "worktree", "add", "--detach", ticket)
 			for i, parent := range []string{tc.lead, tc.first} {
 				r.hc.expect(startsIdle([]string{tc.first, tc.second}[i]))
-				cmd := exec.Command(r.older, "agent", "start", "--role", "reviewer", "--cwd", ticket, "review changes")
+				cmd := exec.Command(r.older, "agent", "start", "--model", "gpt-old", "--effort", "high", "--cwd", ticket, "review changes")
 				cmd.Dir = r.worktree
 				cmd.Env = append(os.Environ(), "HOME="+r.home, "XDG_DATA_HOME="+filepath.Join(r.home, "data"), "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID="+parent, "SXF_TEST_HC_SOCKET="+r.socket)
 				if out, err := cmd.CombinedOutput(); err != nil {

@@ -74,35 +74,58 @@ func agentMessage(args []string, input io.Reader, required bool) (string, error)
 	return inline, nil
 }
 
+const (
+	agentStatusDescription = "List direct sub-agent status and reports."
+	agentReadDescription   = "Read recent activity of a direct sub-agent."
+)
+
 func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 	if len(args) == 0 || (len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")) {
 		_, record, depth, _, err := resolveCaller(context.Background(), hc)
 		if err != nil {
 			return err
 		}
+		out.plain("usage: sxf agent <command> [options]\n\nAvailable commands:")
 		if depth == 0 {
-			out.plain("Report the phase verdict with sxf agent done or sxf agent blocked.")
+			out.plain(`  done     Report the phase as done.
+  blocked  Report the phase as blocked.`)
 		} else {
-			out.plain("Report to your parent with sxf agent done or sxf agent blocked; send a progress update with sxf agent message.")
+			out.plain(`  done     Report completion to your parent.
+  blocked  Report a blocker to your parent.
+  message  Send a progress update to your parent.`)
 		}
-		if depth == 2 {
-			out.plain("Ask your parent for help with additional delegation. Use sxf agent <operation> --help for usage.")
-			return nil
+		if canDelegate(depth) {
+			out.plain(`  start    Start a direct sub-agent.
+  send     Send a follow-up to a direct sub-agent.
+  wait     Wait for direct sub-agent activity.
+  status   ` + agentStatusDescription + "\n  read     " + agentReadDescription)
 		}
-		out.plain("Delegate with sxf agent start; follow up with sxf agent send NAME. Use sxf agent wait, status and read to inspect direct sub-agents. Use sxf agent <operation> --help for usage.")
-		var roles []string
-		for _, role := range record.Phase.Roles {
-			roles = append(roles, role.Name)
+		if canUseRoles(depth) {
+			var roles []string
+			for _, role := range record.Phase.Roles {
+				roles = append(roles, role.Name)
+			}
+			if len(roles) == 0 {
+				roles = append(roles, "none")
+			}
+			out.plain("\nConfigured roles: " + strings.Join(roles, ", "))
 		}
-		if len(roles) == 0 {
-			out.plain("Configured roles: none")
-		} else {
-			out.plain("Configured roles: " + strings.Join(roles, ", "))
-		}
+		out.plain("\nUse sxf agent <command> --help for usage.")
 		return nil
 	}
 	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") && args[0] == "start" {
-		out.plain("usage: sxf agent start (--role ROLE | --model MODEL --effort EFFORT) [--name NAME] [--cwd DIRECTORY] (task | --stdin)\nTasks are limited to 32,768 UTF-8 bytes.")
+		_, _, depth, _, err := resolveCaller(context.Background(), hc)
+		selection := "--model MODEL --effort EFFORT"
+		switch {
+		case err != nil:
+			out.plain("Run this command in an agent terminal to check available launch options.")
+		case !canDelegate(depth):
+			out.plain(agentDelegationDisabled)
+			return nil
+		case canUseRoles(depth):
+			selection = "(--role ROLE | " + selection + ")"
+		}
+		out.plain("usage: sxf agent start " + selection + " [--name NAME] [--cwd DIRECTORY] (task | --stdin)\nTasks are limited to 32,768 UTF-8 bytes.")
 		return nil
 	}
 	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") && (args[0] == "done" || args[0] == "blocked") {
@@ -118,9 +141,9 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		case "wait":
 			out.plain("usage: sxf agent wait [--timeout SECONDS]\nWait for direct sub-agent activity and show current status and reports.")
 		case "status":
-			out.plain("usage: sxf agent status\nList direct sub-agent status and reports.")
+			out.plain("usage: sxf agent status\n" + agentStatusDescription)
 		case "read":
-			out.plain("usage: sxf agent read NAME\nRead recent activity of a direct sub-agent.")
+			out.plain("usage: sxf agent read NAME\n" + agentReadDescription)
 		default:
 			return errors.New("unknown operation; see sxf agent --help")
 		}
