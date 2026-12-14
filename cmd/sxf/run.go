@@ -111,7 +111,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		}
 		run.EnvNames = record.EnvNames
 		run.Worktrees = record.WritableFolders[0]
-		if inv.Phase == "" {
+		if inv.Phase == "" && !record.Completed {
 			i, err := phaseIndex(phases, record.Phase.Name)
 			if err != nil {
 				return fmt.Errorf("%w; restore the phase in the workflow or restart an available phase with --resume <phase>", unnamedPhase(err, config))
@@ -135,6 +135,10 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		out.say("phase %s: %s", p.Name, strings.Join(settings, ", "))
 	}
 	supervisor := newPhaseSupervisor(hc, out, pause)
+	var previousRunID, previousAttempt string
+	if record != nil {
+		previousRunID, previousAttempt = record.RunID, record.Attempt
+	}
 	if record == nil || !inv.Resume {
 		id, err := newIdentity()
 		if err != nil {
@@ -148,16 +152,26 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err != nil {
 			return err
 		}
+		if previousAttempt != "" {
+			lock, err := lockAgentPhase(run.GitDir, previousRunID, previousAttempt)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = lock.Close() }()
+		}
 		record.Phase, record.Attempt, record.Completed = p, attempt, false
 		if err := saveRunRecord(root, inv, record); err != nil {
 			return err
 		}
+		previousRunID, previousAttempt = record.RunID, attempt
 		labels[labelRunID], labels[labelAttempt] = record.RunID, attempt
 		labels["sxf-checkout"], labels["sxf-kind"] = root, inv.Kind
 		return nil
 	}
 	lead := ""
-	if inv.Resume && inv.Phase == "" {
+	if inv.Resume && inv.Phase == "" && record.Completed {
+		start = len(phases)
+	} else if inv.Resume && inv.Phase == "" {
 		start, lead, err = supervisor.resumePoint(ctx, run, phases)
 		if err != nil {
 			if _, incomplete := errors.AsType[*resumeReport](err); incomplete {

@@ -12,6 +12,32 @@ import (
 	"time"
 )
 
+func coordinationCLI(t *testing.T, hc *fakeHC) func(string, ...string) (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "sxf")
+	buildSxf(t, binary)
+	socket := hc.serveCLI(t, dir)
+	return func(caller string, args ...string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), binary, append([]string{"agent"}, args...)...)
+		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "SXF_TEST_HC_SOCKET=" + socket, "GORACE=atexit_sleep_ms=0", "HC_TERMINAL_ID=" + caller}
+		output, err := cmd.CombinedOutput()
+		return string(output), err
+	}
+}
+
+func requireCoordinationOutput(t *testing.T, output string, err error, parts ...string) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("agent command: %v\n%s", err, output)
+	}
+	for _, part := range parts {
+		if !strings.Contains(output, part) {
+			t.Errorf("agent output missing %q:\n%s", part, output)
+		}
+	}
+}
+
 func TestAgentReportRejectsConflictingMessageSources(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "sxf")
 	buildSxf(t, binary)
@@ -32,6 +58,8 @@ func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
 		"wait":   "activity",
 		"status": "report",
 		"read":   "recent",
+		"stop":   "cancel",
+		"remove": "confirmed failures",
 	}
 	reportsToParent := map[string]string{
 		"done":    "complet",
@@ -44,7 +72,7 @@ func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
 		canDelegate   bool
 		wantRolesLine string
 	}{
-		{"lead", map[string]string{"done": "done", "blocked": "block"}, true, "Configured roles: reviewer"},
+		{"lead", map[string]string{"done": "done", "blocked": "block", "message": "--to name"}, true, "Configured roles: reviewer"},
 		{"t1", reportsToParent, true, ""},
 		{"t2", reportsToParent, false, ""},
 	} {
@@ -66,7 +94,9 @@ func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
 			for line := range strings.SplitSeq(commands, "\n") {
 				name, description, _ := strings.Cut(strings.TrimSpace(line), " ")
 				target := "phase"
-				if _, direct := directCommands[name]; direct {
+				if tc.caller == "lead" && (name == "wait" || name == "status" || name == "read" || name == "stop" || name == "remove" || name == "message") {
+					target = "either depth"
+				} else if _, direct := directCommands[name]; direct {
 					target = "direct sub-agent"
 				} else if tc.caller != "lead" {
 					target = "parent"
@@ -118,6 +148,45 @@ func TestAgentHelpAliases(t *testing.T) {
 				t.Errorf("%s: help form %v = %q, want %q", caller, alias, got, help)
 			}
 		}
+	}
+}
+
+func TestAgentContactAndInspectionHelpByDepth(t *testing.T) {
+	hc, _ := nestedDelegationFixture(t)
+	for _, tc := range []struct {
+		caller, inspect, message, forbidden string
+	}{
+		{"lead", "either depth", "message --to NAME", "message --lead"},
+		{"t1", "direct sub-agents", "message --lead", "message --to NAME"},
+		{"t2", "no sub-agents to inspect", "message --lead", "message --to NAME"},
+	} {
+		t.Run(tc.caller, func(t *testing.T) {
+			t.Setenv("HC_TERMINAL_ID", tc.caller)
+			for _, command := range []string{"status", "wait", "read"} {
+				help := agentHelpText(t, hc, command, "--help")
+				if !strings.Contains(help, tc.inspect) {
+					t.Errorf("%s help missing %q: %s", command, tc.inspect, help)
+				}
+			}
+			stopScope := tc.inspect
+			if tc.caller == "t2" {
+				stopScope = "no sub-agents to stop"
+			}
+			if help := agentHelpText(t, hc, "stop", "--help"); !strings.Contains(help, stopScope) {
+				t.Errorf("stop help missing %q: %s", stopScope, help)
+			}
+			removeScope := tc.inspect
+			if tc.caller == "t2" {
+				removeScope = "no sub-agents to remove"
+			}
+			if help := agentHelpText(t, hc, "remove", "--help"); !strings.Contains(help, removeScope) {
+				t.Errorf("remove help missing %q: %s", removeScope, help)
+			}
+			help := agentHelpText(t, hc, "message", "--help")
+			if !strings.Contains(help, tc.message) || strings.Contains(help, tc.forbidden) {
+				t.Errorf("message help missing %q or includes %q: %s", tc.message, tc.forbidden, help)
+			}
+		})
 	}
 }
 
@@ -196,6 +265,7 @@ func TestLeadCanReportDone(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	gitTest(t, root, "init")
 	inv := invocation{Kind: "ticket", Issue: "7"}
 	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}}, Attempt: "fedcba9876543210fedcba9876543210"}
 	if err := saveRunRecord(root, inv, record); err != nil {
@@ -286,6 +356,7 @@ func TestLeadReportRejectsStaleAndUnrelatedCallers(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		gitTest(t, root, "init")
 		record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: runID, Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}}, Attempt: "fedcba9876543210fedcba9876543210"}
 		if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
 			t.Fatal(err)
@@ -324,11 +395,11 @@ func TestBuiltAgentReportsThroughRecordedHerdrReplies(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	gitTest(t, root, "init")
 	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}}, Attempt: "fedcba9876543210fedcba9876543210"}
 	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
 		t.Fatal(err)
 	}
-	hc, socket := serveAgentCLI(t, dir, record, root)
 	for _, tc := range []struct {
 		name    string
 		args    []string
@@ -340,6 +411,8 @@ func TestBuiltAgentReportsThroughRecordedHerdrReplies(t *testing.T) {
 		{"limit", []string{"done", "--stdin"}, strings.Repeat("é", 16384), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			hc, socket := serveAgentCLI(t, dir, record, root)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binary, append([]string{"agent"}, tc.args...)...)
@@ -458,8 +531,8 @@ func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
 		t.Fatalf("read activity: %v", err)
 	}
 	t.Setenv("HC_TERMINAL_ID", "lead")
-	if _, err := runAgentCommand([]string{"agent", "read", "reviewer-2"}, hc.client(), discardOutput()); err == nil {
-		t.Fatal("lead inspected a grandchild")
+	if _, err := runAgentCommand([]string{"agent", "read", "reviewer-2"}, hc.client(), discardOutput()); err != nil {
+		t.Fatalf("lead could not inspect investigator: %v", err)
 	}
 	sent := hc.sent("revived-parent")
 	if len(sent) != 1 || !strings.Contains(sent[0], "coverage: all files") {

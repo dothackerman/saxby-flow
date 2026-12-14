@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,26 +85,32 @@ func (f *fakeHC) serveCLI(t *testing.T, binDir string) string {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		var requests sync.WaitGroup
+		defer requests.Wait()
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			var args []string
-			if err := json.NewDecoder(conn).Decode(&args); err != nil {
-				_ = conn.Close()
-				continue
-			}
-			out, callErr := f.exec(context.Background(), "", "hc", args...)
-			reply := hcBridgeReply{Output: out}
-			if callErr != nil {
-				reply.Exit, reply.Error = 1, callErr.Error()
-				if exit, ok := errors.AsType[*exec.ExitError](callErr); ok {
-					reply.Exit = exit.ExitCode()
+			requests.Go(func() {
+				defer func() { _ = conn.Close() }()
+				var args []string
+				if err := json.NewDecoder(conn).Decode(&args); err != nil {
+					return
 				}
-			}
-			_ = json.NewEncoder(conn).Encode(reply)
-			_ = conn.Close()
+				out, callErr := f.exec(context.Background(), "", "hc", args...)
+				reply := hcBridgeReply{Output: out}
+				if callErr != nil {
+					reply.Exit, reply.Error = 1, callErr.Error()
+					if exit, ok := errors.AsType[*exec.ExitError](callErr); ok {
+						reply.Exit = exit.ExitCode()
+						if len(exit.Stderr) > 0 {
+							reply.Error = string(exit.Stderr)
+						}
+					}
+				}
+				_ = json.NewEncoder(conn).Encode(reply)
+			})
 		}
 	}()
 	t.Cleanup(func() { _ = listener.Close(); <-done; _ = os.RemoveAll(socketDir) })
@@ -449,7 +456,38 @@ func TestRecordHC(t *testing.T) {
 		rc.do(c...)
 	}
 	recordLostTerminals(rc, lead, sub)
+	recordFailureEvidence(rc)
 	rc.write()
+}
+
+func recordFailureEvidence(rc *recorder) {
+	lead := rc.spawn(append([]string{"--no-parent", "--cwd", rc.work, "--name", "sxfprobe-notice-lead"}, program(report("idle"), "stty -echo", "cat")...)...)
+	parent := rc.spawn(append([]string{"--parent", lead, "--cwd", rc.work, "--name", "sxfprobe-notice-parent"}, program(report("idle"), "stty -echo", "cat")...)...)
+	reason := "Model example is not supported"
+	status := report("error:msg=" + base64.StdEncoding.EncodeToString([]byte(reason)))
+	errored := rc.spawn(append([]string{"--parent", parent, "--cwd", rc.work, "--name", "sxfprobe-error", "--label", "sxf-probe=removal"}, program(status)...)...)
+	rc.do("wait", errored, "--timeout", "10", "--json")
+	var term terminal
+	if err := json.Unmarshal([]byte(rc.do("get", errored, "--json")), &term); err != nil || term.Status.Msg != reason {
+		rc.t.Fatalf("harness rejection not reported: %+v, %v", term.Status, err)
+	}
+	child := rc.spawn("--parent", lead, "--cwd", rc.work, "--name", "sxfprobe-unreported", "--", "sh", "-c", "sleep 1; exit 0")
+	rc.do("wait", child, "--timeout", "10", "--json")
+	for _, recipient := range []struct{ address, want, other string }{
+		{parent, "sxfprobe-error", "sxfprobe-unreported"},
+		{lead, "sxfprobe-unreported", "sxfprobe-error"},
+	} {
+		rc.do("wait", recipient.address, "--output", "hc read", "--timeout", "3", "--json")
+		got := rc.do("read", recipient.address, "--lines", "0", "--json")
+		if !strings.Contains(got, recipient.want) || !strings.Contains(got, "hc read") || strings.Contains(got, recipient.other) {
+			rc.t.Fatalf("native notice to %s: %s", recipient.address, got)
+		}
+	}
+	rc.do("kill", errored, "--json")
+	rc.do("get", errored, "--json")
+	rc.do("ls", "--all", "--json", "--label", "sxf-probe=removal")
+	unsettled := rc.spawn("--no-parent", "--cwd", rc.work, "--name", "sxfprobe-unsettled", "--", "sh", "-c", "while :; do printf .; sleep .03; done")
+	rc.do("send", unsettled, "Check readiness.")
 }
 
 func recordLostTerminals(rc *recorder, lead, sub string) {
@@ -593,7 +631,7 @@ func clone(v any) any {
 func loadRecordings(t testing.TB) map[string]*recording {
 	t.Helper()
 	all := map[string]*recording{}
-	for _, name := range []string{"ls", "get", "run", "wait", "read", "label", "send", "interrupt", "keep", "errors"} {
+	for _, name := range []string{"ls", "get", "run", "wait", "read", "label", "send", "interrupt", "keep", "kill", "errors"} {
 		path := recordingsDir + "/" + name + ".json"
 		data, err := recordedFiles.ReadFile(path)
 		if err != nil {
@@ -763,7 +801,7 @@ type fakeHC struct {
 	commands   [][]string
 	slept      []time.Duration
 	afterPause func()
-	hook       func(string)
+	hook       func(context.Context, string)
 	broken     map[string]error
 	answered   []rawAnswer
 	clock      int64
@@ -887,6 +925,14 @@ func (f *fakeHC) expect(steps ...step) {
 }
 
 func (f *fakeHC) onCall(hook func(call string)) {
+	if hook == nil {
+		f.onContextCall(nil)
+		return
+	}
+	f.onContextCall(func(_ context.Context, call string) { hook(call) })
+}
+
+func (f *fakeHC) onContextCall(hook func(context.Context, string)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.hook = hook
@@ -930,13 +976,15 @@ func (f *fakeHC) behave(address, behaviour string) {
 	switch behaviour {
 	case "reports":
 		e.status, e.turn = "done", 1
-	case "working", "brief", "cycles", "stops-on-interrupt":
+	case "stops-on-interrupt":
+		e.status, e.interruptOutcome = "working", "stopped"
+	case "working", "brief", "cycles":
 		e.status = "working"
 	case "ignores-interrupt":
 		e.status = "working"
 		e.interruptOutcome = "still_working"
-	case "blocked":
-		e.status = "blocked"
+	case "blocked", "error":
+		e.status = behaviour
 	}
 }
 
@@ -950,7 +998,7 @@ func (f *fakeHC) exec(ctx context.Context, _, program string, args ...string) (s
 	}
 	f.mu.Unlock()
 	if hook != nil {
-		hook(call)
+		hook(ctx, call)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -1029,6 +1077,9 @@ func (f *fakeHC) answer(args []string) (string, error) {
 		return f.render(f.sendDocument(e))
 	case "interrupt":
 		return f.interrupt(e)
+	case "kill":
+		e.state, e.status, e.reason = "finished", "", "killed"
+		return f.render(f.terminalDocument(command, e))
 	case "wait":
 		return f.wait(args, e)
 	}
@@ -1068,28 +1119,33 @@ func (f *fakeHC) sendDocument(e *fakeEntry) (map[string]any, error) {
 }
 
 func (f *fakeHC) notFound(args []string) error {
+	return f.recordedError(args[0], args[1], "not_found")
+}
+
+func (f *fakeHC) recordedError(command, address, kind string) error {
 	b := &builder{t: f.t, r: f.recordings["errors"]}
 	var found *sample
 	for i, s := range b.r.samples {
 		doc, _ := b.r.docs[i].(map[string]any)
 		inner, _ := doc["error"].(map[string]any)
-		if inner["kind"] != "not_found" {
+		if inner["kind"] != kind {
 			continue
 		}
-		if found == nil || s.Args[0] == args[0] {
+		if found == nil || s.Args[0] == command {
 			found = &b.r.samples[i]
 		}
 	}
 	if found == nil {
-		b.fail("%s has no not_found answer; record it", b.r.file)
+		b.fail("%s has no %s answer; record it", b.r.file, kind)
 		return b.err
 	}
 	var text bytes.Buffer
 	if err := json.Compact(&text, found.Stderr); err != nil {
 		return err
 	}
-	stderr := strings.ReplaceAll(text.String(), found.Args[1], args[1])
-	return fmt.Errorf("hc %s: %w: %s", args[0], f.exitErr(found.Exit), stderr)
+	exit := *f.exitErr(found.Exit)
+	exit.Stderr = []byte(strings.ReplaceAll(text.String(), found.Args[1], address))
+	return fmt.Errorf("hc %s: %w: %s", command, &exit, exit.Stderr)
 }
 
 func (e *fakeEntry) endReason() string {
@@ -1179,6 +1235,10 @@ func (f *fakeHC) terminalDocument(command string, e *fakeEntry) (map[string]any,
 	reported := e.status != ""
 	reason := e.endReason()
 	m := b.pick(b.documents(), "a "+e.state+" terminal",
+		func(c map[string]any) bool {
+			status, _ := c["status"].(map[string]any)
+			return e.matchesEnd(c) && status["state"] == e.status
+		},
 		func(c map[string]any) bool { return e.matchesEnd(c) && c["reported"] == reported },
 		e.matchesEnd,
 		func(c map[string]any) bool { return c["state"] == e.state && c["reported"] == reported },
@@ -1230,7 +1290,10 @@ func (f *fakeHC) terminalDocument(command string, e *fakeEntry) (map[string]any,
 	b.set(m, "", "keep", e.keep)
 	b.set(m, "", "reported", reported)
 	if reported {
-		status := map[string]any{}
+		status, _ := m["status"].(map[string]any)
+		if status["state"] != e.status {
+			status = map[string]any{}
+		}
 		b.set(status, "status", "state", e.status)
 		b.set(m, "", "status", status)
 	} else {

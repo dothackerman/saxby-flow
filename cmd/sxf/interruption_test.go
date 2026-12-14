@@ -1,39 +1,40 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-func TestDecideResume(t *testing.T) {
+func TestResumeHonorsInterruptionEvidence(t *testing.T) {
 	for _, tc := range []struct {
-		label         string
-		done, working bool
-		want          resumeDecision
+		mark, status, inspect string
+		wantSends             int
 	}{
-		{label: "", want: resumeNotInterrupted},
-		{label: "false", want: resumeNotInterrupted},
-		{label: "false", done: true, working: true, want: resumeNotInterrupted},
-		{label: "submitted", want: resumeClearOnly},
-		{label: "submitted", done: true, working: true, want: resumeClearOnly},
-		{label: "resuming", want: resumeInspectPending},
-		{label: "resuming", done: true, working: true, want: resumeInspectPending},
-		{label: "true", want: resumeInspectLegacy},
-		{label: "true", done: true, working: true, want: resumeInspectLegacy},
-		{label: "ready", want: resumeSend},
-		{label: "ready", done: true, want: resumeInspectCompleted},
-		{label: "ready", working: true, want: resumeInspectWorking},
-		{label: "ready", done: true, working: true, want: resumeInspectCompleted},
-		{label: "interrupting", want: resumeInspectUnknown},
-		{label: "interrupting", done: true, working: true, want: resumeInspectUnknown},
-		{label: "other", want: resumeInspectUnknown},
+		{"", "idle", "", 0},
+		{"false", "idle", "", 0},
+		{"submitted", "idle", "", 0},
+		{"resuming", "idle", "delivery is uncertain", 0},
+		{"true", "idle", "Legacy interruption", 0},
+		{"ready", "idle", "", 1},
+		{"ready", "working", "working despite", 0},
+		{"interrupting", "idle", "Interruption is uncertain", 0},
+		{"other", "idle", "Interruption is uncertain", 0},
 	} {
-		sub := terminal{Labels: map[string]string{labelInterrupted: tc.label}}
-		if tc.working {
-			sub.Status.State = "working"
-		}
-		if got := decideResume(sub, tc.done); got != tc.want {
-			t.Errorf("label %q, verdict done %v, working %v: decision %d, want %d", tc.label, tc.done, tc.working, got, tc.want)
-		}
-	}
-	if got := decideResume(terminal{}, false); got != resumeNotInterrupted {
-		t.Errorf("sub-agent without labels: decision %d, want %d", got, resumeNotInterrupted)
+		t.Run(tc.mark+"-"+tc.status, func(t *testing.T) {
+			hc := newFakeHC(t)
+			hc.add(fakeTerm{address: "lead", status: "idle"})
+			hc.add(fakeTerm{address: "sub", parent: "lead", status: tc.status, labels: map[string]string{labelInterrupted: tc.mark}})
+			err := hc.supervisor(discardOutput()).continueAgents(t.Context(), runInfo{}, "review", "lead")
+			if tc.inspect != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.inspect) || len(hc.sent("lead")) != 0 {
+					t.Fatalf("expected inspection %q and no lead continuation, got %v and %q", tc.inspect, err, hc.sent("lead"))
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got := hc.sent("sub"); len(got) != tc.wantSends {
+				t.Errorf("messages = %q, want %d", got, tc.wantSends)
+			}
+		})
 	}
 }

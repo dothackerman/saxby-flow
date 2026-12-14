@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -44,79 +45,11 @@ func (s phaseSupervisor) resumePoint(ctx context.Context, run runInfo, phases []
 	if latest.Labels[labelVerdict] != doneVerdict {
 		return start, latest.Address, nil
 	}
-	if latest.lost() && run.RunID != "" {
-		needed, err := s.needsReportingParent(ctx, latest)
-		if err != nil {
-			return 0, "", err
-		}
-		if needed {
-			address, err := s.reviveLead(ctx, run, phases[start], latest.Address)
-			if err != nil {
-				return 0, "", err
-			}
-			latest, err = s.hc.get(ctx, address)
-			if err != nil {
-				return 0, "", err
-			}
-		}
-	}
-	if err := s.continueAgents(ctx, run, phases[start].Name, latest.Address, true); err != nil {
-		return 0, "", err
-	}
-	if err := s.waitForOutstandingAgents(ctx, latest); err != nil {
-		if ctx.Err() != nil {
-			return 0, "", errors.Join(err, s.interruptAgents(context.WithoutCancel(ctx), latest.Address))
-		}
-		return 0, "", err
-	}
+	s.noticeOutstandingWork(ctx, latest, run.GitDir)
 	if stop := checkClean(ctx, run.Worktree); stop != nil {
 		return 0, "", stop.report(run, phases[start].Name, latest.Address)
 	}
 	return start + 1, "", nil
-}
-
-func (s phaseSupervisor) needsReportingParent(ctx context.Context, lead terminal) (bool, error) {
-	items, err := s.hc.listAll(ctx, map[string]string{labelRunID: lead.Labels[labelRunID], labelAttempt: lead.Labels[labelAttempt]})
-	if err != nil {
-		return false, err
-	}
-	for _, item := range items {
-		if item.Address == lead.Address || !item.liveOrLost() {
-			continue
-		}
-		child, err := s.hc.get(ctx, item.Address)
-		if err != nil {
-			return false, err
-		}
-		if child.Labels[labelPhase] != "" && (child.needsRecovery() || child.Status.State == "working") {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (s phaseSupervisor) waitForOutstandingAgents(ctx context.Context, lead terminal) error {
-	for {
-		pending, err := s.pendingPhaseTasks(ctx, lead)
-		if err != nil || !pending {
-			return err
-		}
-		agents, err := s.descendants(ctx, lead.Address)
-		if err != nil {
-			return err
-		}
-		i := slices.IndexFunc(agents, func(agent terminal) bool { return agent.Status.State == "working" })
-		if i < 0 {
-			pending, err = s.pendingPhaseTasks(ctx, lead)
-			if err != nil || !pending {
-				return err
-			}
-			return fmt.Errorf("phase %s has outstanding sub-agent work after the lead reported done; inspect the agents in herdr and retry --resume after they report", lead.Labels[labelPhase])
-		}
-		if _, err := s.hc.wait(ctx, agents[i].Address, 120*time.Second, false); err != nil {
-			return err
-		}
-	}
 }
 
 func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, address string) (err error) {
@@ -154,10 +87,14 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 	s.output.say("phase %s: lead agent %s. Open it with hc attach %s", p.Name, address, address)
 	if fresh {
 		s.announce(ctx, run, p, address)
-	} else if err := s.continueAgents(ctx, run, p.Name, address, false); err != nil {
+	} else if err := s.continueAgents(ctx, run, p.Name, address); err != nil {
 		return err
 	}
-	if stop := s.waitVerdict(ctx, address); stop != nil {
+	lead, stop := s.watchVerdict(ctx, address)
+	if stop != nil {
+		if stop.reason == verdictNotDone {
+			return stop.report(run, p.Name, address)
+		}
 		descendants, err := s.descendants(ctx, address)
 		if err != nil {
 			stop.cause = errors.Join(stop.cause, fmt.Errorf("could not check descendant agents: %w", err))
@@ -165,7 +102,7 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 		}
 		var problems []error
 		for _, child := range descendants {
-			if child.Status.State == "working" {
+			if !child.cancelledAssignment() && child.Status.State == "working" {
 				problems = append(problems, s.interruptSubAgent(ctx, child))
 			}
 		}
@@ -175,6 +112,7 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 		}
 		return stop.report(run, p.Name, address)
 	}
+	s.noticeOutstandingWork(ctx, lead, run.GitDir)
 	if stop := checkClean(ctx, run.Worktree); stop != nil {
 		return stop.report(run, p.Name, address)
 	}
@@ -246,39 +184,94 @@ func (s phaseSupervisor) awaitAdoptionIntoSpace(ctx context.Context, address str
 	}
 }
 
-func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phaseStop {
+func (s phaseSupervisor) watchVerdict(ctx context.Context, address string) (terminal, *phaseStop) {
+	watch, cancel := context.WithCancel(ctx)
+	type result struct {
+		lead terminal
+		stop *phaseStop
+	}
+	observed := make(chan result, 1)
+	go func() {
+		lead, stop := s.waitVerdict(watch, address)
+		observed <- result{lead, stop}
+	}()
+	var notifications sync.WaitGroup
+	defer func() { cancel(); notifications.Wait() }()
+	notifying := make(chan struct{}, 1)
+	poll := time.NewTicker(2 * time.Second)
+	defer poll.Stop()
+	for {
+		select {
+		case observation := <-observed:
+			if observation.stop != nil && observation.stop.reason != verdictNotDone && ctx.Err() == nil {
+				if lead, err := s.hc.get(ctx, address); err == nil && lead.Labels[labelVerdict] != "" {
+					return lead, reportedVerdict(lead)
+				}
+			}
+			return observation.lead, observation.stop
+		case <-poll.C:
+			lead, err := s.hc.get(ctx, address)
+			if err == nil && lead.Labels[labelVerdict] != "" {
+				cancel()
+				<-observed
+				return lead, reportedVerdict(lead)
+			}
+			if err == nil {
+				select {
+				case notifying <- struct{}{}:
+					notifications.Go(func() {
+						defer func() { <-notifying }()
+						s.notifyRevivedParents(watch, lead)
+					})
+				default:
+				}
+			}
+		}
+	}
+}
+
+func reportedVerdict(lead terminal) *phaseStop {
+	if verdict := lead.Labels[labelVerdict]; verdict != doneVerdict {
+		return &phaseStop{reason: verdictNotDone, detail: verdict}
+	}
+	return nil
+}
+
+func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) (terminal, *phaseStop) {
 	quiet := 0
 	countedTurn := 0
 	for ctx.Err() == nil {
 		event, err := s.hc.wait(ctx, address, 120*time.Second, false)
 		if err != nil {
-			return &phaseStop{reason: verdictWatchFailed, cause: err}
+			return terminal{}, &phaseStop{reason: verdictWatchFailed, cause: err}
+		}
+		lead, err := s.hc.get(ctx, address)
+		if event.Reason == "exit" && (exitCode(err, 3) || exitCode(err, 11)) {
+			return terminal{}, &phaseStop{reason: leadExited}
+		}
+		if err != nil {
+			return terminal{}, &phaseStop{reason: verdictWatchFailed, cause: err}
+		}
+		if lead.Labels[labelVerdict] != "" {
+			return lead, reportedVerdict(lead)
 		}
 		switch event.Reason {
 		case "exit":
-			return &phaseStop{reason: leadExited}
+			return terminal{}, &phaseStop{reason: leadExited}
 		case "timeout":
-			lead, err := s.hc.get(ctx, address)
-			if err != nil {
-				return &phaseStop{reason: verdictWatchFailed, cause: err}
-			}
 			if !lead.Reported {
-				return &phaseStop{reason: leadSilent}
+				return terminal{}, &phaseStop{reason: leadSilent}
 			}
 		}
 		switch event.Status {
 		case "blocked":
-			lead, err := s.hc.get(ctx, address)
-			if err != nil {
-				return &phaseStop{reason: verdictWatchFailed, cause: err}
-			}
-			return &phaseStop{reason: leadWaiting, detail: lead.humanWaitDetail()}
+			return terminal{}, &phaseStop{reason: leadWaiting, detail: lead.humanWaitDetail()}
 		case "error":
-			return &phaseStop{reason: leadError}
+			return terminal{}, &phaseStop{reason: leadError}
 		case "done", "idle":
 			if event.Turn == 0 {
 				if err := s.pause(ctx, 2*time.Second); err != nil {
-					return &phaseStop{reason: verdictWatchFailed, cause: err}
+					return terminal{}, &phaseStop{reason: verdictWatchFailed, cause: err}
 				}
 				continue
 			}
@@ -286,35 +279,24 @@ func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phase
 				quiet = 0
 				countedTurn = event.Turn
 			}
-			lead, err := s.hc.get(ctx, address)
-			if err != nil {
-				return &phaseStop{reason: verdictWatchFailed, cause: err}
-			}
 			pending, err := s.pendingPhaseTasks(ctx, lead)
 			if err != nil {
-				return &phaseStop{reason: verdictWatchFailed, cause: err}
+				return terminal{}, &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
 			if pending {
 				quiet = 0
 				if err := s.pause(ctx, 2*time.Second); err != nil {
-					return &phaseStop{reason: verdictWatchFailed, cause: err}
+					return terminal{}, &phaseStop{reason: verdictWatchFailed, cause: err}
 				}
 				continue
 			}
-			switch verdict := lead.Labels[labelVerdict]; verdict {
-			case doneVerdict:
-				return nil
-			case "":
-			default:
-				return &phaseStop{reason: verdictNotDone, detail: verdict}
-			}
 			children, err := s.hc.children(ctx, address)
 			if err != nil {
-				return &phaseStop{reason: verdictWatchFailed, cause: err}
+				return terminal{}, &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
 			working := false
 			for _, child := range children {
-				if child.Status.State == "working" {
+				if !child.cancelledAssignment() && child.Status.State == "working" {
 					working = true
 					break
 				}
@@ -322,30 +304,48 @@ func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) *phase
 			if working {
 				quiet = 0
 				if _, err := s.hc.wait(ctx, address, 600*time.Second, true); err != nil {
-					return &phaseStop{reason: verdictWatchFailed, cause: err}
+					return terminal{}, &phaseStop{reason: verdictWatchFailed, cause: err}
 				}
 				continue
 			}
 			quiet++
 			if quiet > 3 {
-				return &phaseStop{reason: verdictMissing}
+				return terminal{}, &phaseStop{reason: verdictMissing}
 			}
 			if err := s.pause(ctx, 20*time.Second); err != nil {
-				return &phaseStop{reason: verdictWatchFailed, cause: err}
+				return terminal{}, &phaseStop{reason: verdictWatchFailed, cause: err}
 			}
 		}
 	}
-	return &phaseStop{reason: verdictWatchFailed, cause: ctx.Err()}
+	return terminal{}, &phaseStop{reason: verdictWatchFailed, cause: ctx.Err()}
 }
 
 func (s phaseSupervisor) pendingPhaseTasks(ctx context.Context, lead terminal) (bool, error) {
+	agents, err := s.phaseAssignments(ctx, lead)
+	if err != nil {
+		return false, err
+	}
+	for _, term := range agents {
+		if term.cancelledAssignment() {
+			continue
+		}
+		state := term.taskState()
+		if term.State == "live" && term.Status.State == "working" ||
+			(state == taskPreparing || state.needsReport()) && term.confirmedAgentFailure() == "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s phaseSupervisor) phaseAssignments(ctx context.Context, lead terminal) (map[string]terminal, error) {
 	runID, attempt := lead.Labels[labelRunID], lead.Labels[labelAttempt]
 	if runID == "" || attempt == "" {
-		return false, nil
+		return nil, nil
 	}
 	terms, err := s.hc.listAll(ctx, map[string]string{labelRunID: runID, labelAttempt: attempt})
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	agents := map[string]terminal{}
 	for _, item := range terms {
@@ -354,9 +354,9 @@ func (s phaseSupervisor) pendingPhaseTasks(ctx context.Context, lead terminal) (
 		}
 		term, err := s.hc.get(ctx, item.Address)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		if term.Labels[labelTask] == "" {
+		if term.Labels[labelTask] == "" || term.Labels[labelLead] == "true" {
 			continue
 		}
 		id := term.Labels["sxf-agent-id"]
@@ -365,37 +365,14 @@ func (s phaseSupervisor) pendingPhaseTasks(ctx context.Context, lead terminal) (
 		}
 		previous, exists := agents[id]
 		if exists && previous.State == "live" && term.State == "live" {
-			return false, fmt.Errorf("sub-agent %s has ambiguous live terminals", term.Name)
+			return nil, fmt.Errorf("sub-agent %s has ambiguous live terminals", term.Name)
 		}
 		if !exists || term.State == "live" || (previous.State != "live" && term.CreatedMS > previous.CreatedMS) {
 			agents[id] = term
 		}
 	}
-	pending := false
-	var failure error
-	for _, term := range agents {
-		state := term.taskState()
-		switch state {
-		case taskReported:
-			if term.State == "live" && term.Status.State == "working" {
-				pending = true
-			}
-		case taskPreparing, taskSending, taskSubmitted:
-			if term.State != "live" {
-				failure = errors.Join(failure, fmt.Errorf("sub-agent %s ended before its task was reported", term.Name))
-				continue
-			}
-			pending = true
-		case taskFailed:
-			failure = errors.Join(failure, fmt.Errorf("sub-agent %s did not receive its task", term.Name))
-		default:
-			failure = errors.Join(failure, fmt.Errorf("sub-agent %s has an unknown task state %q", term.Name, state))
-		}
-	}
-	if pending {
-		return true, nil
-	}
-	return false, failure
+	maps.DeleteFunc(agents, func(_ string, term terminal) bool { return term.removed() })
+	return agents, nil
 }
 
 func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal, error) {
@@ -405,7 +382,7 @@ func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal,
 		return latest, err
 	}
 	for _, t := range terms {
-		if !t.liveOrLost() || t.Cwd != run.Worktree {
+		if t.Cwd != run.Worktree {
 			continue
 		}
 		lead, err := s.hc.get(ctx, t.Address)
@@ -415,7 +392,7 @@ func (s phaseSupervisor) latestLead(ctx context.Context, run runInfo) (terminal,
 		if err != nil {
 			return latest, err
 		}
-		if lead.State != "live" && !lead.lost() {
+		if lead.State != "live" && !lead.lost() && lead.Labels[labelVerdict] != doneVerdict {
 			continue
 		}
 		if run.RunID != "" && (lead.Labels[labelRunID] != run.RunID || lead.Labels[labelAttempt] != run.Attempt || lead.Labels[labelPhase] != run.RecordedPhase) {
@@ -439,7 +416,7 @@ func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) er
 		scoped, listErr := s.phaseDescendants(ctx, lead)
 		problems = append(problems, listErr)
 		for _, term := range scoped {
-			if term.Status.State == "working" {
+			if !term.cancelledAssignment() && term.Status.State == "working" {
 				working = append(working, term)
 			}
 		}
@@ -473,7 +450,7 @@ func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) er
 	}
 	group.Wait()
 	problems = append(problems, failures...)
-	_, err = s.hc.interrupt(ctx, address)
+	outcome, err := s.hc.interrupt(ctx, address)
 	problems = append(problems, err)
 	if err := s.pause(ctx, 15*time.Second); err != nil {
 		return errors.Join(append(problems, err)...)
@@ -481,8 +458,11 @@ func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) er
 	lead, err = s.hc.get(ctx, address)
 	problems = append(problems, err)
 	if err == nil && lead.Status.State == "working" {
-		_, err = s.hc.interrupt(ctx, address)
+		outcome, err = s.hc.interrupt(ctx, address)
 		problems = append(problems, err)
+	}
+	if err == nil && outcome == "stopped" && lead.Labels[labelInterrupted] == continuationSubmitted {
+		problems = append(problems, interruptionOf(s.hc, lead).restoreReady(ctx))
 	}
 	return errors.Join(problems...)
 }
@@ -492,7 +472,8 @@ func (s phaseSupervisor) phaseDescendants(ctx context.Context, lead terminal) ([
 	if err != nil {
 		return nil, err
 	}
-	return s.hc.getEach(ctx, slices.DeleteFunc(items, func(item listing) bool { return item.Address == lead.Address }))
+	descendants, err := s.hc.getEach(ctx, slices.DeleteFunc(items, func(item listing) bool { return item.Address == lead.Address }))
+	return slices.DeleteFunc(descendants, terminal.removed), err
 }
 
 func (s phaseSupervisor) descendants(ctx context.Context, address string) ([]terminal, error) {
@@ -534,18 +515,18 @@ func (s phaseSupervisor) interruptSubAgent(ctx context.Context, sub terminal) er
 	}
 	outcome, err := s.hc.interrupt(ctx, address)
 	if err != nil {
-		return fmt.Errorf("sub-agent %s: could not confirm interruption: %w\n%s", address, err, inspectSubAgent(address, false))
+		return fmt.Errorf("sub-agent %s: could not confirm interruption: %w\n%s", address, err, inspectContinuation("sub-agent", address))
 	}
 	switch outcome {
 	case "exited":
 		return nil
 	case "stopped":
 		if err := interruption.recordStopped(ctx); err != nil {
-			return fmt.Errorf("sub-agent %s: could not record the confirmed interruption: %w\n%s", address, err, inspectSubAgent(address, false))
+			return fmt.Errorf("sub-agent %s: could not record the confirmed interruption: %w\n%s", address, err, inspectContinuation("sub-agent", address))
 		}
 		return nil
 	default:
-		return fmt.Errorf("sub-agent %s: herdr did not confirm interruption (outcome %q)\n%s", address, outcome, inspectSubAgent(address, false))
+		return fmt.Errorf("sub-agent %s: herdr did not confirm interruption (outcome %q)\n%s", address, outcome, inspectContinuation("sub-agent", address))
 	}
 }
 

@@ -158,5 +158,21 @@
         "message": "no terminal \"t99\""
       }
     }
+  },
+  {
+    "args": [
+      "send",
+      "t17",
+      "Check readiness."
+    ],
+    "exit": 5,
+    "stdout": "",
+    "stderr": {
+      "error": {
+        "hint": "nothing was typed; check hc read t17, then retry",
+        "kind": "unavailable",
+        "message": "t17 is still starting: its output has not settled"
+      }
+    }
   }
 ]

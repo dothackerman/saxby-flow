@@ -477,3 +477,25 @@ func checkResumeSends(t *testing.T, hc *fakeHC, a, b, lead int) {
 		}
 	}
 }
+
+func TestResumeDoesNotResendAnUncertainLeadContinuation(t *testing.T) {
+	hc, resume := resumeTestPhase(t, "idle")
+	send := "hc send lead " + resumeMessage
+	hc.breaks(send, errors.New("connection lost after send"))
+	checkResumeReport(t, resume(t.Context()), "Lead agent lead: Continue message delivery is uncertain")
+	hc.breaks(send, nil)
+	checkResumeReport(t, resume(t.Context()), "Lead agent lead: Continue message delivery is uncertain")
+	if got := hc.sent("lead"); len(got) != 0 {
+		t.Fatalf("sent to lead before inspection: %q", got)
+	}
+	if err := hc.client().label(t.Context(), "lead", map[string]string{labelInterrupted: continuationReady}); err != nil {
+		t.Fatal(err)
+	}
+	hc.expect(turnEnds("lead", "done").label(labelVerdict, "done"))
+	if err := resume(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := hc.sent("lead"); !slices.Equal(got, []string{resumeMessage}) {
+		t.Fatalf("messages after inspection: %q", got)
+	}
+}

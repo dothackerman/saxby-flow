@@ -127,16 +127,12 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
-	lockDir, err := agentLockDir(gitDir)
-	if err != nil {
-		return err
-	}
-	lock, err := os.OpenFile(filepath.Join(lockDir, record.RunID+"-"+record.Attempt+"-agents.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := lockAgentPhase(gitDir, record.RunID, record.Attempt)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
 		return err
 	}
 	terms, err := hc.listAll(ctx, map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt})
@@ -184,64 +180,86 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		labels[labelTranscript] = transcript
 		command = append(command, "--session-id", strings.TrimPrefix(transcript, claudeTranscriptPrefix))
 	}
-	if _, _, _, _, err := resolveCaller(ctx, hc); err != nil {
+	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
 		return err
 	}
+	out.plain("Allocated sub-agent " + name)
 	address, err := hc.run(ctx, launch{name: nextName(name, all), cwd: cwd, parent: parent.Address, labels: labels, command: command})
 	if err != nil {
-		return fmt.Errorf("could not confirm sub-agent launch; inspect before retrying: %w", err)
+		return fmt.Errorf("sub-agent %s: assignment was not submitted. Terminal creation could not be confirmed: %w. Check sxf agent status before retrying", name, err)
 	}
 	if address == "" {
-		return errors.New("sub-agent launch returned no address; inspect before retrying")
+		return fmt.Errorf("sub-agent %s: assignment was not submitted. Launch returned no terminal address. Check sxf agent status before retrying", name)
+	}
+	out.plain("Created terminal " + address + " for sub-agent " + name)
+	notSubmitted := func(cause error) error {
+		outcome := fmt.Errorf("sub-agent %s: assignment was not submitted: %w. %s You can start a replacement with a new name", name, cause, inspectAgent(name))
+		if err := hc.label(ctx, address, map[string]string{labelTask: taskNotSubmitted, labelTaskDetail: cause.Error()}); err != nil {
+			return errors.Join(outcome, fmt.Errorf("could not record startup outcome: %w", err))
+		}
+		return outcome
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		return notSubmitted(err)
+	}
+	event, waitErr := hc.wait(ctx, address, reviveTimeout, false)
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
-	out.plain("Started sub-agent " + name)
-	supervisor := newPhaseSupervisor(hc, out, sleep)
-	if err := supervisor.awaitReady(ctx, address); err != nil {
-		return fmt.Errorf("sub-agent %s did not become ready: %w", name, err)
-	}
-	if _, _, _, _, err := resolveCaller(ctx, hc); err != nil {
-		return fmt.Errorf("task was not delivered: %w", err)
-	}
-	taskLock, err := lockAgentTask(record, id)
+	child, err := hc.get(ctx, address)
 	if err != nil {
-		return err
+		return fmt.Errorf("sub-agent %s: assignment was not submitted because the terminal could not be verified: %w", name, err)
 	}
-	defer func() { _ = taskLock.Close() }()
+	if !child.matchesAttempt(record) || child.agentID() != id || child.taskState() != taskPreparing || child.cancelledAssignment() {
+		return fmt.Errorf("sub-agent %s: initial assignment is no longer preparing", name)
+	}
+	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
+		return notSubmitted(err)
+	}
+	if waitErr != nil {
+		return notSubmitted(fmt.Errorf("could not check startup readiness: %w", waitErr))
+	}
+	if err := checkAssignmentReadiness(child, event); err != nil {
+		return notSubmitted(err)
+	}
+	out.plain("Sub-agent " + name + " reported ready")
 	if err := hc.label(ctx, address, map[string]string{labelTask: taskSending}); err != nil {
-		return fmt.Errorf("could not record task delivery attempt: %w", err)
+		return notSubmitted(fmt.Errorf("could not record the submission attempt: %w", err))
 	}
 	message := task + "\n\nReport your outcome with `sxf agent done [findings]` or `sxf agent blocked '<reason>'`. Run `sxf agent --help` for coordination."
 	if err := hc.send(ctx, address, message); err != nil {
-		if classifySend(err) == sendUncertain {
-			return fmt.Errorf("task delivery to %s is uncertain; inspect it before retrying: %w", name, err)
+		switch classifySend(err) {
+		case sendDidNotStart:
+			return notSubmitted(fmt.Errorf("could not start the herdr send: %w", err))
+		case sendUncertain:
+			outcome := fmt.Errorf("sub-agent %s: assignment submission is uncertain: %w. %s Do not resend while delivery is uncertain", name, err, inspectAgent(name))
+			return errors.Join(outcome, hc.label(ctx, address, map[string]string{labelTaskDetail: sendDetail(err)}))
 		}
-		if labelErr := hc.label(ctx, address, map[string]string{labelTask: taskFailed}); labelErr != nil {
-			return errors.Join(fmt.Errorf("task was not delivered to %s: %w", name, err), labelErr)
-		}
-		return fmt.Errorf("task was not delivered to %s: %w", name, err)
+		detail := sendDetail(err)
+		outcome := fmt.Errorf("sub-agent %s: assignment was rejected before submission: %s. %s You can start a replacement with a new name", name, detail, inspectAgent(name))
+		return errors.Join(outcome, hc.label(ctx, address, map[string]string{labelTask: taskFailed, labelTaskDetail: detail}))
 	}
 	if err := hc.label(ctx, address, map[string]string{labelTask: taskSubmitted}); err != nil {
-		return fmt.Errorf("task was delivered to %s but tracking could not be recorded; do not resend: %w", name, err)
+		return fmt.Errorf("sub-agent %s: assignment was submitted, but tracking could not be recorded: %w. %s Do not resend", name, err, inspectAgent(name))
 	}
+	out.plain("Assignment submitted to sub-agent " + name)
 	return nil
 }
 
-func lockAgentTask(record *runRecord, id string) (*os.File, error) {
-	if !validIdentity(id) {
-		return nil, errors.New("invalid agent identity; ask your parent for help")
-	}
-	gitDir, err := command(context.Background(), record.Checkout, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+func lockAgentCoordination(ctx context.Context, record *runRecord) (*os.File, error) {
+	gitDir, err := command(ctx, record.Checkout, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return nil, err
 	}
+	return lockAgentPhase(gitDir, record.RunID, record.Attempt)
+}
+
+func lockAgentPhase(gitDir, runID, attempt string) (*os.File, error) {
 	dir, err := agentLockDir(gitDir)
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, record.Attempt+"-"+id+".lock")
+	path := filepath.Join(dir, runID+"-"+attempt+"-agents.lock")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
@@ -259,4 +277,18 @@ func agentLockDir(gitDir string) (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+func checkDelegatingAssignment(ctx context.Context, hc hcClient, previous terminal, record *runRecord) error {
+	caller, current, _, _, err := resolveCaller(ctx, hc)
+	if err != nil {
+		return err
+	}
+	if current.Attempt != record.Attempt || !sameAssignment(previous, caller) {
+		return errors.New("the delegating assignment changed; check status before retrying")
+	}
+	if caller.cancelledAssignment() {
+		return errors.New("this assignment was cancelled; ask your parent for a new assignment")
+	}
+	return nil
 }
