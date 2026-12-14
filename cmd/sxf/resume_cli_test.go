@@ -53,9 +53,26 @@ func newResumeCLIWithReleases(t *testing.T, releases, oldRelease, newRelease str
 case "$1 $2" in
  'auth status') exit 0 ;;
  'release view') printf '%s\n' "$SXF_TEST_LATEST_RELEASE" ;;
- 'issue view') echo '{"id":"I_7","state":"OPEN"}' ;;
+ 'issue view') printf '{"id":"I_7","state":"%s"}\n' "${SXF_TEST_ISSUE_STATE:-OPEN}" ;;
  'repo view') echo '{"defaultBranchRef":{"name":"main"},"url":"https://github.com/owner/repo"}' ;;
- 'pr list') echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]}]' ;;
+ 'api graphql')
+   case "$(printf '%s' "$*" | tr -d '[:space:]')" in
+     *'states:[OPEN]'*|*'states:OPEN'*) echo 'expected all sub-issue states' >&2; exit 1 ;;
+     *subIssues*totalCount*) ;;
+     *) echo 'expected the complete sub-issue count' >&2; exit 1 ;;
+   esac
+   if [ "$SXF_TEST_RELATIONSHIPS" = fail ]; then
+     echo 'GitHub API unavailable' >&2
+     exit 1
+   fi
+   if [ -n "$SXF_TEST_RELATIONSHIPS" ]; then
+     printf '%s\n' "$SXF_TEST_RELATIONSHIPS"
+   else
+     echo '`+standaloneTicketResponse+`'
+   fi ;;
+ 'pr list')
+   if [ -n "$SXF_TEST_BRANCH_LOOKUP" ]; then touch "$SXF_TEST_BRANCH_LOOKUP"; fi
+   echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]}]' ;;
  'pr view') echo https://example.test/pull/7 ;;
  *) exit 1 ;;
 esac
@@ -118,13 +135,19 @@ func (r *resumeCLI) upgrade() {
 	put(r.t, filepath.Join(r.root, ".sxf/config/env.md"), "CHANGED_SCOPE\n", 0o644)
 }
 
+func buildCLIRelease(t *testing.T, releases, release string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-ldflags=-X main.version="+release, "-o", filepath.Join(releases, release), ".")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build: %s %v", out, err)
+	}
+}
+
 func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
+	const addedSubIssue = `SXF_TEST_RELATIONSHIPS={"data":{"node":{"parent":null,"subIssues":{"totalCount":1}}}}`
 	releases := t.TempDir()
 	for _, v := range []string{"v1.0.0", "v2.0.0"} {
-		cmd := exec.Command("go", "build", "-buildvcs=false", "-ldflags=-X main.version="+v, "-o", filepath.Join(releases, v), ".")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build: %s %v", out, err)
-		}
+		buildCLIRelease(t, releases, v)
 	}
 	t.Run("revives lost lead and advances with current workflow and original scope", func(t *testing.T) {
 		r := newResumeCLI(t, releases)
@@ -132,6 +155,7 @@ func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
 			t.Fatalf("expected unfinished phase: %s", out)
 		}
 		r.upgrade()
+		r.extra = []string{addedSubIssue}
 		r.hc.stopHerdr("stopped_by_restart")
 		r.hc.expect(startsIdle("t2"), turnEnds("t2", "done").label("verdict", "done"), turnEnds("t3", "done").label("verdict", "done"))
 		out, err := r.run("--resume")
@@ -166,11 +190,16 @@ func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
 			t.Fatalf("initial run: %s %v", out, err)
 		}
 		r.upgrade()
+		r.extra = []string{addedSubIssue}
 		r.hc.expect(turnEnds("t3", "done").label("verdict", "done"))
 		out, err := r.run("--resume", "review")
 		if err != nil || !strings.Contains(out, "v1.0.0") || !strings.Contains(out, "lead=opus:low") {
 			t.Fatalf("named restart: %s %v", out, err)
 		}
+		if out, err := r.run(); !exitCode(err, 1) || !strings.Contains(out, "sxf spec 7") {
+			t.Fatalf("fresh run after relationship change: %s %v", out, err)
+		}
+		r.extra = nil
 		r.hc.expect(turnEnds("t4", "done").label("verdict", "done"), turnEnds("t5", "done").label("verdict", "done"))
 		if out, err := r.run(); err != nil {
 			t.Fatalf("new run: %s %v", out, err)

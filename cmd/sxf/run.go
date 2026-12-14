@@ -11,6 +11,30 @@ import (
 	"time"
 )
 
+func (inv invocation) startCommand(kind string) string {
+	args := []string{"sxf", kind, inv.Issue}
+	if inv.Adopt {
+		args = append(args, "--adopt")
+	}
+	if inv.Phase != "" {
+		args = append(args, "--resume", inv.Phase)
+	}
+	return shellCommand(args)
+}
+
+func (inv invocation) checkIssueRelationships(relationships issueRelationships, out *terminalOutput) error {
+	parent := relationships.parent
+	switch {
+	case inv.Kind == "ticket" && relationships.hasSubIssues:
+		return fmt.Errorf("issue #%s has sub-issues. Use %s", inv.Issue, inv.startCommand("spec"))
+	case inv.Kind == "spec" && !relationships.hasSubIssues:
+		return fmt.Errorf("issue #%s has no sub-issues. Use %s", inv.Issue, inv.startCommand("ticket"))
+	case inv.Kind == "ticket" && parent != nil:
+		out.plainError(fmt.Errorf("WARNING: issue #%s has parent issue #%d (%s). This ticket will run individually", inv.Issue, parent.Number, parent.URL))
+	}
+	return nil
+}
+
 func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalOutput, pause func(context.Context, time.Duration) error) error {
 	root, err := os.Getwd()
 	if err != nil {
@@ -35,7 +59,8 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if record == nil && inv.Resume && inv.Phase == "" {
 		return records.checkAgents(ctx, hc, root, inv)
 	}
-	if record != nil && inv.Resume && record.Version != version {
+	recordedResume := inv.Resume && record != nil
+	if recordedResume && record.Version != version {
 		return fmt.Errorf("run requires sxf version %s; this executable is %s", record.Version, version)
 	}
 	config := filepath.Join(root, ".sxf/config", inv.Kind+".md")
@@ -48,13 +73,18 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		return fmt.Errorf("%s:\n%w", config, err)
 	}
 	var scope accessScope
-	if inv.Resume && record != nil {
+	if recordedResume {
 		scope = record.accessScope()
 	} else {
 		scope, err = readAccessScope(filepath.Dir(config), out)
 		if err != nil {
 			return err
 		}
+	}
+	started := time.Now()
+	target, err := readRunTarget(ctx, root, inv, recordedResume, out)
+	if err != nil {
+		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
 	start := 0
 	if inv.Phase != "" {
@@ -70,8 +100,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err != nil {
 		return err
 	}
-	started := time.Now()
-	run, err := prepareRun(ctx, root, inv, out)
+	run, err := target.prepareRun(ctx, inv, out)
 	if err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
@@ -80,7 +109,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	run.EnvNames = scope.names
 	run.AccessFolders = scope.folders
 
-	if inv.Resume && record != nil {
+	if recordedResume {
 		if run.Branch != record.Branch {
 			return fmt.Errorf("run branch %s differs from recorded branch %s", run.Branch, record.Branch)
 		}

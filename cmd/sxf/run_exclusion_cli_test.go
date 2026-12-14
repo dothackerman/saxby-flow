@@ -18,6 +18,12 @@ func TestWorkflowSupervisorsExcludeEachOther(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
+	relationships := func(kind string) []string {
+		if kind == "spec" {
+			return []string{`SXF_TEST_RELATIONSHIPS={"data":{"node":{"parent":null,"subIssues":{"totalCount":1}}}}`}
+		}
+		return nil
+	}
 	for _, kinds := range [][2]string{{"ticket", "spec"}, {"spec", "ticket"}} {
 		t.Run(kinds[0]+" then "+kinds[1], func(t *testing.T) {
 			r := newResumeCLIWithReleases(t, releases, "vtest", "vtest")
@@ -29,6 +35,7 @@ func TestWorkflowSupervisorsExcludeEachOther(t *testing.T) {
 					<-release
 				}
 			})
+			r.extra = relationships(kinds[0])
 			first := r.command(r.root, entry, kinds[0], "7")
 			var log bytes.Buffer
 			first.Stdout, first.Stderr = &log, &log
@@ -72,6 +79,7 @@ func TestWorkflowSupervisorsExcludeEachOther(t *testing.T) {
 				}
 			})
 			r.hc.expect(turnEnds("t2", "done").label("verdict", "done"))
+			r.extra = relationships(kinds[1])
 			if out, err := r.invoke(clone, r.newer, kinds[1], "7", "--resume", "review"); err != nil {
 				t.Fatalf("independent clone could not supervise issue #7: %v\n%s", err, out)
 			}
@@ -133,7 +141,7 @@ func TestWorkflowSupervisorsExcludeEachOther(t *testing.T) {
 			checkStale := func() {
 				t.Helper()
 				out, err := r.invoke(r.root, r.newer, kinds[1], "7", "--resume", "review")
-				if err == nil || !strings.Contains(out, "hc get t1 --json") || strings.Contains(out, "reading") {
+				if err == nil || !strings.Contains(out, "hc get t1 --json") || strings.Contains(out, "is pushed") {
 					t.Fatalf("stale completed record hid a surviving lead: %v\n%s", err, out)
 				}
 			}
@@ -157,7 +165,7 @@ func TestWorkflowSupervisorsExcludeEachOther(t *testing.T) {
 					args := append([]string{kinds[1], "7"}, flags...)
 					out, err := r.invoke(r.root, r.newer, args...)
 					if err == nil || !strings.Contains(out, "record is missing") ||
-						!strings.Contains(out, kinds[0]+" #7") || !strings.Contains(out, "hc get t1 --json") || strings.Contains(out, "reading") {
+						!strings.Contains(out, kinds[0]+" #7") || !strings.Contains(out, "hc get t1 --json") || strings.Contains(out, "is pushed") {
 						t.Errorf("competing %v with %s agents and missing record: %v\n%s", args, state, err, out)
 					}
 				}
