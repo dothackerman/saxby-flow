@@ -46,11 +46,15 @@ Commit and push what setup wrote. A run works on a fresh copy from GitHub and se
 
 ## Upgrade
 
-Finish runs that started before you migrate, because they cannot resume after this upgrade. Run the shared installer again to get the latest release. Then run `sxf install --upgrade` in each repository root to update the pin and the shipped `sxf-*` skills. `sxf install` alone repairs a checkout at its current pin. Setup keeps your phase files and `.sxf/config/access`. The upgrade overwrites edits to a shipped skill, so apply them again.
+Run the shared installer again to get the latest release. Then run `sxf install --upgrade` in each repository root to update its pin and refresh the shipped skills and harness links. `sxf install` alone repairs the checkout at its current pin. Setup preserves your workflow, including custom phases, roles and skills. Setup overwrites local edits to shipped skills.
 
-If `access` does not exist, setup converts `.sxf/config/env.md` into it, with the notes as comments. If both exist, setup changes neither, and a run uses `access` and warns that it ignores `env.md`. Setup also removes the old committed `sxf` launcher and the checkout-local executable. Review these changes, including the deletions, then commit and push. sxf uses the nearest `.sxf/version` from any subfolder or linked worktree, and downloads and verifies missing releases. To recover a damaged pin, restore a valid release tag from Git, then run `sxf install`.
+If you are upgrading from v0.3.0, finish or abandon any old runs before you migrate. A shared release cannot resume them. Setup removes the old `./sxf` launcher, including versions that check the checkout-local executable's version, and removes `.sxf/bin/sxf`. An unrelated command named `sxf` stays in place. Use the shared `sxf` command for future runs.
 
-Push before the next run. A run uses the skills on GitHub, so a run that starts before the push uses the old skills.
+Setup converts `.sxf/config/env.md` to `.sxf/config/access` when the shared file is missing, preserving variable names and turning notes into comments. When both files exist, both stay in place and sxf warns that it uses `access`. Local choices in `.sxf/config/access.local` stay on your machine.
+
+Review the setup report for the paths to stage, commit and push. Include the new release pin, updated shipped skills and harness links, any settings setup added or converted, and the deleted tracked launcher or `env.md` when applicable. Push before starting a run so its branch picks up the published skills and pin.
+
+The shared command uses the nearest `.sxf/version` from any subfolder or linked worktree. It downloads and verifies missing releases. To repair a damaged pin, restore a valid release tag from Git, then run `sxf install`.
 
 ## Prerequisites
 

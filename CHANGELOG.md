@@ -4,6 +4,10 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+### Fixed
+
+- Repository setup now removes v0.3.0 launchers that check the checkout-local executable's version as well as the stock launcher. It preserves unrelated commands named `sxf`. Finish or abandon pre-v0.4.0 runs before migrating, then use the shared `sxf` command. Setup reports the selected pin, refreshed skills and harness links, legacy removals, any environment conversion, and the Git changes to commit and push.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

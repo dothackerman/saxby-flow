@@ -61,17 +61,10 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 		if err != nil {
 			return err
 		}
-		if err := install(ctx, dir); err != nil {
+		if err := install(ctx, dir, out); err != nil {
 			return err
 		}
-		if err := installDevTools(ctx, dir, yes, noInput, out); err != nil {
-			return err
-		}
-		out.plain("git add .sxf/.gitignore .sxf/version .sxf/config .agents/skills/sxf-* .claude/skills/sxf-*\n" +
-			"Review git status and stage the removal of the old sxf launcher and .sxf/config/env.md if tracked.\n" +
-			"git commit -m 'Install saxby-flow'\n" +
-			"git push")
-		return nil
+		return installDevTools(ctx, dir, yes, noInput, out)
 	}
 	inv, err := parseArgs(args)
 	if err != nil {

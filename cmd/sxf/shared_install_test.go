@@ -255,14 +255,16 @@ printf '#!/bin/sh\necho v1\n' > "$dir/sxf_linux_amd64"
 }
 
 type projectInstaller struct {
-	home, repo, program string
-	env                 []string
+	home, repo, program, shared string
+	env                         []string
 }
 
 func newProjectInstaller(t *testing.T) projectInstaller {
 	t.Helper()
 	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
 	gitTest(t, repo, "init", "-q")
+	gitTest(t, repo, "config", "user.name", "Test")
+	gitTest(t, repo, "config", "user.email", "test@example.org")
 	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
 	for _, tool := range []string{"gh", "hc", "claude", "codex"} {
 		put(t, filepath.Join(tools, tool), "#!/bin/sh\nexit 0\n", 0o755)
@@ -274,23 +276,36 @@ func newProjectInstaller(t *testing.T) projectInstaller {
 	if err := os.Symlink(t.TempDir(), data); err != nil {
 		t.Fatal(err)
 	}
-	program := filepath.Join(releaseData(home), "sxf/releases/v1.0.0/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
-	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+	program := buildProjectRelease(t, home, "v1.0.0")
+	shared := filepath.Join(home, ".local/bin/sxf")
+	if err := os.MkdirAll(filepath.Dir(shared), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("go", "build", "-buildvcs=false", "-ldflags=-X main.version=v1.0.0", "-o", program, ".")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build: %s %v", out, err)
+	if err := os.Symlink(program, shared); err != nil {
+		t.Fatal(err)
 	}
 	return projectInstaller{
-		home: home, repo: repo, program: program,
+		home: home, repo: repo, program: program, shared: shared,
 		env: append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH")),
 	}
 }
 
-func (p projectInstaller) install(t *testing.T) string {
+func buildProjectRelease(t *testing.T, home, version string) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), p.program, "install")
+	program := filepath.Join(releaseData(home), "sxf/releases", version, "sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-ldflags=-X main.version="+version, "-o", program, ".")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build %s: %s %v", version, out, err)
+	}
+	return program
+}
+
+func (p projectInstaller) install(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), p.shared, append([]string{"install"}, args...)...)
 	cmd.Dir = p.repo
 	cmd.Env = p.env
 	out, err := cmd.CombinedOutput()
@@ -346,11 +361,7 @@ merger: haiku-5.5:high
 func TestProjectInstallMigratesAndRepairs(t *testing.T) {
 	installer := newProjectInstaller(t)
 	repo := installer.repo
-	launcher, err := os.ReadFile("../../assets/launcher")
-	if err != nil {
-		t.Fatal(err)
-	}
-	put(t, filepath.Join(repo, "sxf"), string(launcher), 0o755)
+	putLegacyLauncher(t, repo, "stock-launcher")
 	put(t, filepath.Join(repo, ".sxf/bin/sxf"), "legacy binary", 0o755)
 	put(t, filepath.Join(repo, ".sxf/config/spec.md"), "project settings", 0o644)
 	out := installer.install(t)
@@ -384,14 +395,7 @@ func TestProjectInstallMigratesAndRepairs(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(repo, ".sxf/version")); err != nil || string(got) != "v1.0.0\n" {
 		t.Fatalf("failed upgrade changed pin: %q %v", got, err)
 	}
-	newer := filepath.Join(releaseData(installer.home), "sxf/releases/v2.0.0/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
-	if err := os.MkdirAll(filepath.Dir(newer), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cmd = exec.Command("go", "build", "-buildvcs=false", "-ldflags=-X main.version=v2.0.0", "-o", newer, ".")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build: %s %v", out, err)
-	}
+	newer := buildProjectRelease(t, installer.home, "v2.0.0")
 	put(t, filepath.Join(repo, ".agents/skills/sxf-pr/obsolete"), "stale", 0o644)
 	cmd = exec.Command(newer, "install", "--upgrade")
 	cmd.Dir = repo

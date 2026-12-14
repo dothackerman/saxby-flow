@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+program="$(dirname "$0")/.sxf/bin/sxf"
+if [ ! -x "$program" ]; then
+  echo 'Install saxby-flow in the repo root:' >&2
+  echo 'gh release download -R dothackerman/saxby-flow -p install.sh -O - | sh' >&2
+  exit 1
+fi
+if [ "$("$program" --version)" != "0.3.0" ]; then
+  echo 'This checkout requires Saxby Flow 0.3.0.' >&2
+  exit 1
+fi
+exec "$program" "$@"
