@@ -374,6 +374,9 @@ func (s phaseSupervisor) pendingPhaseTasks(ctx context.Context, lead terminal) (
 	pending := false
 	var failure error
 	for _, term := range agents {
+		if term.removed() {
+			continue
+		}
 		state := term.taskState()
 		switch state {
 		case taskStopped:
@@ -495,7 +498,8 @@ func (s phaseSupervisor) phaseDescendants(ctx context.Context, lead terminal) ([
 	if err != nil {
 		return nil, err
 	}
-	return s.hc.getEach(ctx, slices.DeleteFunc(items, func(item listing) bool { return item.Address == lead.Address }))
+	descendants, err := s.hc.getEach(ctx, slices.DeleteFunc(items, func(item listing) bool { return item.Address == lead.Address }))
+	return slices.DeleteFunc(descendants, terminal.removed), err
 }
 
 func (s phaseSupervisor) descendants(ctx context.Context, address string) ([]terminal, error) {

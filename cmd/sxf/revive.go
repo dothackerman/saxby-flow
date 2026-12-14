@@ -216,7 +216,7 @@ func (s phaseSupervisor) subAgents(ctx context.Context, address string) (found [
 	subs, problem := s.hc.getEach(ctx, slices.DeleteFunc(terms, func(t listing) bool {
 		return !t.liveOrLost() || !slices.Contains(parents, t.Parent)
 	}))
-	subs = slices.DeleteFunc(subs, func(t terminal) bool { return t.State != "live" && !t.lost() })
+	subs = slices.DeleteFunc(subs, func(t terminal) bool { return t.removed() || t.State != "live" && !t.lost() })
 	if problem != nil && (len(parents) > 1 || slices.ContainsFunc(subs, terminal.lost)) {
 		return nil, problem
 	}
@@ -289,7 +289,7 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 
 func (t terminal) needsRecovery() bool {
 	mark := t.Labels[labelInterrupted]
-	return !t.cancelledAssignment() && (mark != "" && mark != "false" || t.taskState().needsReport())
+	return !t.removed() && !t.cancelledAssignment() && (mark != "" && mark != "false" || t.taskState().needsReport())
 }
 
 func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeReport, lead string, subs []agent, verdictDone bool) []agent {

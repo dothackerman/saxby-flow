@@ -84,6 +84,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 			out.plain(`  start    Start a direct sub-agent.
   send     Assign follow-up work to a direct sub-agent.`)
 			out.plain("  wait     Wait for activity from " + scope + ".\n  status   List status and reports for " + scope + ".\n  read     Read recent activity from " + scope + ".\n  stop     Cancel assignments and their delegated work for " + scope + ".")
+			out.plain("  remove   Retire confirmed failures among " + scope + " and keep their history.")
 		}
 		if canUseRoles(depth) {
 			var roles []string
@@ -121,7 +122,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		switch args[0] {
 		case "send":
 			out.plain("usage: sxf agent send NAME (message | --stdin)\nAssign follow-up work to a direct sub-agent after its original assignment is submitted. Send a new assignment to reuse a stopped sub-agent. Inspect activity to see whether the sub-agent acted on it.")
-		case "message", "wait", "status", "read", "stop":
+		case "message", "wait", "status", "read", "stop", "remove":
 			return agentCoordinationHelp(args[0], hc, out)
 		default:
 			return errors.New("unknown operation; see sxf agent --help")
@@ -133,6 +134,8 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		return startAgent(args[1:], hc, out)
 	case "stop":
 		return stopAgent(args[1:], hc, out)
+	case "remove":
+		return removeAgent(args[1:], hc, out)
 	case "send":
 		return sendAgentFollowup(args[1:], hc, out)
 	case "status":
@@ -229,8 +232,8 @@ func agentCoordinationHelp(operation string, hc hcClient, out *terminalOutput) e
 		return nil
 	}
 	if !canDelegate(depth) {
-		if operation == "stop" {
-			out.plain("You have no sub-agents to stop.")
+		if operation == "stop" || operation == "remove" {
+			out.plain("You have no sub-agents to " + operation + ".")
 			return nil
 		}
 		out.plain("You have no sub-agents to inspect.")
@@ -246,6 +249,8 @@ func agentCoordinationHelp(operation string, hc hcClient, out *terminalOutput) e
 		out.plain("usage: sxf agent read NAME\nRead recent activity from " + scope + ".")
 	case "stop":
 		out.plain("usage: sxf agent stop NAME\nCancel an assignment and its delegated work. You can stop " + scope + ". Use status or read to inspect an unresolved stop, then retry it.")
+	case "remove":
+		out.plain("usage: sxf agent remove NAME\nRetire confirmed failures among " + scope + " once their delegated work is resolved. Use status or read to inspect the work, and stop to cancel a descendant explicitly. Removed names and history remain available for this phase attempt.")
 	}
 	return nil
 }
@@ -315,6 +320,9 @@ func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int,
 	number, numberErr := strconv.ParseUint(issue, 10, 64)
 	if caller.State != "live" || !filepath.IsAbs(root) || (kind != "ticket" && kind != "spec") || numberErr != nil || number == 0 || strconv.FormatUint(number, 10) != issue {
 		return terminal{}, nil, 0, terminal{}, errors.New("this terminal is not a current run agent")
+	}
+	if caller.removed() {
+		return terminal{}, nil, 0, terminal{}, errors.New("this sub-agent was removed; ask your parent for help")
 	}
 	record, err := loadRunRecord(root, invocation{Kind: kind, Issue: issue})
 	if err != nil {

@@ -465,7 +465,7 @@ func recordFailureEvidence(rc *recorder) {
 	parent := rc.spawn(append([]string{"--parent", lead, "--cwd", rc.work, "--name", "sxfprobe-notice-parent"}, program(report("idle"), "stty -echo", "cat")...)...)
 	reason := "Model example is not supported"
 	status := report("error:msg=" + base64.StdEncoding.EncodeToString([]byte(reason)))
-	errored := rc.spawn(append([]string{"--parent", parent, "--cwd", rc.work, "--name", "sxfprobe-error"}, program(status)...)...)
+	errored := rc.spawn(append([]string{"--parent", parent, "--cwd", rc.work, "--name", "sxfprobe-error", "--label", "sxf-probe=removal"}, program(status)...)...)
 	rc.do("wait", errored, "--timeout", "10", "--json")
 	var term terminal
 	if err := json.Unmarshal([]byte(rc.do("get", errored, "--json")), &term); err != nil || term.Status.Msg != reason {
@@ -483,6 +483,9 @@ func recordFailureEvidence(rc *recorder) {
 			rc.t.Fatalf("native notice to %s: %s", recipient.address, got)
 		}
 	}
+	rc.do("kill", errored, "--json")
+	rc.do("get", errored, "--json")
+	rc.do("ls", "--all", "--json", "--label", "sxf-probe=removal")
 	unsettled := rc.spawn("--no-parent", "--cwd", rc.work, "--name", "sxfprobe-unsettled", "--", "sh", "-c", "while :; do printf .; sleep .03; done")
 	rc.do("send", unsettled, "Check readiness.")
 }
@@ -628,7 +631,7 @@ func clone(v any) any {
 func loadRecordings(t testing.TB) map[string]*recording {
 	t.Helper()
 	all := map[string]*recording{}
-	for _, name := range []string{"ls", "get", "run", "wait", "read", "label", "send", "interrupt", "keep", "errors"} {
+	for _, name := range []string{"ls", "get", "run", "wait", "read", "label", "send", "interrupt", "keep", "kill", "errors"} {
 		path := recordingsDir + "/" + name + ".json"
 		data, err := recordedFiles.ReadFile(path)
 		if err != nil {
@@ -972,8 +975,8 @@ func (f *fakeHC) behave(address, behaviour string) {
 	case "ignores-interrupt":
 		e.status = "working"
 		e.interruptOutcome = "still_working"
-	case "blocked":
-		e.status = "blocked"
+	case "blocked", "error":
+		e.status = behaviour
 	}
 }
 
@@ -1066,6 +1069,9 @@ func (f *fakeHC) answer(args []string) (string, error) {
 		return f.render(f.sendDocument(e))
 	case "interrupt":
 		return f.interrupt(e)
+	case "kill":
+		e.state, e.status, e.reason = "finished", "", "killed"
+		return f.render(f.terminalDocument(command, e))
 	case "wait":
 		return f.wait(args, e)
 	}

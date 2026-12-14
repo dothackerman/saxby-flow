@@ -309,6 +309,21 @@ func (h hcClient) releaseKeep(ctx context.Context, address string) error {
 	return err
 }
 
+func (h hcClient) endTerminal(ctx context.Context, address string) error {
+	out, err := h.call(ctx, "kill", address, "--json")
+	if err != nil {
+		return err
+	}
+	var result terminal
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		return err
+	}
+	if result.Address != address || result.State != "finished" {
+		return errors.New("herdr did not confirm that the terminal ended")
+	}
+	return nil
+}
+
 type waitResult struct {
 	ExitCode       *int `json:"exit_code"`
 	Signal         *int

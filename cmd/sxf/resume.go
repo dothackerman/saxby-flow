@@ -111,12 +111,15 @@ func (s phaseSupervisor) checkRecoveryParents(ctx context.Context, run runInfo) 
 		byAddress[item.Address] = term
 	}
 	for _, term := range byAddress {
-		if term.Labels[labelLead] == "true" || term.cancelledAssignment() || (term.State != "live" && term.Labels[labelInterrupted] == "") {
+		if term.Labels[labelLead] == "true" || term.removed() || term.cancelledAssignment() || (term.State != "live" && term.Labels[labelInterrupted] == "") {
 			continue
 		}
 		parent, ok := byAddress[term.Parent]
 		if term.Labels["sxf-agent-id"] == "" || !ok || parent.Labels["sxf-agent-id"] != term.Labels["sxf-parent-id"] || term.Labels["sxf-parent-id"] == "" {
 			return fmt.Errorf("sub-agent %s has a missing or unrelated parent; inspect it in herdr before resuming", term.Address)
+		}
+		if parent.removed() && term.resolvedForRemoval() {
+			continue
 		}
 		if !parent.cancelledAssignment() && parent.State != "live" && !parent.lost() {
 			return fmt.Errorf("sub-agent %s has a missing or unrelated parent; inspect it in herdr before resuming", term.Address)

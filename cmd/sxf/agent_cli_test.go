@@ -33,6 +33,7 @@ func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
 		"status": "report",
 		"read":   "recent",
 		"stop":   "cancel",
+		"remove": "confirmed failures",
 	}
 	reportsToParent := map[string]string{
 		"done":    "complet",
@@ -67,7 +68,7 @@ func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
 			for line := range strings.SplitSeq(commands, "\n") {
 				name, description, _ := strings.Cut(strings.TrimSpace(line), " ")
 				target := "phase"
-				if tc.caller == "lead" && (name == "wait" || name == "status" || name == "read" || name == "stop" || name == "message") {
+				if tc.caller == "lead" && (name == "wait" || name == "status" || name == "read" || name == "stop" || name == "remove" || name == "message") {
 					target = "either depth"
 				} else if _, direct := directCommands[name]; direct {
 					target = "direct sub-agent"
@@ -147,6 +148,13 @@ func TestAgentContactAndInspectionHelpByDepth(t *testing.T) {
 			}
 			if help := agentHelpText(t, hc, "stop", "--help"); !strings.Contains(help, stopScope) {
 				t.Errorf("stop help missing %q: %s", stopScope, help)
+			}
+			removeScope := tc.inspect
+			if tc.caller == "t2" {
+				removeScope = "no sub-agents to remove"
+			}
+			if help := agentHelpText(t, hc, "remove", "--help"); !strings.Contains(help, removeScope) {
+				t.Errorf("remove help missing %q: %s", removeScope, help)
 			}
 			help := agentHelpText(t, hc, "message", "--help")
 			if !strings.Contains(help, tc.message) || strings.Contains(help, tc.forbidden) {
