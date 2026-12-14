@@ -72,7 +72,7 @@ if [ "$1 $2" = "release view" ]; then echo v1; fi
 			if err != nil {
 				t.Fatal(err)
 			}
-			shell := exec.Command("sh", "-s", "--", "--upgrade", "--no-modify-path")
+			shell := exec.Command("sh", "-s", "--", "--no-modify-path")
 			shell.Dir, shell.Env = cmd.Dir, cmd.Env
 			shell.Stdin = strings.NewReader(string(script))
 			cmd = shell

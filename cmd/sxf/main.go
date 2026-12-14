@@ -85,7 +85,7 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 			if err := checkConfigureCheckout(ctx, dir); err != nil {
 				return err
 			}
-		} else if err := install(ctx, dir); err != nil {
+		} else if err := install(ctx, dir, out); err != nil {
 			return err
 		}
 		if err := configureDevTools(ctx, dir, yes, noInput, configuring, out); err != nil {
@@ -96,13 +96,6 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 			out.plain("Repository installation succeeded.")
 			out.plainError(incomplete)
 		}
-		if configuring {
-			return nil
-		}
-		out.plain("git add .sxf/.gitignore .sxf/version .sxf/config .agents/skills/sxf-* .claude/skills/sxf-*\n" +
-			"Review git status and stage the removal of the old sxf launcher and .sxf/config/env.md if tracked.\n" +
-			"git commit -m 'Install saxby-flow'\n" +
-			"git push")
 		return nil
 	}
 	inv, err := parseArgs(args)

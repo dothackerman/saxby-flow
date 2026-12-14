@@ -27,24 +27,32 @@ type resumeCLI struct {
 
 func newResumeCLI(t *testing.T, releases string) *resumeCLI {
 	t.Helper()
+	return newResumeCLIWithReleases(t, releases, "v1.0.0", "v2.0.0")
+}
+
+func newResumeCLIWithReleases(t *testing.T, releases, oldRelease, newRelease string) *resumeCLI {
+	t.Helper()
 	tmp := realTempDir(t)
 	root, bin, home := filepath.Join(tmp, "repo"), filepath.Join(tmp, "bin"), filepath.Join(tmp, "home")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	gitTest(t, tmp, "init", "--bare", "-b", "main", "origin")
-	gitTest(t, tmp, "clone", "origin", "repo")
-	put(t, filepath.Join(root, ".sxf/version"), "v1.0.0\n", 0o644)
+	r := &resumeCLI{t: t, root: root, worktree: root + "-worktrees/7/issue-7", bin: bin, home: home, hc: newFakeHC(t)}
+	r.git(tmp, "init", "--bare", "-b", "main", "origin")
+	r.git(tmp, "clone", "origin", "repo")
+	put(t, filepath.Join(root, ".sxf/version"), oldRelease+"\n", 0o644)
 	put(t, filepath.Join(root, ".sxf/config/ticket.md"), originalWorkflow, 0o644)
 	put(t, filepath.Join(root, ".sxf/config/env.md"), "ORIGINAL_SCOPE\n", 0o644)
 	for _, skill := range []string{"sxf-implement", "sxf-review"} {
 		put(t, filepath.Join(root, ".claude/skills", skill, "SKILL.md"), "skill", 0o644)
 	}
-	gitTest(t, root, "add", ".")
-	gitTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "install")
-	gitTest(t, root, "push", "origin", "main", "HEAD:refs/heads/issue-7")
+	r.git(root, "add", ".")
+	r.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "install")
+	r.git(root, "push", "origin", "main", "HEAD:refs/heads/issue-7")
 	put(t, filepath.Join(bin, "gh"), `#!/bin/sh
 case "$1 $2" in
+ 'auth status') exit 0 ;;
+ 'release view') printf '%s\n' "$SXF_TEST_LATEST_RELEASE" ;;
  'issue view') echo '{"id":"I_7","state":"OPEN"}' ;;
  'repo view') echo '{"defaultBranchRef":{"name":"main"},"url":"https://github.com/owner/repo"}' ;;
  'pr list') echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]}]' ;;
@@ -54,7 +62,7 @@ esac
 `, 0o755)
 	name := "sxf_" + runtime.GOOS + "_" + runtime.GOARCH
 	paths := make([]string, 0, 2)
-	for _, v := range []string{"v1.0.0", "v2.0.0"} {
+	for _, v := range []string{oldRelease, newRelease} {
 		target := filepath.Join(releaseData(home), "sxf/releases", v, name)
 		data, err := os.ReadFile(filepath.Join(releases, v))
 		if err != nil {
@@ -63,18 +71,40 @@ esac
 		put(t, target, string(data), 0o755)
 		paths = append(paths, target)
 	}
-	hc := newFakeHC(t)
-	return &resumeCLI{t: t, root: root, worktree: root + "-worktrees/7/issue-7", bin: bin, home: home, v1: paths[0], v2: paths[1], hc: hc, socket: hc.serveCLI(t, bin)}
+	r.v1, r.v2 = paths[0], paths[1]
+	r.socket = r.hc.serveCLI(t, bin)
+	return r
 }
 
 func (r *resumeCLI) run(args ...string) (string, error) {
 	r.t.Helper()
-	cmd := exec.Command(r.v2, append([]string{"ticket", "7"}, args...)...)
-	cmd.Dir = r.root
-	cmd.Env = append(os.Environ(), "HOME="+r.home, "XDG_DATA_HOME="+filepath.Join(r.home, "data"), "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID=", "SXF_TEST_HC_SOCKET="+r.socket)
-	cmd.Env = append(cmd.Env, r.extra...)
+	return r.invoke(r.root, r.v2, append([]string{"ticket", "7"}, args...)...)
+}
+
+func (r *resumeCLI) invoke(dir, program string, args ...string) (string, error) {
+	r.t.Helper()
+	cmd := exec.CommandContext(r.t.Context(), program, args...)
+	cmd.Dir = dir
+	cmd.Env = append([]string{
+		"HOME=" + r.home,
+		"XDG_DATA_HOME=" + filepath.Join(r.home, "data"),
+		"XDG_CONFIG_HOME=" + filepath.Join(r.home, "config"),
+		"XDG_STATE_HOME=" + filepath.Join(r.home, "state"),
+		"XDG_CACHE_HOME=" + filepath.Join(r.home, "cache"),
+		"PATH=" + strings.Join([]string{r.bin, filepath.Join(r.home, ".local/bin"), os.Getenv("PATH")}, string(os.PathListSeparator)),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GORACE=" + os.Getenv("GORACE"),
+		"SXF_TEST_HC_SOCKET=" + r.socket,
+	}, r.extra...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+func (r *resumeCLI) git(dir string, args ...string) {
+	r.t.Helper()
+	if out, err := r.invoke(dir, "git", args...); err != nil {
+		r.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
 }
 
 func (r *resumeCLI) upgrade() {

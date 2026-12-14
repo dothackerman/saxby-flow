@@ -232,13 +232,30 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$ARGS"\n' > "$dir/sxf_linux_amd64"
 `, 0o755)
 	script, _ := filepath.Abs("../../install.sh")
 	argsFile := filepath.Join(home, "args")
-	cmd := exec.Command("sh", "-c", `cat "$INSTALLER" | sh -s -- --yes --upgrade`)
-	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+bin+":"+os.Getenv("PATH"), "INSTALLER="+script, "ARGS="+argsFile)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatal(string(out), err)
+	repo := t.TempDir()
+	gitTest(t, repo, "init", "-q")
+	subdir := filepath.Join(repo, "subdir")
+	if err := os.Mkdir(subdir, 0o755); err != nil {
+		t.Fatal(err)
 	}
+	run := func(dir string) {
+		t.Helper()
+		cmd := exec.Command("sh", "-c", `cat "$INSTALLER" | sh -s -- --yes --upgrade`)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+bin+":"+os.Getenv("PATH"), "INSTALLER="+script, "ARGS="+argsFile)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(string(out), err)
+		}
+	}
+	for _, dir := range []string{home, subdir} {
+		run(dir)
+		if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
+			t.Fatalf("unexpected checkout setup from %s: %v", dir, err)
+		}
+	}
+	run(repo)
 	data, err := os.ReadFile(argsFile)
-	if err != nil || string(data) != "install\n--yes\n--upgrade\n" {
+	if err != nil || string(data) != "install\n--upgrade\n--yes\n" {
 		t.Fatalf("args: %q %v", data, err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".bashrc")); !os.IsNotExist(err) {
@@ -303,7 +320,7 @@ func TestUpgradeKeepsMigrationWhenCacheFoldersCannotBeCreated(t *testing.T) {
 		put(t, filepath.Join(f.repo, marker), "", 0o644)
 		gitTest(t, f.repo, "add", marker)
 	}
-	launcher, err := os.ReadFile("../../assets/launcher")
+	launcher, err := os.ReadFile("testdata/install/v0.3.0/version-checking-launcher")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,6 +356,9 @@ esac
 		if !strings.Contains(out, want) {
 			t.Errorf("upgrade output missing %q: %s", want, out)
 		}
+	}
+	if strings.Index(out, "git push") > strings.Index(out, "go (go.mod): ~/build") {
+		t.Errorf("expected the migration report before the folder proposals: %s", out)
 	}
 	for _, unwanted := range []string{"Added ~/build", "Added ~/blocked/modules", "yarn.lock", "[all/choose/none]"} {
 		if strings.Contains(out, unwanted) {
