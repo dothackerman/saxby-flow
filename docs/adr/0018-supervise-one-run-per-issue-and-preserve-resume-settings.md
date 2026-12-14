@@ -1,9 +1,12 @@
-# Keep run settings locally to resume across upgrades
+# Supervise one run per issue and preserve resume settings
+
+Ticket and spec share the same branch and worktree for an issue. Saxby locks the issue in the starting checkout and keeps the workflow in the run record.
 
 A lead agent may need a role for the first time after an upgrade. Earlier launch commands cannot tell Saxby which model and thinking effort the user chose for that role. Saxby keeps a Git-ignored run record in the starting checkout and relies on herdr for terminal state and transcript references (ADR 0013).
 
 ## Considered options
 
+- ADR 0011 locked each workflow separately. That allowed a ticket lead and a spec lead to direct the same worktree at once.
 - Read all settings again on resume. A newer release could interpret recorded commands differently, and a new sub-agent could gain access its lead never had.
 - Freeze the entire workflow for the run. Users would have to start a new run to change the settings of a later phase.
 

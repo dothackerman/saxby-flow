@@ -139,31 +139,22 @@ func TestPublishedInstallerUpgradesV040AndResumesRecordedRun(t *testing.T) {
 				if !strings.HasPrefix(call, "hc wait ") || !probed.CompareAndSwap(false, true) {
 					return
 				}
-				for _, competing := range [][]string{
-					{"ticket", "7", "--resume"},
-					{"spec", "7"},
-					{"spec", "7", "--resume"},
-					{"spec", "7", "--resume", "implement"},
-				} {
+				check := func(want string, competing ...string) {
 					ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+					defer cancel()
 					cmd := exec.CommandContext(ctx, shared, competing...)
 					cmd.Dir, cmd.Env = r.root, r.command(r.root, shared).Env
 					output, err := cmd.CombinedOutput()
-					timedOut := ctx.Err()
-					cancel()
-					if timedOut != nil || err == nil || !strings.Contains(string(output), "locked") {
-						t.Errorf("historical resume %v allowed competing %v during %s: %q, %v (context: %v)", args, competing, call, output, err, timedOut)
+					unexpectedLock := want != "locked" && strings.Contains(string(output), "locked")
+					if ctx.Err() != nil || err == nil || unexpectedLock || !strings.Contains(string(output), want) {
+						t.Errorf("historical resume %v during %s: %v = %q, %v (context: %v), want %q", args, call, competing, output, err, ctx.Err(), want)
 					}
 				}
-				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-				other := exec.CommandContext(ctx, shared, "ticket", "8", "--resume", "unknown")
-				other.Dir, other.Env = r.root, r.command(r.root, shared).Env
-				output, err := other.CombinedOutput()
-				timedOut := ctx.Err()
-				cancel()
-				if timedOut != nil || err == nil || !strings.Contains(string(output), "no phase is named") || strings.Contains(string(output), "locked") {
-					t.Errorf("historical resume %v excluded unrelated ticket #8 during %s: %q, %v (context: %v)", args, call, output, err, timedOut)
-				}
+				check("locked", "ticket", "7", "--resume")
+				check("locked", "spec", "7")
+				check("locked", "spec", "7", "--resume")
+				check("locked", "spec", "7", "--resume", "implement")
+				check("no phase is named", "ticket", "8", "--resume", "unknown")
 			})
 		}
 		out, err := r.invoke(r.root, shared, append([]string{"ticket", "7"}, args...)...)

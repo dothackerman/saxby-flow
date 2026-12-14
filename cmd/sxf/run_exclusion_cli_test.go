@@ -65,10 +65,17 @@ func TestWorkflowSupervisorsExcludeEachOther(t *testing.T) {
 			clone := filepath.Join(filepath.Dir(r.root), "clone")
 			r.git(filepath.Dir(r.root), "clone", "origin", "clone")
 			put(t, filepath.Join(clone, ".sxf/config/spec.md"), originalWorkflow, 0o644)
+			r.hc.add(fakeTerm{address: "vanishing", cwd: r.worktree, labels: map[string]string{labelIssue: "7", "sxf-checkout": r.root}})
+			r.hc.onCall(func(call string) {
+				if call == "hc get vanishing --json" {
+					r.hc.remove("vanishing")
+				}
+			})
 			r.hc.expect(turnEnds("t2", "done").label("verdict", "done"))
 			if out, err := r.invoke(clone, r.newer, kinds[1], "7", "--resume", "review"); err != nil {
 				t.Fatalf("independent clone could not supervise issue #7: %v\n%s", err, out)
 			}
+			r.hc.onCall(nil)
 			if err := first.Process.Kill(); err != nil {
 				t.Fatal(err)
 			}
@@ -111,6 +118,31 @@ func TestWorkflowSupervisorsExcludeEachOther(t *testing.T) {
 					}
 				}
 			}
+			if err := os.Remove(otherRecord); err != nil {
+				t.Fatal(err)
+			}
+			inv := invocation{Kind: kinds[0], Issue: "7"}
+			stale, err := loadRunRecord(r.root, inv)
+			if err != nil || stale == nil {
+				t.Fatalf("load crashed run: %v", err)
+			}
+			stale.Completed, stale.RunID = true, strings.Repeat("0", 32)
+			if err := saveRunRecord(r.root, inv, stale); err != nil {
+				t.Fatal(err)
+			}
+			checkStale := func() {
+				t.Helper()
+				out, err := r.invoke(r.root, r.newer, kinds[1], "7", "--resume", "review")
+				if err == nil || !strings.Contains(out, "hc get t1 --json") || strings.Contains(out, "reading") {
+					t.Fatalf("stale completed record hid a surviving lead: %v\n%s", err, out)
+				}
+			}
+			checkStale()
+			stale.Kind = kinds[1]
+			if err := saveRunRecord(r.root, invocation{Kind: stale.Kind, Issue: "7"}, stale); err != nil {
+				t.Fatal(err)
+			}
+			checkStale()
 			if err := os.Remove(otherRecord); err != nil {
 				t.Fatal(err)
 			}

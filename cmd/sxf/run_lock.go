@@ -57,7 +57,7 @@ func lockWorkItem(root string, inv invocation) (_ *supervisorLock, err error) {
 	if err != nil {
 		return nil, err
 	}
-	lock.otherFD, err = lockLegacyWorkflow(dir, otherWorkflow(inv.Kind), inv.Issue, "")
+	lock.otherFD, err = lockLegacyWorkflow(dir, otherKind(inv.Kind), inv.Issue, "")
 	if err != nil {
 		return nil, err
 	}
@@ -97,22 +97,22 @@ func openSupervisorLock(path, env string) (int, bool, error) {
 	return fd, true, nil
 }
 
-func (lock *supervisorLock) close() {
-	for _, fd := range []int{lock.otherFD, lock.workflowFD, lock.issueFD} {
+func (sl *supervisorLock) close() {
+	for _, fd := range []int{sl.otherFD, sl.workflowFD, sl.issueFD} {
 		if fd >= 0 {
 			_ = syscall.Close(fd)
 		}
 	}
-	processIssueLocks.Delete(lock.issuePath)
+	processIssueLocks.Delete(sl.issuePath)
 }
 
-func (lock *supervisorLock) handoff(resume bool) error {
+func (sl *supervisorLock) handoff(resume bool) error {
 	if resume {
-		if err := exportLock(lock.workflowFD, legacyWorkflowLockEnv); err != nil {
+		if err := exportLock(sl.workflowFD, legacyWorkflowLockEnv); err != nil {
 			return err
 		}
 	}
-	return exportLock(lock.issueFD, issueLockEnv)
+	return exportLock(sl.issueFD, issueLockEnv)
 }
 
 func exportLock(fd int, env string) error {
@@ -123,7 +123,7 @@ func exportLock(fd int, env string) error {
 	return os.Setenv(env, strconv.Itoa(fd))
 }
 
-func otherWorkflow(kind string) string {
+func otherKind(kind string) string {
 	if kind == "ticket" {
 		return "spec"
 	}

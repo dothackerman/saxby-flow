@@ -4,7 +4,7 @@ When herdr or the machine restarts, herdr retains terminal records and each harn
 
 ## Considered options
 
-- Keep a separate index of transcripts in the repository's Git metadata. Saxby would have to keep the index in sync with herdr. The local run record serves a different purpose. It preserves settings that terminal records alone cannot supply (ADR 0011).
+- Keep a separate index of transcripts in the repository's Git metadata. Saxby would have to keep the index in sync with herdr. The local run record serves a different purpose. It preserves settings that terminal records alone cannot supply (ADR 0018).
 - Rebuild the launch command from the current workflow. The settings may have changed, and a sub-agent may have started without a configured role.
 - Let herdr restore the original terminal. At the time of the decision, neither Claude Code nor Codex supplied the restart command herdr needed.
 - Send new terminal addresses in continue messages, as originally described in ADR 0006. A second restart could leave an agent using a stale address.

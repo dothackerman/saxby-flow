@@ -11,7 +11,7 @@ A herdr core started from Claude Desktop once passed on settings that disabled C
 
 ## Consequences
 
-Saxby keeps its built-in set of variables, including each terminal's own `HC_*` values. A new run reads additional variable names from the starting checkout's shared and local access files (ADR 0016). Those names stay fixed across delegation and resume (ADR 0011).
+Saxby keeps its built-in set of variables, including each terminal's own `HC_*` values. A new run reads additional variable names from the starting checkout's shared and local access files (ADR 0016). Those names stay fixed across delegation and resume (ADR 0018).
 
 Each terminal supplies the values. This lets repositories share variable names in Git while keeping user-specific values out of the access files and run record.
 
