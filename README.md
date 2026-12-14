@@ -56,6 +56,8 @@ Push before the next run. A run uses the skills on GitHub, so a run that starts 
 
 Run `sxf configure` from the root of a configured checkout after adding a tracked dev-tool marker or to reconsider a previous decline. It uses the setup prompts and saves confirmed choices in `.sxf/config/access.local`. Accepting a previously declined tool removes its decline. To remove an accepted folder, edit `[folders]` in that file.
 
+If a tool query, cache folder or local settings file needs attention, setup explains what to fix and reports which choices it saved. Installation and upgrade still succeed, so you can commit and push the checkout changes. After correcting the reported problem, run `sxf configure` to finish setup. It exits with an error if problems remain. Failed choices leave existing folders and declines in place.
+
 Use `sxf configure --no-input` to preview proposals or `sxf configure --yes` to accept them all, including proposals for previously declined tools. Without a terminal and without `--yes`, the command previews proposals and saves no choices. A new run reads the updated local access scope. A recorded run retains the scope it started with.
 
 ## Prerequisites

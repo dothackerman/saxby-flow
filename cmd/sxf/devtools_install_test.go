@@ -269,6 +269,113 @@ func TestInstallSkipsMissingUV(t *testing.T) {
 	}
 }
 
+func TestInstallKeepsSetupWhenOneToolQueryFails(t *testing.T) {
+	f := newDevToolInstall(t)
+	for _, marker := range []string{"uv.lock", "package-lock.json"} {
+		put(t, filepath.Join(f.repo, marker), "", 0o644)
+		gitTest(t, f.repo, "add", marker)
+	}
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\nexit 7\n", 0o755)
+	put(t, filepath.Join(f.tools, "npm"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/npm-cache\"\n", 0o755)
+	out := f.run(t, "--yes")
+	for _, want := range []string{"uv (uv.lock)", "uv cache dir", "exit status 7", "optional dev-tool configuration is incomplete", "sxf configure", "Added ~/npm-cache/_cacache", "git push"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("install output missing %q: %s", want, out)
+		}
+	}
+	for path, want := range map[string]string{
+		".sxf/version":             "v1\n",
+		".sxf/config/access.local": "[folders]\n~/npm-cache/_cacache\n~/npm-cache/_logs\n",
+	} {
+		data, err := os.ReadFile(filepath.Join(f.repo, path))
+		if err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v", path, data, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.repo, ".agents/skills/sxf-tdd/SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpgradeKeepsMigrationWhenCacheFoldersCannotBeCreated(t *testing.T) {
+	f := newDevToolInstall(t)
+	for _, marker := range []string{"uv.lock", "go.mod", "pnpm-lock.yaml", "yarn.lock"} {
+		put(t, filepath.Join(f.repo, marker), "", 0o644)
+		gitTest(t, f.repo, "add", marker)
+	}
+	launcher, err := os.ReadFile("../../assets/launcher")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(f.repo, "sxf"), string(launcher), 0o755)
+	gitTest(t, f.repo, "add", "sxf")
+	put(t, filepath.Join(f.repo, ".sxf/bin/sxf"), "legacy binary", 0o755)
+	pin := filepath.Join(f.repo, ".sxf/version")
+	put(t, pin, "v0.3.0\n", 0o644)
+	skill := filepath.Join(f.repo, ".agents/skills/sxf-tdd/SKILL.md")
+	put(t, skill, "old skill", 0o644)
+	local := filepath.Join(f.repo, ".sxf/config/access.local")
+	const original = "# keep\n[folders]\n~/custom\n[declined]\nyarn\n"
+	put(t, local, original, 0o644)
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\necho relative-cache\n", 0o755)
+	put(t, filepath.Join(f.tools, "yarn"), "#!/bin/sh\nexit 7\n", 0o755)
+	put(t, filepath.Join(f.tools, "go"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/build\" \"$HOME/blocked/modules\" \"$HOME/go\"\n", 0o755)
+	put(t, filepath.Join(f.tools, "pnpm"), `#!/bin/sh
+case "$*" in
+  'store path') echo "$HOME/pnpm-store";;
+  'config get cache-dir') echo "$HOME/pnpm-cache";;
+  'config get state-dir') echo "$HOME/pnpm-state";;
+  '--version') echo 11.0.0;;
+  *) exit 1;;
+esac
+`, 0o755)
+	blocked := filepath.Join(f.home, "blocked")
+	if err := os.Symlink(filepath.Join(f.home, "missing-target"), blocked); err != nil {
+		t.Fatal(err)
+	}
+
+	out := f.run(t, "--upgrade", "--yes")
+	for _, want := range []string{"uv (uv.lock): invalid cache folder", "go (go.mod): cannot create", "pnpm-store", "git push", "sxf configure"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("upgrade output missing %q: %s", want, out)
+		}
+	}
+	for _, unwanted := range []string{"Added ~/build", "Added ~/blocked/modules", "yarn.lock", "[all/choose/none]"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("upgrade output contains %q: %s", unwanted, out)
+		}
+	}
+	wantChoices := "# keep\n[folders]\n~/custom\n~/pnpm-store\n~/pnpm-cache\n~/pnpm-state\n[declined]\nyarn\n"
+	if got, err := os.ReadFile(local); err != nil || string(got) != wantChoices {
+		t.Fatalf("access.local = %q, %v", got, err)
+	}
+	for _, path := range []string{"sxf", ".sxf/bin/sxf"} {
+		if _, err := os.Stat(filepath.Join(f.repo, path)); !os.IsNotExist(err) {
+			t.Fatalf("legacy %s remains: %v", path, err)
+		}
+	}
+	newSkill, err := os.ReadFile(skill)
+	if err != nil || string(newSkill) == "old skill" {
+		t.Fatalf("shipped skill was not refreshed: %v", err)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/uv-cache\"\n", 0o755)
+	put(t, filepath.Join(f.tools, "yarn"), "#!/bin/sh\ncase \"$*\" in\n  --version) echo 1.22.0;;\n  'cache dir') echo \"$HOME/yarn-cache/v6\";;\n  *) exit 1;;\nesac\n", 0o755)
+	for range 2 {
+		if out, err := f.unattended("configure", "--yes"); err != nil {
+			t.Fatalf("retry: %s %v", out, err)
+		}
+	}
+	wantChoices = "# keep\n[folders]\n~/custom\n~/pnpm-store\n~/pnpm-cache\n~/pnpm-state\n~/uv-cache\n~/build\n~/blocked/modules\n~/go/pkg/sumdb\n~/yarn-cache\n[declined]\n"
+	for path, want := range map[string]string{pin: "v1\n", skill: string(newSkill), local: wantChoices} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("%s = %q, %v", path, got, err)
+		}
+	}
+}
+
 func TestInstallSkipsDisabledGoCache(t *testing.T) {
 	f := newDevToolInstall(t)
 	put(t, filepath.Join(f.repo, "go.mod"), "", 0o644)
@@ -320,6 +427,43 @@ func TestConfigurePrintsProposalsWithoutRecordingUnconfirmedChoices(t *testing.T
 	}
 	if data, err := os.ReadFile(pin); err != nil || string(data) != "v-other\n" {
 		t.Fatalf("pin = %q, %v", data, err)
+	}
+}
+
+func TestConfigureRetriesWhenChoicesCannotBeSaved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires a user subject to filesystem permissions")
+	}
+	f := newDevToolInstall(t)
+	f.run(t, "--no-input")
+	put(t, filepath.Join(f.repo, "uv.lock"), "", 0o644)
+	gitTest(t, f.repo, "add", "uv.lock")
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/uv-cache\"\n", 0o755)
+	local := filepath.Join(f.repo, ".sxf/config/access.local")
+	const original = "# keep\n[folders]\n~/custom\n[declined]\nuv\n"
+	put(t, local, original, 0o644)
+	config := filepath.Dir(local)
+	if err := os.Chmod(config, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(config, 0o755) })
+
+	out, err := f.unattended("configure", "--yes")
+	if err == nil || !strings.Contains(out, "could not save new choices") || !strings.Contains(out, "Restore write access") ||
+		!strings.Contains(out, "run sxf configure") || strings.Contains(out, "Added ") || strings.Contains(out, "Saved choices") {
+		t.Errorf("failed save: %s %v", out, err)
+	}
+	if data, err := os.ReadFile(local); err != nil || string(data) != original {
+		t.Fatalf("choices after failed save: %q %v", data, err)
+	}
+	if err := os.Chmod(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.unattended("configure", "--yes"); err != nil || !strings.Contains(out, "Added ~/uv-cache") {
+		t.Fatalf("retry: %s %v", out, err)
+	}
+	if data, err := os.ReadFile(local); err != nil || string(data) != "# keep\n[folders]\n~/custom\n~/uv-cache\n[declined]\n" {
+		t.Fatalf("choices after retry: %q %v", data, err)
 	}
 }
 

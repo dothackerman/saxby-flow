@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 type knownDevTool struct {
@@ -134,7 +135,10 @@ func toolOutput(ctx context.Context, emptyFolderOutsideRepository, name string, 
 	cmd.Dir = emptyFolderOutsideRepository
 	cmd.Env = append(os.Environ(), keepInstalledGoToolchain)
 	out, err := cmd.Output()
-	return strings.TrimSpace(string(out)), err
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", strings.Join(cmd.Args, " "), err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func checkConfigureCheckout(ctx context.Context, dir string) error {
@@ -157,13 +161,13 @@ func checkConfigureCheckout(ctx context.Context, dir string) error {
 func configureDevTools(ctx context.Context, dir string, accept, noInput, revisitDeclines bool, out *terminalOutput) error {
 	tracked, err := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "--deduplicate", "-z").Output()
 	if err != nil {
-		return fmt.Errorf("list tracked files: %w", err)
+		return fmt.Errorf("cannot list tracked files: %w. Check that git ls-files works in this checkout", err)
 	}
 	const localPath = ".sxf/config/access.local"
 	path := filepath.Join(dir, localPath)
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	data, _, err := readDevToolChoices(path)
+	if err != nil {
+		return fmt.Errorf("cannot read choices in %s: %w. Restore a readable, regular file at that path", localPath, err)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -176,6 +180,7 @@ func configureDevTools(ctx context.Context, dir string, accept, noInput, revisit
 		}
 	}()
 	var proposals []toolProposal
+	var problems []error
 	for _, tool := range knownDevTools {
 		var markers []string
 		for file := range strings.SplitSeq(string(tracked), "\x00") {
@@ -197,13 +202,14 @@ func configureDevTools(ctx context.Context, dir string, accept, noInput, revisit
 		if len(markers) > 1 {
 			found += fmt.Sprintf(" and %d more", len(markers)-1)
 		}
+		source := fmt.Sprintf("%s (%s)", tool.name, found)
 		if _, err := exec.LookPath(tool.name); err != nil {
-			out.plain(fmt.Sprintf("%s (%s): not installed; skipped", tool.name, found))
+			out.plain(fmt.Sprintf("%s: not installed; skipped. Install %s, put it on PATH, then run sxf configure.", source, tool.name))
 			continue
 		}
 		if probe == "" {
 			if probe, err = emptyFolderWithOnlyUserConfigAbove(home); err != nil {
-				return err
+				return fmt.Errorf("cannot create a folder for dev-tool queries: %w. Make sure your home directory is writable", err)
 			}
 		}
 		var result string
@@ -213,60 +219,30 @@ func configureDevTools(ctx context.Context, dir string, accept, noInput, revisit
 			result, err = toolOutput(ctx, probe, tool.name, tool.command...)
 		}
 		if err != nil {
-			return fmt.Errorf("%s cache folder: %w", tool.name, err)
+			problems = append(problems, fmt.Errorf("%s: cache query failed; skipped. Check that the query works in your shell: %w", source, err))
+			continue
 		}
-		folders, err := tool.folders(result, home)
+		proposal, err := tool.propose(source, result, home, string(data))
 		if err != nil {
-			return err
-		}
-		proposal := toolProposal{name: tool.name, source: fmt.Sprintf("%s (%s)", tool.name, found)}
-		seen := make(map[string]bool)
-		for _, folder := range folders {
-			if !filepath.IsAbs(folder) || folder == "/" || folder == home || strings.ContainsAny(folder, "\r\n") {
-				return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
-			}
-			folder = filepath.Clean(folder)
-			if folder == "/" || folder == filepath.Clean(home) {
-				return fmt.Errorf("%s returned invalid cache folder %q", tool.name, folder)
-			}
-			if seen[folder] {
-				continue
-			}
-			seen[folder] = true
-			entry := folder
-			if relative, ok := strings.CutPrefix(folder, home+string(filepath.Separator)); ok {
-				entry = "~/" + relative
-			}
-			info, err := os.Stat(folder)
-			missing := errors.Is(err, os.ErrNotExist)
-			if err != nil && !missing {
-				return err
-			}
-			if err == nil && !info.IsDir() {
-				return fmt.Errorf("%s is not a directory", folder)
-			}
-			listed := localHas(string(data), "folders", entry) || localHas(string(data), "folders", folder)
-			if listed && !missing {
-				continue
-			}
-			proposal.folders = append(proposal.folders, cacheFolder{folder, entry, missing, listed})
+			problems = append(problems, fmt.Errorf("%s: invalid cache folder; skipped. Correct the tool's cache settings: %w", source, err))
+			continue
 		}
 		if len(proposal.folders) > 0 {
 			proposals = append(proposals, proposal)
 		}
 	}
 	if len(proposals) == 0 {
-		return nil
+		return errors.Join(problems...)
 	}
 	if _, err := command(ctx, dir, "git", "check-ignore", "-q", "--", localPath); err != nil {
-		return fmt.Errorf("keep %s local to this checkout by making it untracked and Git-ignored: %w", localPath, err)
+		return errors.Join(errors.Join(problems...), fmt.Errorf("cannot save new choices. Make %s untracked and Git-ignored: %w", localPath, err))
 	}
 	showDevToolProposals(proposals, out)
 	const applyProposals = "Run sxf configure in a terminal to review folder choices. Run sxf configure --yes to accept all proposals, including previously declined tools."
 	if !accept {
 		if noInput {
 			out.plain(applyProposals)
-			return nil
+			return errors.Join(problems...)
 		}
 		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 		if err != nil || !isTerminal(tty) {
@@ -274,14 +250,50 @@ func configureDevTools(ctx context.Context, dir string, accept, noInput, revisit
 				_ = tty.Close()
 			}
 			out.plain(applyProposals)
-			return nil
+			return errors.Join(problems...)
 		}
 		defer func() { _ = tty.Close() }()
 		if err := chooseDevTools(tty, proposals); err != nil {
-			return err
+			return errors.Join(errors.Join(problems...), fmt.Errorf("no choices from this prompt were saved: %w", err))
 		}
 	}
-	return saveDevTools(path, data, proposals, out)
+	return errors.Join(append(problems, saveDevTools(path, proposals, revisitDeclines, out))...)
+}
+
+func (tool knownDevTool) propose(source, result, home, data string) (toolProposal, error) {
+	folders, err := tool.folders(result, home)
+	if err != nil {
+		return toolProposal{}, err
+	}
+	proposal := toolProposal{name: tool.name, source: source}
+	seen := make(map[string]bool)
+	for _, reported := range folders {
+		folder := filepath.Clean(reported)
+		if !filepath.IsAbs(folder) || folder == "/" || folder == filepath.Clean(home) || strings.ContainsAny(reported, "\r\n") {
+			return toolProposal{}, fmt.Errorf("invalid path %q", reported)
+		}
+		if seen[folder] {
+			continue
+		}
+		seen[folder] = true
+		entry := folder
+		if relative, ok := strings.CutPrefix(folder, home+string(filepath.Separator)); ok {
+			entry = "~/" + relative
+		}
+		info, err := os.Stat(folder)
+		missing := errors.Is(err, os.ErrNotExist)
+		if err != nil && !missing {
+			return toolProposal{}, err
+		}
+		if err == nil && !info.IsDir() {
+			return toolProposal{}, fmt.Errorf("%s is not a directory", folder)
+		}
+		listed := localHas(data, "folders", entry) || localHas(data, "folders", folder)
+		if !listed || missing {
+			proposal.folders = append(proposal.folders, cacheFolder{folder, entry, missing})
+		}
+	}
+	return proposal, nil
 }
 
 func emptyFolderWithOnlyUserConfigAbove(home string) (string, error) {
@@ -289,8 +301,8 @@ func emptyFolderWithOnlyUserConfigAbove(home string) (string, error) {
 }
 
 type cacheFolder struct {
-	path, entry     string
-	missing, listed bool
+	path, entry string
+	missing     bool
 }
 
 type toolProposal struct {
@@ -363,19 +375,44 @@ func chooseDevTools(tty *os.File, proposals []toolProposal) error {
 	}
 }
 
-func saveDevTools(path string, original []byte, proposals []toolProposal, out *terminalOutput) error {
-	data := original
-	mode := fs.FileMode(0o644)
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("%s must be a regular file", path)
-		}
-		mode = info.Mode().Perm()
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+func readDevToolChoices(path string) ([]byte, fs.FileMode, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0o644, nil
 	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("%s must be a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	return data, info.Mode().Perm(), err
+}
+
+func saveDevTools(path string, proposals []toolProposal, revisitDeclines bool, out *terminalOutput) error {
+	saveError := func(err error) error {
+		return fmt.Errorf("could not save new choices in %s: %w. Restore write access to the file and its directory", path, err)
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return saveError(err)
+	}
+	defer func() { _ = dir.Close() }()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return saveError(err)
+	}
+	original, mode, err := readDevToolChoices(path)
+	if err != nil {
+		return saveError(err)
+	}
+	data := original
 	var messages []string
+	var problems []error
 	for _, p := range proposals {
+		if !revisitDeclines && localHas(string(data), "declined", p.name) {
+			continue
+		}
 		if p.declined {
 			if !localHas(string(data), "declined", p.name) {
 				data = addLocalLine(data, "declined", p.name)
@@ -383,16 +420,12 @@ func saveDevTools(path string, original []byte, proposals []toolProposal, out *t
 			messages = append(messages, "Declined "+p.name)
 			continue
 		}
+		if err := p.createFolders(out); err != nil {
+			problems = append(problems, err)
+			continue
+		}
 		for _, folder := range p.folders {
-			if folder.missing {
-				if _, err := os.Stat(folder.path); errors.Is(err, os.ErrNotExist) {
-					if err := os.MkdirAll(folder.path, 0o755); err != nil {
-						return err
-					}
-					out.plain("Created " + folder.path)
-				}
-			}
-			if folder.listed || localHas(string(data), "folders", folder.entry) {
+			if localHas(string(data), "folders", folder.entry) || localHas(string(data), "folders", folder.path) {
 				continue
 			}
 			data = addLocalLine(data, "folders", folder.entry)
@@ -403,7 +436,7 @@ func saveDevTools(path string, original []byte, proposals []toolProposal, out *t
 	changed := !bytes.Equal(data, original)
 	if changed {
 		if err := replaceFile(path, bytes.NewReader(data), mode); err != nil {
-			return err
+			return errors.Join(append(problems, saveError(err))...)
 		}
 	}
 	for _, message := range messages {
@@ -411,6 +444,19 @@ func saveDevTools(path string, original []byte, proposals []toolProposal, out *t
 	}
 	if changed {
 		out.plain("Saved choices in " + path + ". Run sxf configure to revisit declines or edit this file to manage its entries.")
+	}
+	return errors.Join(problems...)
+}
+
+func (p toolProposal) createFolders(out *terminalOutput) error {
+	for _, folder := range p.folders {
+		_, statErr := os.Stat(folder.path)
+		if err := os.MkdirAll(folder.path, 0o755); err != nil {
+			return fmt.Errorf("%s: cannot create cache folder %q: %w. Make the destination writable or change the tool's cache settings; no new choices for %s were saved", p.source, folder.path, err, p.name)
+		}
+		if errors.Is(statErr, os.ErrNotExist) {
+			out.plain("Created " + folder.path)
+		}
 	}
 	return nil
 }

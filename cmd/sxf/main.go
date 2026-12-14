@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"time"
@@ -84,13 +85,19 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 			if err := checkConfigureCheckout(ctx, dir); err != nil {
 				return err
 			}
-			return configureDevTools(ctx, dir, yes, noInput, true, out)
-		}
-		if err := install(ctx, dir); err != nil {
+		} else if err := install(ctx, dir); err != nil {
 			return err
 		}
-		if err := configureDevTools(ctx, dir, yes, noInput, false, out); err != nil {
-			return err
+		if err := configureDevTools(ctx, dir, yes, noInput, configuring, out); err != nil {
+			incomplete := fmt.Errorf("optional dev-tool configuration is incomplete\n%w\nAfter fixing the problems above, run sxf configure from the repository root", err)
+			if configuring {
+				return incomplete
+			}
+			out.plain("Repository installation succeeded.")
+			out.plainError(incomplete)
+		}
+		if configuring {
+			return nil
 		}
 		out.plain("git add .sxf/.gitignore .sxf/version .sxf/config .agents/skills/sxf-* .claude/skills/sxf-*\n" +
 			"Review git status and stage the removal of the old sxf launcher and .sxf/config/env.md if tracked.\n" +
