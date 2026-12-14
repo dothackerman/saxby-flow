@@ -354,7 +354,7 @@ func resolveCaller(ctx context.Context, hc hcClient) (terminal, *runRecord, int,
 				return terminal{}, nil, 0, terminal{}, err
 			}
 		}
-		if (oldParent.Address != parent.Address && !oldParent.lost()) || parent.agentID() != id || !parent.matchesAttempt(record) {
+		if (oldParent.Address != parent.Address && !oldParent.canHaveReplacement()) || parent.agentID() != id || !parent.matchesAttempt(record) {
 			return terminal{}, nil, 0, terminal{}, errors.New("missing or unrelated current parent; ask for recovery")
 		}
 		if depth == 0 {

@@ -147,7 +147,11 @@ func (t terminal) cancelledAssignment() bool {
 	return t.taskState() == taskStopped || t.taskState() == taskStopping || t.Labels[labelStopCascade] != ""
 }
 
-func reviveStoppedAgent(ctx context.Context, hc hcClient, out *terminalOutput, parent, old terminal) (terminal, error) {
+func (t terminal) canHaveReplacement() bool {
+	return t.lost() || t.State == "finished" && t.taskState() == taskStopped
+}
+
+func reopenStoppedAgent(ctx context.Context, hc hcClient, out *terminalOutput, parent, old terminal) (terminal, error) {
 	s := newPhaseSupervisor(hc, out, sleep)
 	l, err := s.revival(ctx, old)
 	if err != nil {
@@ -165,6 +169,8 @@ func reviveStoppedAgent(ctx context.Context, hc hcClient, out *terminalOutput, p
 	if err != nil {
 		return terminal{}, err
 	}
-	s.releaseRunLabels(ctx, old.Address)
+	if old.lost() {
+		s.releaseRunLabels(ctx, old.Address)
+	}
 	return revived, nil
 }

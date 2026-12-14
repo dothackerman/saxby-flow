@@ -235,7 +235,7 @@ func directAgents(ctx context.Context, hc hcClient, caller terminal, record *run
 		if err != nil {
 			return nil, fmt.Errorf("cannot inspect sub-agent parent; ask for recovery: %w", err)
 		}
-		if oldParent.agentID() != parentID || !oldParent.matchesAttempt(record) || (oldParent.Address != caller.Address && !oldParent.lost()) {
+		if oldParent.agentID() != parentID || !oldParent.matchesAttempt(record) || (oldParent.Address != caller.Address && !oldParent.canHaveReplacement()) {
 			return nil, errors.New("sub-agent parent relationship needs recovery; ask your parent for help")
 		}
 		childName := child.Labels["sxf-name"]
@@ -453,8 +453,8 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 		return fmt.Errorf("cancellation of %s is pending; finish it with sxf agent stop %s", args[0], args[0])
 	}
 	if child.taskState() == taskStopped {
-		if child.lost() {
-			child, err = reviveStoppedAgent(ctx, hc, out, caller, child)
+		if child.State == "finished" {
+			child, err = reopenStoppedAgent(ctx, hc, out, caller, child)
 			if err != nil {
 				return err
 			}

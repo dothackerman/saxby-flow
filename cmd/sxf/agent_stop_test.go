@@ -95,6 +95,7 @@ func TestBuiltResumeLeavesCancellationStoppedUntilParentAssignsNewWork(t *testin
 	if output, err := agent("t1", "stop", "implementer"); err == nil || !strings.Contains(output, "investigator: stop unresolved") {
 		t.Fatalf("expected partial stop: %v, %s", err, output)
 	}
+	r.hc.finish("t2")
 	if err := r.hc.client().label(t.Context(), "t3", map[string]string{labelInterrupted: continuationReady}); err != nil {
 		t.Fatal(err)
 	}
