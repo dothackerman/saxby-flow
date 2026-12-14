@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,7 +68,61 @@ func (r githubRepo) branch(ctx context.Context, issue, issueID string) (runBranc
 	return head, err
 }
 
-func prepareRun(ctx context.Context, root string, inv invocation, out *terminalOutput) (runInfo, error) {
+func (r githubRepo) checkWorkflow(ctx context.Context, inv invocation, issueID string, out *terminalOutput) error {
+	const query = `query($issueID: ID!) {
+		node(id: $issueID) {
+			... on Issue {
+				parent { number url }
+				subIssues(first: 1) { totalCount }
+			}
+		}
+	}`
+	project, err := url.Parse(r.URL)
+	if err != nil || project.Hostname() == "" {
+		return fmt.Errorf("cannot look up GitHub relationships for issue #%s: invalid repository URL %q", inv.Issue, r.URL)
+	}
+	result, err := command(ctx, r.Dir, "gh", "api", "graphql", "--hostname", project.Hostname(), "-f", "query="+query, "-f", "issueID="+issueID)
+	if err != nil {
+		return fmt.Errorf("cannot look up GitHub relationships for issue #%s: %w", inv.Issue, err)
+	}
+	var relationships struct {
+		Data struct {
+			Node struct {
+				Parent    json.RawMessage
+				SubIssues struct{ TotalCount *int }
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(result), &relationships); err != nil {
+		return fmt.Errorf("cannot read GitHub relationships for issue #%s: %w", inv.Issue, err)
+	}
+	issue := relationships.Data.Node
+	if len(issue.Parent) == 0 || issue.SubIssues.TotalCount == nil || *issue.SubIssues.TotalCount < 0 {
+		return fmt.Errorf("GitHub returned incomplete relationships for issue #%s", inv.Issue)
+	}
+	var parent *struct {
+		Number int
+		URL    string
+	}
+	if err := json.Unmarshal(issue.Parent, &parent); err != nil {
+		return fmt.Errorf("cannot read GitHub parent for issue #%s: %w", inv.Issue, err)
+	}
+	if parent != nil && (parent.Number <= 0 || parent.URL == "") {
+		return fmt.Errorf("GitHub returned an incomplete parent for issue #%s", inv.Issue)
+	}
+	hasSubIssues := *issue.SubIssues.TotalCount > 0
+	switch {
+	case inv.Kind == "ticket" && hasSubIssues:
+		return fmt.Errorf("issue #%s has sub-issues. Use sxf spec %s", inv.Issue, inv.Issue)
+	case inv.Kind == "spec" && !hasSubIssues:
+		return fmt.Errorf("issue #%s has no sub-issues. Use sxf ticket %s", inv.Issue, inv.Issue)
+	case inv.Kind == "ticket" && parent != nil:
+		out.plainError(fmt.Errorf("WARNING: issue #%s has parent issue #%d (%s). This ticket will run individually", inv.Issue, parent.Number, parent.URL))
+	}
+	return nil
+}
+
+func prepareRun(ctx context.Context, root string, inv invocation, recordedResume bool, out *terminalOutput) (runInfo, error) {
 	var run runInfo
 	issue := inv.Issue
 	out.say("run #%s: reading %s #%s and the repo on GitHub", issue, inv.Kind, issue)
@@ -109,6 +164,11 @@ func prepareRun(ctx context.Context, root string, inv invocation, out *terminalO
 		return run, fmt.Errorf("%s has no default branch on GitHub. Push a first commit to it, then start the run again", remote)
 	}
 	repo.URL = project.URL
+	if !recordedResume {
+		if err := repo.checkWorkflow(ctx, inv, item.ID, out); err != nil {
+			return run, err
+		}
+	}
 	out.say("run #%s: checking that %s is pushed", issue, base)
 	if err := checkPushed(ctx, root, base); err != nil {
 		return run, err

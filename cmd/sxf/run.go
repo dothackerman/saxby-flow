@@ -79,7 +79,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		return err
 	}
 	started := time.Now()
-	run, err := prepareRun(ctx, root, inv, out)
+	run, err := prepareRun(ctx, root, inv, inv.Resume && record != nil, out)
 	if err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}

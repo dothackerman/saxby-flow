@@ -42,6 +42,7 @@ func TestRunThroughCLI(t *testing.T) {
 	put(t, filepath.Join(tmp, "gh"), `#!/bin/sh
 case "$1 $2" in
  'issue view') echo '{"id":"I_7","state":"OPEN"}'  ;;
+ 'api graphql') echo '{"data":{"node":{"parent":null,"subIssues":{"totalCount":0}}}}' ;;
  'repo view') echo '{"defaultBranchRef":{"name":"main"},"url":"https://github.com/owner/repo"}' ;;
   'pr list') echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]}]'  ;;
  'pr view') echo https://example.test/pull/7 ;;
@@ -765,6 +766,7 @@ printf 'gh %s %s\n' "$1" "$2" >> "$EVENTS"
 [ "gh $1 $2" != "$FAIL_COMMAND" ] || exit 1
 case "$1 $2" in
  'issue view') echo '{"id":"I_7","state":"OPEN"}' ;;
+ 'api graphql') printf '{"data":{"node":{"parent":null,"subIssues":{"totalCount":%s}}}}\n' "$SUB_ISSUE_COUNT" ;;
  'repo view') echo '{"defaultBranchRef":{"name":"trunk"},"url":"https://github.com/owner/repo"}' ;;
  'pr list') echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]}]' ;;
  'pr view') echo https://example.test/pull/7 ;;
@@ -827,6 +829,11 @@ esac
 			t.Chdir(root)
 			t.Setenv("PATH", tmp+":"+os.Getenv("PATH"))
 			t.Setenv("FAIL_COMMAND", tc.fail)
+			subIssueCount := "0"
+			if tc.kind == "spec" {
+				subIssueCount = "1"
+			}
+			t.Setenv("SUB_ISSUE_COUNT", subIssueCount)
 			inv, err := parseArgs(append([]string{tc.kind, "7"}, tc.args...))
 			if err != nil {
 				t.Fatal(err)

@@ -53,9 +53,25 @@ func newResumeCLIWithReleases(t *testing.T, releases, oldRelease, newRelease str
 case "$1 $2" in
  'auth status') exit 0 ;;
  'release view') printf '%s\n' "$SXF_TEST_LATEST_RELEASE" ;;
- 'issue view') echo '{"id":"I_7","state":"OPEN"}' ;;
+ 'issue view') printf '{"id":"I_7","state":"%s"}\n' "${SXF_TEST_ISSUE_STATE:-OPEN}" ;;
  'repo view') echo '{"defaultBranchRef":{"name":"main"},"url":"https://github.com/owner/repo"}' ;;
- 'pr list') echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]}]' ;;
+ 'api graphql')
+   case "$*" in
+     *'subIssues(first: 1)'*) ;;
+     *) echo 'expected the complete sub-issue count' >&2; exit 1 ;;
+   esac
+   if [ "$SXF_TEST_RELATIONSHIPS" = fail ]; then
+     echo 'GitHub API unavailable' >&2
+     exit 1
+   fi
+   if [ -n "$SXF_TEST_RELATIONSHIPS" ]; then
+     printf '%s\n' "$SXF_TEST_RELATIONSHIPS"
+   else
+     echo '{"data":{"node":{"parent":null,"subIssues":{"totalCount":0}}}}'
+   fi ;;
+ 'pr list')
+   if [ -n "$SXF_TEST_BRANCH_LOOKUP" ]; then touch "$SXF_TEST_BRANCH_LOOKUP"; fi
+   echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]}]' ;;
  'pr view') echo https://example.test/pull/7 ;;
  *) exit 1 ;;
 esac
@@ -118,7 +134,94 @@ func (r *resumeCLI) upgrade() {
 	put(r.t, filepath.Join(r.root, ".sxf/config/env.md"), "CHANGED_SCOPE\n", 0o644)
 }
 
+func TestBuiltCLIChecksIssueRelationships(t *testing.T) {
+	releases := t.TempDir()
+	release := "v1.0.0"
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-ldflags=-X main.version="+release, "-o", filepath.Join(releases, release), ".")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build: %s %v", out, err)
+	}
+	const (
+		parent   = `{"number":19,"url":"https://github.com/other/repo/issues/19"}`
+		leaf     = `"subIssues":{"totalCount":0}`
+		children = `"subIssues":{"totalCount":1,"nodes":[{"state":"CLOSED"}]}`
+	)
+	for _, tc := range []struct {
+		name, kind, parent, subIssues string
+		state, reply, wantErr         string
+		args                          []string
+		warn                          bool
+	}{
+		{name: "standalone ticket", kind: "ticket", parent: "null", subIssues: leaf},
+		{name: "spec without sub-issues", kind: "spec", parent: "null", subIssues: leaf, wantErr: "sxf ticket 7"},
+		{name: "sub-issue ticket", kind: "ticket", parent: parent, subIssues: leaf, warn: true},
+		{name: "sub-issue spec without sub-issues", kind: "spec", parent: parent, subIssues: leaf, wantErr: "sxf ticket 7"},
+		{name: "ticket with a closed sub-issue", kind: "ticket", parent: "null", subIssues: children, wantErr: "sxf spec 7"},
+		{name: "custom spec workflow with a closed sub-issue", kind: "spec", parent: "null", subIssues: children},
+		{name: "ticket with both relationships", kind: "ticket", parent: parent, subIssues: children, wantErr: "sxf spec 7"},
+		{name: "nested spec", kind: "spec", parent: parent, subIssues: children},
+		{name: "adopting a branch with the wrong workflow", kind: "ticket", parent: "null", subIssues: children, args: []string{"--adopt"}, wantErr: "sxf spec 7"},
+		{name: "named start without a record", kind: "spec", parent: parent, subIssues: leaf, args: []string{"--resume", "implement"}, wantErr: "sxf ticket 7"},
+		{name: "closed issue", kind: "ticket", state: "CLOSED", reply: "fail", wantErr: "issue #7 is closed"},
+		{name: "relationship lookup fails", kind: "ticket", reply: "fail", wantErr: "GitHub relationships for issue #7"},
+		{name: "incomplete relationships", kind: "spec", reply: `{"data":{"node":{"subIssues":{"totalCount":0}}}}`, wantErr: "incomplete relationships for issue #7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newResumeCLIWithReleases(t, releases, release, release)
+			put(t, filepath.Join(r.root, ".sxf/config/spec.md"), originalWorkflow, 0o644)
+			if slices.Contains(tc.args, "--adopt") {
+				head := gitTest(t, r.root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+					"commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "work on linked branch")
+				r.git(r.root, "push", "origin", head+":refs/heads/issue-7")
+			}
+			reply := tc.reply
+			if reply == "" {
+				reply = `{"data":{"node":{"parent":` + tc.parent + "," + tc.subIssues + "}}}"
+			}
+			branchLookup := filepath.Join(t.TempDir(), "branch-lookup")
+			r.extra = []string{"SXF_TEST_RELATIONSHIPS=" + reply, "SXF_TEST_BRANCH_LOOKUP=" + branchLookup, "SXF_TEST_ISSUE_STATE=" + tc.state}
+			if tc.wantErr == "" {
+				r.hc.expect(turnEnds("t1", "done").label("verdict", "done"), turnEnds("t2", "done").label("verdict", "done"))
+			}
+			out, err := r.invoke(r.root, r.newer, append([]string{tc.kind, "7"}, tc.args...)...)
+			if tc.wantErr == "" {
+				if err != nil || !strings.Contains(out, "run #7: done") || len(r.hc.runCommands()) != 2 {
+					t.Fatalf("run did not complete: %v\n%s", err, out)
+				}
+			} else {
+				if !exitCode(err, 1) || !strings.Contains(out, tc.wantErr) {
+					t.Errorf("wanted failure with %q: %v\n%s", tc.wantErr, err, out)
+				}
+				if !strings.HasPrefix(tc.wantErr, "sxf ") && (strings.Contains(out, "sxf ticket 7") || strings.Contains(out, "sxf spec 7")) {
+					t.Errorf("suggested a workflow after failing to verify the issue: %s", out)
+				}
+				for _, path := range []string{branchLookup, r.worktree} {
+					if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("created %s after rejection: %v", path, err)
+					}
+				}
+				if branch := gitTest(t, r.root, "branch", "--list", "issue-7"); branch != "" {
+					t.Errorf("local run branch exists after rejection: %s", branch)
+				}
+				if got := r.hc.runCommands(); len(got) != 0 {
+					t.Errorf("agent launches after rejection: %q", got)
+				}
+			}
+			warning := strings.Index(out, "WARNING")
+			if tc.warn {
+				if warning < 0 || warning > strings.Index(out, "finding or creating the run branch") ||
+					!strings.Contains(out, "https://github.com/other/repo/issues/19") || !strings.Contains(out, "individually") {
+					t.Errorf("missing parent warning before branch preparation: %s", out)
+				}
+			} else if warning >= 0 {
+				t.Errorf("unexpected warning: %s", out)
+			}
+		})
+	}
+}
+
 func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
+	const addedSubIssue = `SXF_TEST_RELATIONSHIPS={"data":{"node":{"parent":null,"subIssues":{"totalCount":1}}}}`
 	releases := t.TempDir()
 	for _, v := range []string{"v1.0.0", "v2.0.0"} {
 		cmd := exec.Command("go", "build", "-buildvcs=false", "-ldflags=-X main.version="+v, "-o", filepath.Join(releases, v), ".")
@@ -132,6 +235,7 @@ func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
 			t.Fatalf("expected unfinished phase: %s", out)
 		}
 		r.upgrade()
+		r.extra = []string{addedSubIssue}
 		r.hc.stopHerdr("stopped_by_restart")
 		r.hc.expect(startsIdle("t2"), turnEnds("t2", "done").label("verdict", "done"), turnEnds("t3", "done").label("verdict", "done"))
 		out, err := r.run("--resume")
@@ -166,11 +270,16 @@ func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
 			t.Fatalf("initial run: %s %v", out, err)
 		}
 		r.upgrade()
+		r.extra = []string{addedSubIssue}
 		r.hc.expect(turnEnds("t3", "done").label("verdict", "done"))
 		out, err := r.run("--resume", "review")
 		if err != nil || !strings.Contains(out, "v1.0.0") || !strings.Contains(out, "lead=opus:low") {
 			t.Fatalf("named restart: %s %v", out, err)
 		}
+		if out, err := r.run(); !exitCode(err, 1) || !strings.Contains(out, "sxf spec 7") {
+			t.Fatalf("fresh run after relationship change: %s %v", out, err)
+		}
+		r.extra = nil
 		r.hc.expect(turnEnds("t4", "done").label("verdict", "done"), turnEnds("t5", "done").label("verdict", "done"))
 		if out, err := r.run(); err != nil {
 			t.Fatalf("new run: %s %v", out, err)
