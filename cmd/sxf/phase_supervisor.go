@@ -381,13 +381,9 @@ func (s phaseSupervisor) pendingPhaseTasks(ctx context.Context, lead terminal) (
 				pending = true
 			}
 		case taskPreparing, taskSending, taskSubmitted:
-			if term.State != "live" {
-				failure = errors.Join(failure, fmt.Errorf("sub-agent %s ended before its task was reported", term.Name))
-				continue
-			}
-			pending = true
-		case taskFailed:
-			failure = errors.Join(failure, fmt.Errorf("sub-agent %s did not receive its task", term.Name))
+			pending = pending || term.confirmedAgentFailure() == ""
+		case taskFailed, taskNotSubmitted:
+			continue
 		default:
 			failure = errors.Join(failure, fmt.Errorf("sub-agent %s has an unknown task state %q", term.Name, state))
 		}

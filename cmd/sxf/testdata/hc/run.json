@@ -339,5 +339,146 @@
       "turn": 0
     },
     "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--no-parent",
+      "--cwd",
+      "/work",
+      "--name",
+      "sxfprobe-notice-lead",
+      "--",
+      "sh",
+      "-c",
+      "printf '\\033]7501;state=idle\\007'; stty -echo; cat; sleep 120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t13",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-notice-lead",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--parent",
+      "t13",
+      "--cwd",
+      "/work",
+      "--name",
+      "sxfprobe-notice-parent",
+      "--",
+      "sh",
+      "-c",
+      "printf '\\033]7501;state=idle\\007'; stty -echo; cat; sleep 120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t14",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-notice-parent",
+      "parent": "t13",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--parent",
+      "t14",
+      "--cwd",
+      "/work",
+      "--name",
+      "sxfprobe-error",
+      "--",
+      "sh",
+      "-c",
+      "printf '\\033]7501;state=error:msg=TW9kZWwgZXhhbXBsZSBpcyBub3Qgc3VwcG9ydGVk\\007'; sleep 120"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t15",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-error",
+      "parent": "t14",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--parent",
+      "t13",
+      "--cwd",
+      "/work",
+      "--name",
+      "sxfprobe-unreported",
+      "--",
+      "sh",
+      "-c",
+      "sleep 1; exit 0"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t16",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-unreported",
+      "parent": "t13",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "run",
+      "--json",
+      "--bg",
+      "--outlive-parent",
+      "--no-parent",
+      "--cwd",
+      "/work",
+      "--name",
+      "sxfprobe-unsettled",
+      "--",
+      "sh",
+      "-c",
+      "while :; do printf .; sleep .03; done"
+    ],
+    "exit": 0,
+    "stdout": {
+      "address": "t17",
+      "agent": "sh",
+      "cwd": "/work",
+      "name": "sxfprobe-unsettled",
+      "state": "live",
+      "turn": 0
+    },
+    "stderr": ""
   }
 ]

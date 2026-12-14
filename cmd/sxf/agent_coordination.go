@@ -22,7 +22,7 @@ func agentRead(args []string, hc hcClient, out *terminalOutput) error {
 	if depth >= 2 {
 		return errors.New("you have no sub-agents to inspect; ask your parent for help")
 	}
-	child, err := directAgent(ctx, hc, caller, record, args[0], false)
+	child, err := directAgent(ctx, hc, caller, record, args[0])
 	if err != nil {
 		return err
 	}
@@ -83,11 +83,19 @@ func agentWait(args []string, hc hcClient, out *terminalOutput) error {
 func waitForDirectAgents(ctx context.Context, hc hcClient, caller terminal, children map[string]terminal, seconds int) (waitResult, error) {
 	var live []terminal
 	moved := false
+	hasFailure := false
 	for _, child := range children {
+		if child.confirmedAgentFailure() != "" || child.taskState() == taskFailed || child.taskState() == taskNotSubmitted {
+			hasFailure = true
+			continue
+		}
 		if child.State == "live" {
 			live = append(live, child)
 			moved = moved || child.Parent != caller.Address
 		}
+	}
+	if len(live) == 0 && hasFailure {
+		return waitResult{Reason: "status"}, nil
 	}
 	if !moved {
 		return hc.wait(ctx, caller.Address, time.Duration(seconds)*time.Second, true)
@@ -106,13 +114,13 @@ func waitForDirectAgents(ctx context.Context, hc hcClient, caller terminal, chil
 	return waitResult{Reason: "timeout"}, nil
 }
 
-func directAgent(ctx context.Context, hc hcClient, caller terminal, record *runRecord, name string, requireLive bool) (terminal, error) {
+func directAgent(ctx context.Context, hc hcClient, caller terminal, record *runRecord, name string) (terminal, error) {
 	children, err := directAgents(ctx, hc, caller, record, name)
 	if err != nil {
 		return terminal{}, err
 	}
 	child, ok := children[name]
-	if !ok || name == "" || requireLive && child.State != "live" {
+	if !ok || name == "" {
 		return terminal{}, errors.New("no unique current direct sub-agent by that name; ask your parent to coordinate other agents")
 	}
 	return child, nil
@@ -177,19 +185,34 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 	}
 	for _, child := range chosen {
 		state := child.Status.State
-		if child.State != "live" {
-			state = "exited"
-		} else if state == "" || state == "done" {
+		if child.lost() {
+			state = "lost (" + child.Reason + ")"
+		} else if child.State != "live" {
+			state = "finished"
+			if child.Reason != "" {
+				state = child.Reason
+			}
+		} else if state == "" {
+			state = "no status reported"
+		} else if state == "done" {
 			state = "idle"
 		}
 		line := child.Labels["sxf-name"] + ": " + state
 		if task := child.Labels[labelTask]; task != "" {
 			line += " (task " + task + ")"
 		}
+		if delivery := child.assignmentStatus(); delivery != "" {
+			line += "\n" + delivery
+		}
+		if failure := child.confirmedAgentFailure(); failure != "" {
+			line += "\nConfirmed agent failure: " + failure + ". " + inspectAgent(child.Labels["sxf-name"])
+		} else if state == "blocked" {
+			line += "\nHarness blocker: " + child.humanWaitDetail() + ". " + inspectAgent(child.Labels["sxf-name"])
+		}
 		if outcome := child.Labels["sxf-outcome"]; outcome != "" {
 			if child.Labels["sxf-report-state"] == "preparing" {
 				line += "\nReport (submission unconfirmed): " + outcome
-			} else if child.taskState() == taskReported {
+			} else if child.hasCurrentReport() {
 				line += "\nReport: " + outcome
 			} else {
 				line += "\nPrevious report: " + outcome
@@ -219,8 +242,11 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 	if depth >= 2 {
 		return errors.New("you cannot address sub-agents; ask your parent to coordinate")
 	}
-	child, err := directAgent(ctx, hc, caller, record, args[0], true)
+	child, err := directAgent(ctx, hc, caller, record, args[0])
 	if err != nil {
+		return err
+	}
+	if err := child.acceptsMessage(); err != nil {
 		return err
 	}
 	lock, err := lockAgentTask(record, child.Labels["sxf-agent-id"])
@@ -232,8 +258,11 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
-	child, err = directAgent(ctx, hc, caller, record, args[0], true)
+	child, err = directAgent(ctx, hc, caller, record, args[0])
 	if err != nil {
+		return err
+	}
+	if err := child.acceptsMessage(); err != nil {
 		return err
 	}
 	previous := child.Labels[labelTask]
@@ -249,7 +278,7 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 		}
 		return fmt.Errorf("follow-up was not sent: %w", err)
 	}
-	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSubmitted}); err != nil {
+	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSubmitted, labelTaskDetail: "", "sxf-report-state": ""}); err != nil {
 		return fmt.Errorf("follow-up was submitted but tracking failed; inspect before retrying: %w", err)
 	}
 	out.plain("Follow-up submitted; check activity to see whether the sub-agent acted on it.")

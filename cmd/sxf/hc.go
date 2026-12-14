@@ -82,7 +82,9 @@ type terminal struct {
 	Foreground    struct{ Cwd string }
 	Labels        map[string]string
 	CreatedMS     int64 `json:"created_ms"`
-	DieWithParent bool  `json:"die_with_parent"`
+	ExitCode      *int  `json:"exit_code"`
+	Signal        *int
+	DieWithParent bool `json:"die_with_parent"`
 	Keep          bool
 	Reported      bool
 }
@@ -249,6 +251,27 @@ const (
 	sendUncertain
 )
 
+type herdrError struct{ Kind, Message, Hint string }
+
+func reportedHerdrError(err error) herdrError {
+	var result struct{ Error herdrError }
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		_ = json.Unmarshal(exit.Stderr, &result)
+	}
+	return result.Error
+}
+
+func sendDetail(err error) string {
+	reported := reportedHerdrError(err)
+	if reported.Message != "" {
+		if strings.HasPrefix(reported.Hint, "nothing was typed") {
+			return reported.Message + " (nothing was typed)"
+		}
+		return reported.Message
+	}
+	return err.Error()
+}
+
 func classifySend(err error) sendOutcome {
 	if err == nil {
 		return sendSubmitted
@@ -261,6 +284,8 @@ func classifySend(err error) sendOutcome {
 	case exitCode(err, 9):
 		return sendBlocked
 	case exitCode(err, 3), exitCode(err, 11):
+		return sendUnavailable
+	case strings.HasPrefix(reportedHerdrError(err).Hint, "nothing was typed"):
 		return sendUnavailable
 	default:
 		return sendUncertain
