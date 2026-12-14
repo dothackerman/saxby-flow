@@ -10,15 +10,15 @@ A phase is a `## name` heading. Phases run top to bottom. Add, delete, or move a
 
 ## implement
 skill: sxf-implement-spec
-lead: opus-5.5:medium
-implementer: sonnet-5.5:medium
-merger: haiku-5.5:high
+lead: gpt-6.3-astra:medium
+implementer: gpt-6.2-sol:high
+merger: gpt-6-luna:high
 
 ## review
 skill: sxf-code-review
-lead: gpt-6.2-astra:medium
-reviewer: gpt-6.2-sol:medium
+lead: gpt-6.3-astra:medium
+reviewer: gpt-6.2-sol:high
 
 ## pr
 skill: sxf-pr
-lead: sonnet-5.5:medium
+lead: gpt-6.1-terra:high
