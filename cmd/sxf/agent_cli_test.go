@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,151 @@ func TestAgentReportRejectsConflictingMessageSources(t *testing.T) {
 	if err == nil || !strings.Contains(string(out), "cannot combine") {
 		t.Fatalf("report = %q, %v; want conflict error", out, err)
 	}
+}
+
+func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
+	hc, root := delegationFixture(t)
+	hc.expect(startsIdle("t1"), startsIdle("t2"))
+	directCommands := map[string]string{
+		"start":  "Start a direct sub-agent.",
+		"send":   "Send a follow-up to a direct sub-agent.",
+		"wait":   "Wait for direct sub-agent activity.",
+		"status": "List direct sub-agent status and reports.",
+		"read":   "Read recent activity of a direct sub-agent.",
+	}
+	reportsToParent := map[string]string{
+		"done":    "Report completion to your parent.",
+		"blocked": "Report a blocker to your parent.",
+		"message": "Send a progress update to your parent.",
+	}
+	for _, tc := range []struct {
+		caller      string
+		reports     map[string]string
+		canDelegate bool
+		roles       string
+	}{
+		{"lead", map[string]string{"done": "Mark the phase done.", "blocked": "Mark the phase blocked."}, true, "Configured roles: reviewer"},
+		{"t1", reportsToParent, true, ""},
+		{"t2", reportsToParent, false, ""},
+	} {
+		t.Run(tc.caller, func(t *testing.T) {
+			t.Setenv("HC_TERMINAL_ID", tc.caller)
+			help := agentHelpText(t, hc, "--help")
+			if !strings.HasPrefix(help, "usage: sxf agent <command> [options]\n") {
+				t.Errorf("missing usage line in %q", help)
+			}
+			_, commands, ok := strings.Cut(help, "Available commands:\n")
+			if !ok {
+				t.Fatalf("missing command list in %q", help)
+			}
+			commands, _, _ = strings.Cut(commands, "\n\n")
+			want := maps.Clone(tc.reports)
+			if tc.canDelegate {
+				maps.Copy(want, directCommands)
+			}
+			for line := range strings.SplitSeq(commands, "\n") {
+				name, description, _ := strings.Cut(strings.TrimSpace(line), " ")
+				if expected, found := want[name]; !found || strings.TrimSpace(description) != expected {
+					t.Errorf("unexpected command line %q", line)
+				}
+				delete(want, name)
+			}
+			if len(want) != 0 {
+				t.Errorf("missing commands %v", want)
+			}
+			if !strings.Contains(help, "sxf agent <command> --help") {
+				t.Error("missing command help hint")
+			}
+			if tc.roles != "" {
+				if !strings.Contains(help, tc.roles) {
+					t.Errorf("missing %q in %q", tc.roles, help)
+				}
+			} else if strings.Contains(strings.ToLower(help), "role") || strings.Contains(help, "reviewer") {
+				t.Errorf("help exposes configured roles: %q", help)
+			}
+			if !tc.canDelegate {
+				for _, forbidden := range []string{"delegat", "sub-agent"} {
+					if strings.Contains(strings.ToLower(help), forbidden) {
+						t.Errorf("second-level help mentions %q: %q", forbidden, help)
+					}
+				}
+			}
+			for _, alias := range [][]string{nil, {"help"}, {"-h"}} {
+				if got := agentHelpText(t, hc, alias...); got != help {
+					t.Errorf("help form %v differs from --help: %q", alias, got)
+				}
+			}
+		})
+		if tc.canDelegate {
+			t.Setenv("HC_TERMINAL_ID", tc.caller)
+			if _, err := runAgentCommand([]string{"agent", "start", "--model", "gpt-test", "--effort", "high", "inspect"}, hc.client(), discardOutput()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	inv := invocation{Kind: "ticket", Issue: "7"}
+	record, err := loadRunRecord(root, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Phase.Roles = nil
+	if err := saveRunRecord(root, inv, record); err != nil {
+		t.Fatal(err)
+	}
+	if help := agentHelpText(t, hc, "--help"); !strings.Contains(help, "Configured roles: none") {
+		t.Errorf("missing empty role list in %q", help)
+	}
+}
+
+func TestAgentStartHelpMatchesDelegationAtEachDepth(t *testing.T) {
+	hc, _ := delegationFixture(t)
+	hc.expect(startsIdle("t1"), startsIdle("t2"))
+	for _, tc := range []struct {
+		caller string
+		role   bool
+	}{
+		{"lead", true},
+		{"t1", false},
+		{"t2", false},
+	} {
+		t.Setenv("HC_TERMINAL_ID", tc.caller)
+		help := agentHelpText(t, hc, "start", "--help")
+		if got := agentHelpText(t, hc, "start", "-h"); got != help {
+			t.Errorf("%s: start -h differs from --help: %q", tc.caller, got)
+		}
+		if tc.caller == "t2" {
+			if !strings.Contains(strings.ToLower(help), "delegation is disabled for this agent") || strings.Contains(help, "--model") || strings.Contains(help, "--role") {
+				t.Errorf("second-level start help = %q", help)
+			}
+			break
+		}
+		for _, want := range []string{"usage: sxf agent start", "--model MODEL --effort EFFORT", "--name NAME", "--cwd DIRECTORY", "--stdin"} {
+			if !strings.Contains(help, want) {
+				t.Errorf("%s: start help missing %q: %q", tc.caller, want, help)
+			}
+		}
+		if strings.Contains(help, "--role ROLE") != tc.role || (!tc.role && strings.Contains(strings.ToLower(help), "role")) {
+			t.Errorf("%s: start help role selection = %q", tc.caller, help)
+		}
+		if _, err := runAgentCommand([]string{"agent", "start", "--model", "gpt-test", "--effort", "high", "inspect"}, hc.client(), discardOutput()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(hc.runCommands()) != 2 {
+		t.Fatal("start help launched a terminal")
+	}
+}
+
+func agentHelpText(t *testing.T, hc *fakeHC, args ...string) string {
+	t.Helper()
+	var output bytes.Buffer
+	handled, err := runAgentCommand(append([]string{"agent"}, args...), hc.client(), newOutput(&output, &output, time.Now))
+	if !handled || err != nil {
+		t.Fatalf("agent %v: handled %v, error %v", args, handled, err)
+	}
+	return output.String()
 }
 
 func TestLeadCanReportDone(t *testing.T) {
@@ -236,7 +382,7 @@ func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HC_TERMINAL_ID", "t1")
-	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "second"}, hc.client(), discardOutput()); err != nil {
+	if _, err := runAgentCommand([]string{"agent", "start", "--model", "gpt-test", "--effort", "high", "--name", "reviewer-2", "second"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runAgentCommand([]string{"agent", "send", "reviewer-2", "check the tests too"}, hc.client(), discardOutput()); err != nil {
@@ -258,19 +404,6 @@ func TestNestedDelegationReportsToImmediateParent(t *testing.T) {
 	}
 	if sent := hc.sent("t1"); len(sent) != 2 || !strings.Contains(sent[1], "done researching; still working") {
 		t.Fatalf("progress message = %q", sent)
-	}
-	var help bytes.Buffer
-	if _, err := runAgentCommand([]string{"agent", "--help"}, hc.client(), newOutput(&help, &help, time.Now)); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(help.String(), "start") || strings.Contains(help.String(), "reviewer") || !strings.Contains(help.String(), "parent") {
-		t.Fatalf("depth-2 help = %q", help.String())
-	}
-	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "third"}, hc.client(), discardOutput()); err == nil || !strings.Contains(err.Error(), "parent") {
-		t.Fatalf("depth 3: %v", err)
-	}
-	if len(hc.runCommands()) != 2 {
-		t.Fatal("depth 3 launched")
 	}
 	parent := hc.term("t1")
 	parent.address = "revived-parent"

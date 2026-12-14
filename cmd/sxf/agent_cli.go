@@ -80,29 +80,49 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		if err != nil {
 			return err
 		}
+		out.plain("usage: sxf agent <command> [options]\n\nAvailable commands:")
 		if depth == 0 {
-			out.plain("Report the phase verdict with sxf agent done or sxf agent blocked.")
+			out.plain(`  done     Mark the phase done.
+  blocked  Mark the phase blocked.`)
 		} else {
-			out.plain("Report to your parent with sxf agent done or sxf agent blocked; send a progress update with sxf agent message.")
+			out.plain(`  done     Report completion to your parent.
+  blocked  Report a blocker to your parent.
+  message  Send a progress update to your parent.`)
 		}
-		if depth == 2 {
-			out.plain("Ask your parent for help with additional delegation. Use sxf agent <operation> --help for usage.")
-			return nil
+		if depth < 2 {
+			out.plain(`  start    Start a direct sub-agent.
+  send     Send a follow-up to a direct sub-agent.
+  wait     Wait for direct sub-agent activity.
+  status   List direct sub-agent status and reports.
+  read     Read recent activity of a direct sub-agent.`)
 		}
-		out.plain("Delegate with sxf agent start; follow up with sxf agent send NAME. Use sxf agent wait, status and read to inspect direct sub-agents. Use sxf agent <operation> --help for usage.")
-		var roles []string
-		for _, role := range record.Phase.Roles {
-			roles = append(roles, role.Name)
+		if depth == 0 {
+			var roles []string
+			for _, role := range record.Phase.Roles {
+				roles = append(roles, role.Name)
+			}
+			if len(roles) == 0 {
+				roles = append(roles, "none")
+			}
+			out.plain("\nConfigured roles: " + strings.Join(roles, ", "))
 		}
-		if len(roles) == 0 {
-			out.plain("Configured roles: none")
-		} else {
-			out.plain("Configured roles: " + strings.Join(roles, ", "))
-		}
+		out.plain("\nUse sxf agent <command> --help for usage.")
 		return nil
 	}
 	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") && args[0] == "start" {
-		out.plain("usage: sxf agent start (--role ROLE | --model MODEL --effort EFFORT) [--name NAME] [--cwd DIRECTORY] (task | --stdin)\nTasks are limited to 32,768 UTF-8 bytes.")
+		_, _, depth, _, err := resolveCaller(context.Background(), hc)
+		if err != nil {
+			return err
+		}
+		if depth >= 2 {
+			out.plain(agentDelegationDisabled)
+			return nil
+		}
+		selection := "--model MODEL --effort EFFORT"
+		if depth == 0 {
+			selection = "(--role ROLE | " + selection + ")"
+		}
+		out.plain("usage: sxf agent start " + selection + " [--name NAME] [--cwd DIRECTORY] (task | --stdin)\nTasks are limited to 32,768 UTF-8 bytes.")
 		return nil
 	}
 	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") && (args[0] == "done" || args[0] == "blocked") {

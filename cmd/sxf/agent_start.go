@@ -11,24 +11,37 @@ import (
 	"syscall"
 )
 
+const agentDelegationDisabled = "delegation is disabled for this agent"
+
 var agentNamePattern = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 
 func startAgent(args []string, hc hcClient, out *terminalOutput) error {
+	ctx := context.Background()
+	parent, record, depth, _, err := resolveCaller(ctx, hc)
+	if err != nil {
+		return err
+	}
+	if depth >= 2 {
+		return errors.New(agentDelegationDisabled)
+	}
 	var roleName, modelName, effort, name, cwd string
 	var messageArgs []string
 	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
+		arg := args[i]
+		if depth == 1 && (arg == "--role" || strings.HasPrefix(arg, "--role=")) {
+			return errors.New("only the lead can use --role. Supply both --model and --effort")
+		}
+		switch arg {
 		case "--role", "--model", "--effort", "--name", "--cwd":
-			option := args[i]
-			if seen[option] {
-				return fmt.Errorf("%s may only be supplied once", option)
+			if seen[arg] {
+				return fmt.Errorf("%s may only be supplied once", arg)
 			}
-			seen[option] = true
+			seen[arg] = true
 			if i+1 >= len(args) || args[i+1] == "" {
-				return fmt.Errorf("%s requires a value", option)
+				return fmt.Errorf("%s requires a value", arg)
 			}
-			switch option {
+			switch arg {
 			case "--role":
 				roleName = args[i+1]
 			case "--model":
@@ -42,28 +55,20 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 			}
 			i++
 		case "--stdin":
-			messageArgs = append(messageArgs, args[i])
+			messageArgs = append(messageArgs, arg)
 		case "--":
 			messageArgs = append(messageArgs, args[i:]...)
 			i = len(args)
 		default:
-			if strings.HasPrefix(args[i], "--") {
-				return fmt.Errorf("unknown option %s", args[i])
+			if strings.HasPrefix(arg, "--") {
+				return fmt.Errorf("unknown option %s", arg)
 			}
-			messageArgs = append(messageArgs, args[i])
+			messageArgs = append(messageArgs, arg)
 		}
 	}
 	task, err := agentMessage(messageArgs, os.Stdin, true)
 	if err != nil {
 		return err
-	}
-	ctx := context.Background()
-	parent, record, depth, _, err := resolveCaller(ctx, hc)
-	if err != nil {
-		return err
-	}
-	if depth >= 2 {
-		return errors.New("delegation limit reached; ask your parent for help")
 	}
 	if roleName != "" {
 		if modelName != "" || effort != "" {
@@ -194,9 +199,6 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		return fmt.Errorf("could not record task delivery attempt: %w", err)
 	}
 	message := task + "\n\nReport your outcome with `sxf agent done [findings]` or `sxf agent blocked '<reason>'`. Run `sxf agent --help` for coordination."
-	if depth == 0 {
-		message += " Delegate focused work with `sxf agent start` when needed."
-	}
 	if err := hc.send(ctx, address, message); err != nil {
 		if classifySend(err) == sendUncertain {
 			return fmt.Errorf("task delivery to %s is uncertain; inspect it before retrying: %w", name, err)
