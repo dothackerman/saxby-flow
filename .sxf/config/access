@@ -1,0 +1,6 @@
+# Names in [variables] pass through to agents from each terminal.
+# Environment
+# A name in this file passes to each agent, in addition to the built-in allow list.
+[folders]
+
+[variables]
