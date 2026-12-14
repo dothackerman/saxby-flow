@@ -4,6 +4,8 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+## [0.4.1] - 2026-12-14
+
 ### Added
 
 - Sub-agent reports are recorded before notification. A first-level completion tells the lead which investigations are unresolved. Second-level reports reach the lead after their parent reports `done` or has a confirmed failure. Reports arriving after the lead's `done` stay in the original attempt without sending a notification, and uncertain submissions are available for inspection without a repeat send. ([#106](https://github.com/dothackerman/saxby-flow/issues/106))
