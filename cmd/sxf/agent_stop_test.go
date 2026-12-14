@@ -160,3 +160,28 @@ func TestBuiltAgentStopRejectsAnAssignmentChangedDuringResolution(t *testing.T) 
 		t.Fatalf("the stop interrupted the new assignment:\n%s", calls)
 	}
 }
+
+func TestBuiltAgentStopCancelsAnAssignmentWaitingForReadiness(t *testing.T) {
+	hc, _ := nestedDelegationFixture(t)
+	cli := coordinationCLI(t, hc)
+	t.Setenv("HC_TERMINAL_ID", "lead")
+	hc.expect(startsIdle("t3"))
+	hc.onCall(func(call string) {
+		if !strings.HasPrefix(call, "hc wait t3 ") {
+			return
+		}
+		hc.onCall(nil)
+		if _, err := runAgentCommand([]string{"agent", "stop", "starting"}, hc.client(), discardOutput()); err != nil {
+			t.Errorf("cancel while waiting for readiness: %v", err)
+		}
+	})
+	output, err := cli("lead", "start", "--role", "reviewer", "--name", "starting", "assignment to cancel")
+	if err == nil || !strings.Contains(output, "no longer preparing") {
+		t.Fatalf("start after cancellation: %v, %s", err, output)
+	}
+	output, err = cli("lead", "status")
+	requireCoordinationOutput(t, output, err, "starting: stopped")
+	if messages := hc.sent("t3"); len(messages) != 0 {
+		t.Fatalf("the cancelled assignment reached the terminal: %q", messages)
+	}
+}

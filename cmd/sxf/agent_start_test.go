@@ -87,13 +87,13 @@ func TestDelegationReadinessAndUncertainDelivery(t *testing.T) {
 		hc, _ := delegationFixture(t)
 		hc.expect(exits("t1"))
 		_, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "task"}, hc.client(), discardOutput())
-		if err == nil || !strings.Contains(err.Error(), "ready") {
+		if err == nil || !strings.Contains(err.Error(), "before a report") {
 			t.Fatalf("error = %v", err)
 		}
 		if len(hc.sent("t1")) != 0 {
 			t.Fatal("sent to an agent that did not become ready")
 		}
-		checkTaskStatus(t, hc, "task preparing")
+		checkTaskStatus(t, hc, "assignment was not submitted")
 	})
 	t.Run("uncertain send", func(t *testing.T) {
 		hc, _ := delegationFixture(t)
@@ -390,7 +390,7 @@ func TestRejectedDeliveryIsRecordedAsFailed(t *testing.T) {
 	hc.expect(startsIdle("t1"))
 	hc.breaks("hc send", hc.exitErr(9))
 	_, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "review"}, hc.client(), discardOutput())
-	if err == nil || !strings.Contains(err.Error(), "not delivered") {
+	if err == nil || !strings.Contains(err.Error(), "rejected before submission") {
 		t.Fatalf("error = %v", err)
 	}
 	checkTaskStatus(t, hc, "task failed")
@@ -403,8 +403,9 @@ func TestReportFindsTheCurrentImmediateParent(t *testing.T) {
 	parentLabels["sxf-agent-id"] = "11111111111111111111111111111111"
 	parentLabels["sxf-parent-id"] = "lead"
 	parentLabels["sxf-name"] = "implementer"
+	parentLabels[labelTask] = taskSubmitted
 	hc.add(fakeTerm{address: "old-parent", name: "implementer", cwd: root, parent: "lead", state: "finished", reason: "stopped_by_restart", labels: parentLabels})
-	hc.add(fakeTerm{address: "new-parent", name: "implementer-2", cwd: root, parent: "lead", labels: parentLabels})
+	hc.add(fakeTerm{address: "new-parent", name: "implementer-2", cwd: root, parent: "lead", status: "idle", labels: parentLabels})
 	childLabels := maps.Clone(parentLabels)
 	childLabels["sxf-agent-id"] = "22222222222222222222222222222222"
 	childLabels["sxf-parent-id"] = parentLabels["sxf-agent-id"]

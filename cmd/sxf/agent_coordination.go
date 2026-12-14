@@ -94,6 +94,9 @@ func waitForAgents(ctx context.Context, hc hcClient, children map[string]visible
 		if child.taskState() == taskStopped || child.State != "live" || (state != "working" && child.taskState() == taskReported) {
 			continue
 		}
+		if child.confirmedAgentFailure() != "" || child.taskState() == taskFailed || child.taskState() == taskNotSubmitted {
+			continue
+		}
 		if state != "working" && state != "" {
 			return waitResult{Reason: "status"}, nil
 		}
@@ -192,13 +195,13 @@ func visibleAgents(ctx context.Context, hc hcClient, caller terminal, record *ru
 	return visible, nil
 }
 
-func directAgent(ctx context.Context, hc hcClient, caller terminal, record *runRecord, name string, requireLive bool) (terminal, error) {
+func directAgent(ctx context.Context, hc hcClient, caller terminal, record *runRecord, name string) (terminal, error) {
 	children, err := directAgents(ctx, hc, caller, record, name)
 	if err != nil {
 		return terminal{}, err
 	}
 	child, ok := children[name]
-	if !ok || name == "" || requireLive && child.State != "live" {
+	if !ok || name == "" {
 		return terminal{}, errors.New("no unique current direct sub-agent by that name; ask your parent to coordinate other agents")
 	}
 	if child.State == "live" {
@@ -271,9 +274,16 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 		state := child.Status.State
 		if child.taskState() == taskStopped {
 			state = "stopped"
+		} else if child.lost() {
+			state = "lost (" + child.Reason + ")"
 		} else if child.State != "live" {
-			state = "exited"
-		} else if state == "" || state == "done" {
+			state = "finished"
+			if child.Reason != "" {
+				state = child.Reason
+			}
+		} else if state == "" {
+			state = "no status reported"
+		} else if state == "done" {
 			state = "idle"
 		}
 		line := name + ": " + state
@@ -284,10 +294,18 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 			line += " (task " + task + ")"
 		}
 		line += " (parent " + child.parentName + ")"
+		if delivery := child.assignmentStatus(); delivery != "" {
+			line += "\n" + delivery
+		}
+		if failure := child.confirmedAgentFailure(); failure != "" {
+			line += "\nConfirmed agent failure: " + failure + ". " + inspectAgent(child.Labels["sxf-name"])
+		} else if state == "blocked" {
+			line += "\nHarness blocker: " + child.humanWaitDetail() + ". " + inspectAgent(child.Labels["sxf-name"])
+		}
 		if outcome := child.Labels["sxf-outcome"]; outcome != "" {
 			if child.Labels["sxf-report-state"] == "preparing" {
 				line += "\nReport (submission unconfirmed): " + outcome
-			} else if child.taskState() == taskReported || child.taskState() == taskStopped {
+			} else if child.hasCurrentReport() || child.taskState() == taskStopped {
 				line += "\nReport: " + outcome
 			} else {
 				line += "\nPrevious report: " + outcome
@@ -359,7 +377,7 @@ func sendAgentMessage(args []string, hc hcClient, out *terminalOutput) error {
 			return err
 		}
 		if child.Labels["sxf-parent-id"] != "lead" {
-			parent, err := directAgent(ctx, hc, caller, record, child.parentName, false)
+			parent, err := directAgent(ctx, hc, caller, record, child.parentName)
 			if err != nil {
 				return err
 			}
@@ -383,17 +401,8 @@ func sendAgentMessage(args []string, hc hcClient, out *terminalOutput) error {
 	if recipient.State != "live" {
 		return fmt.Errorf("cannot deliver message to %s because the terminal has exited", destination)
 	}
-	if recipient.agentID() != "lead" {
-		switch recipient.taskState() {
-		case taskSubmitted, taskReported:
-		default:
-			return fmt.Errorf("cannot deliver message to %s until the assignment has been submitted", destination)
-		}
-		switch recipient.Status.State {
-		case "idle", "done", "working":
-		default:
-			return fmt.Errorf("cannot deliver message to %s until the agent is ready", destination)
-		}
+	if err := recipient.acceptsMessage(); err != nil {
+		return err
 	}
 	current, err = loadRunRecord(record.Checkout, invocation{Kind: record.Kind, Issue: record.Issue})
 	if err != nil {
@@ -436,27 +445,25 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 	if err := checkDelegatingAssignment(ctx, hc, caller, record); err != nil {
 		return err
 	}
-	child, err := directAgent(ctx, hc, caller, record, args[0], false)
+	child, err := directAgent(ctx, hc, caller, record, args[0])
 	if err != nil {
 		return err
 	}
 	if child.Labels[labelStopCascade] != "" || child.taskState() == taskStopping {
 		return fmt.Errorf("cancellation of %s is pending; finish it with sxf agent stop %s", args[0], args[0])
 	}
-	if child.taskState() == taskPreparing {
-		return fmt.Errorf("wait until the initial assignment to %s has been submitted", args[0])
-	}
-	if child.lost() && child.taskState() == taskStopped {
-		child, err = reviveStoppedAgent(ctx, hc, out, caller, child)
-		if err != nil {
-			return err
+	if child.taskState() == taskStopped {
+		if child.lost() {
+			child, err = reviveStoppedAgent(ctx, hc, out, caller, child)
+			if err != nil {
+				return err
+			}
 		}
-	}
-	if child.State != "live" {
-		return fmt.Errorf("sub-agent %s has exited", args[0])
-	}
-	if child.taskState() == taskStopped && child.Status.State != "done" && child.Status.State != "idle" {
-		return fmt.Errorf("sub-agent %s must be idle before accepting a new assignment; inspect with sxf agent read %s", args[0], args[0])
+		if child.State != "live" || child.Status.State != "done" && child.Status.State != "idle" {
+			return fmt.Errorf("sub-agent %s needs a live, idle terminal for a new assignment. %s", args[0], inspectAgent(args[0]))
+		}
+	} else if err := child.acceptsMessage(); err != nil {
+		return err
 	}
 	previous := child.Labels[labelTask]
 	assignment, err := newIdentity()
@@ -475,7 +482,7 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 		}
 		return fmt.Errorf("follow-up was not sent: %w", err)
 	}
-	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSubmitted}); err != nil {
+	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSubmitted, labelTaskDetail: "", "sxf-report-state": ""}); err != nil {
 		return fmt.Errorf("follow-up was submitted but tracking failed; inspect before retrying: %w", err)
 	}
 	out.plain("Follow-up submitted; check activity to see whether the sub-agent acted on it.")

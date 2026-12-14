@@ -150,7 +150,7 @@ func TestBuiltAgentMessageWaitsForAssignmentAndKeepsAttemptScope(t *testing.T) {
 	if err := hc.client().label(t.Context(), "t2", map[string]string{labelTask: taskPreparing}); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := cli("lead", "message", "--to", "agent", "too early"); err == nil || !strings.Contains(output, "until the assignment has been submitted") {
+	if output, err := cli("lead", "message", "--to", "agent", "too early"); err == nil || !strings.Contains(output, "no confirmed original assignment") {
 		t.Fatalf("message during preparation: %v, %s", err, output)
 	}
 	if err := hc.client().label(t.Context(), "t2", map[string]string{labelTask: taskSubmitted}); err != nil {

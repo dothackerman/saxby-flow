@@ -183,50 +183,66 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
 		return err
 	}
+	out.plain("Allocated sub-agent " + name)
 	address, err := hc.run(ctx, launch{name: nextName(name, all), cwd: cwd, parent: parent.Address, labels: labels, command: command})
 	if err != nil {
-		return fmt.Errorf("could not confirm sub-agent launch; inspect before retrying: %w", err)
+		return fmt.Errorf("sub-agent %s: assignment was not submitted. Terminal creation could not be confirmed: %w. Check sxf agent status before retrying", name, err)
 	}
 	if address == "" {
-		return errors.New("sub-agent launch returned no address; inspect before retrying")
+		return fmt.Errorf("sub-agent %s: assignment was not submitted. Launch returned no terminal address. Check sxf agent status before retrying", name)
+	}
+	out.plain("Created terminal " + address + " for sub-agent " + name)
+	notSubmitted := func(cause error) error {
+		outcome := fmt.Errorf("sub-agent %s: assignment was not submitted: %w. %s You can start a replacement with a new name", name, cause, inspectAgent(name))
+		if err := hc.label(ctx, address, map[string]string{labelTask: taskNotSubmitted, labelTaskDetail: cause.Error()}); err != nil {
+			return errors.Join(outcome, fmt.Errorf("could not record startup outcome: %w", err))
+		}
+		return outcome
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
-		return err
+		return notSubmitted(err)
 	}
-	out.plain("Started sub-agent " + name)
-	supervisor := newPhaseSupervisor(hc, out, sleep)
-	if err := supervisor.awaitReady(ctx, address); err != nil {
-		return fmt.Errorf("sub-agent %s did not become ready: %w", name, err)
-	}
+	event, waitErr := hc.wait(ctx, address, reviveTimeout, false)
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
-	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
-		return fmt.Errorf("task was not delivered: %w", err)
-	}
 	child, err := hc.get(ctx, address)
 	if err != nil {
-		return err
+		return fmt.Errorf("sub-agent %s: assignment was not submitted because the terminal could not be verified: %w", name, err)
 	}
-	if child.State != "live" || !child.matchesAttempt(record) || child.agentID() != id || child.taskState() != taskPreparing || child.cancelledAssignment() {
-		return fmt.Errorf("initial assignment to %s is no longer preparing", name)
+	if !child.matchesAttempt(record) || child.agentID() != id || child.taskState() != taskPreparing || child.cancelledAssignment() {
+		return fmt.Errorf("sub-agent %s: initial assignment is no longer preparing", name)
 	}
+	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
+		return notSubmitted(err)
+	}
+	if waitErr != nil {
+		return notSubmitted(fmt.Errorf("could not check startup readiness: %w", waitErr))
+	}
+	if err := checkAssignmentReadiness(child, event); err != nil {
+		return notSubmitted(err)
+	}
+	out.plain("Sub-agent " + name + " reported ready")
 	if err := hc.label(ctx, address, map[string]string{labelTask: taskSending}); err != nil {
-		return fmt.Errorf("could not record task delivery attempt: %w", err)
+		return notSubmitted(fmt.Errorf("could not record the submission attempt: %w", err))
 	}
 	message := task + "\n\nReport your outcome with `sxf agent done [findings]` or `sxf agent blocked '<reason>'`. Run `sxf agent --help` for coordination."
 	if err := hc.send(ctx, address, message); err != nil {
-		if classifySend(err) == sendUncertain {
-			return fmt.Errorf("task delivery to %s is uncertain; inspect it before retrying: %w", name, err)
+		switch classifySend(err) {
+		case sendDidNotStart:
+			return notSubmitted(fmt.Errorf("could not start the herdr send: %w", err))
+		case sendUncertain:
+			outcome := fmt.Errorf("sub-agent %s: assignment submission is uncertain: %w. %s Do not resend while delivery is uncertain", name, err, inspectAgent(name))
+			return errors.Join(outcome, hc.label(ctx, address, map[string]string{labelTaskDetail: sendDetail(err)}))
 		}
-		if labelErr := hc.label(ctx, address, map[string]string{labelTask: taskFailed}); labelErr != nil {
-			return errors.Join(fmt.Errorf("task was not delivered to %s: %w", name, err), labelErr)
-		}
-		return fmt.Errorf("task was not delivered to %s: %w", name, err)
+		detail := sendDetail(err)
+		outcome := fmt.Errorf("sub-agent %s: assignment was rejected before submission: %s. %s You can start a replacement with a new name", name, detail, inspectAgent(name))
+		return errors.Join(outcome, hc.label(ctx, address, map[string]string{labelTask: taskFailed, labelTaskDetail: detail}))
 	}
 	if err := hc.label(ctx, address, map[string]string{labelTask: taskSubmitted}); err != nil {
-		return fmt.Errorf("task was delivered to %s but tracking could not be recorded; do not resend: %w", name, err)
+		return fmt.Errorf("sub-agent %s: assignment was submitted, but tracking could not be recorded: %w. %s Do not resend", name, err, inspectAgent(name))
 	}
+	out.plain("Assignment submitted to sub-agent " + name)
 	return nil
 }
 

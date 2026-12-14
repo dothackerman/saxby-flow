@@ -12,26 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	maxAgentMessage = 32768
-	labelTask       = "sxf-task"
-	labelAssignment = "sxf-assignment"
-	taskPreparing   = "preparing"
-	taskSending     = "sending"
-	taskSubmitted   = "submitted"
-	taskReported    = "reported"
-	taskFailed      = "failed"
-)
-
-type taskState string
-
-func (t terminal) taskState() taskState {
-	return taskState(t.Labels[labelTask])
-}
-
-func (state taskState) needsReport() bool {
-	return state == taskSubmitted || state == taskSending
-}
+const maxAgentMessage = 32768
 
 func agentMessage(args []string, input io.Reader, required bool) (string, error) {
 	var inline string
@@ -129,7 +110,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		case canUseRoles(depth):
 			selection = "(--role ROLE | " + selection + ")"
 		}
-		out.plain("usage: sxf agent start " + selection + " [--name NAME] [--cwd DIRECTORY] (task | --stdin)\nTasks are limited to 32,768 UTF-8 bytes.")
+		out.plain("usage: sxf agent start " + selection + " [--name NAME] [--cwd DIRECTORY] (task | --stdin)\nTasks are limited to 32,768 UTF-8 bytes. Start prints the sub-agent name and waits for readiness before submitting its assignment. Inspect with sxf agent read NAME before retrying an uncertain submission.")
 		return nil
 	}
 	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") && (args[0] == "done" || args[0] == "blocked") {
@@ -139,7 +120,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
 		switch args[0] {
 		case "send":
-			out.plain("usage: sxf agent send NAME (message | --stdin)\nAssign follow-up work to a direct sub-agent. Check activity to see whether the sub-agent acted on it.")
+			out.plain("usage: sxf agent send NAME (message | --stdin)\nAssign follow-up work to a direct sub-agent after its original assignment is submitted. Send a new assignment to reuse a stopped sub-agent. Inspect activity to see whether the sub-agent acted on it.")
 		case "message", "wait", "status", "read", "stop":
 			return agentCoordinationHelp(args[0], hc, out)
 		default:
@@ -191,11 +172,23 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 			if parent.State != "live" {
 				return errors.New("missing or unrelated current parent; ask for recovery")
 			}
+			if parent.taskState() != "" {
+				if err := parent.acceptsMessage(); err != nil {
+					return err
+				}
+			}
 			text := fmt.Sprintf("Sub-agent %s: %s", caller.Labels["sxf-name"], args[0])
 			if message != "" {
 				text += "\n" + message
 			}
-			if err := hc.label(context.Background(), caller.Address, map[string]string{labelTask: taskSending, "sxf-outcome": args[0], "sxf-report": message, "sxf-report-state": "preparing"}); err != nil {
+			report := map[string]string{"sxf-outcome": args[0], "sxf-report": message, "sxf-report-state": "preparing"}
+			finished := map[string]string{"sxf-report-state": "submitted"}
+			switch caller.taskState() {
+			case "", taskSubmitted, taskReported:
+				report[labelTask] = taskSending
+				finished = map[string]string{labelTask: taskReported, "sxf-report-state": ""}
+			}
+			if err := hc.label(context.Background(), caller.Address, report); err != nil {
 				return fmt.Errorf("report was not sent because its content could not be recorded: %w", err)
 			}
 			if err := hc.send(context.Background(), parent.Address, text); err != nil {
@@ -204,7 +197,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 				}
 				return fmt.Errorf("could not deliver report to parent: %w", err)
 			}
-			if err := hc.label(context.Background(), caller.Address, map[string]string{labelTask: taskReported, "sxf-report-state": ""}); err != nil {
+			if err := hc.label(context.Background(), caller.Address, finished); err != nil {
 				return fmt.Errorf("report was delivered but tracking could not be recorded; do not resend: %w", err)
 			}
 			out.plain("Report submitted; your parent may not have read it yet.")
@@ -232,7 +225,7 @@ func agentCoordinationHelp(operation string, hc hcClient, out *terminalOutput) e
 		} else {
 			out.plain("usage: sxf agent message (message | --stdin)\nSend progress to your immediate parent.\n\nusage: sxf agent message --lead (message | --stdin)\nReply directly to the lead agent.")
 		}
-		out.plain("Messages leave assignments and reports intact.")
+		out.plain("Messages leave assignments and reports intact. A sub-agent can receive messages after its original assignment is submitted.")
 		return nil
 	}
 	if !canDelegate(depth) {
@@ -246,9 +239,9 @@ func agentCoordinationHelp(operation string, hc hcClient, out *terminalOutput) e
 	scope := agentInspectionScope(depth)
 	switch operation {
 	case "wait":
-		out.plain("usage: sxf agent wait [--timeout SECONDS]\nWait for activity from " + scope + " and show current status and reports.")
+		out.plain("usage: sxf agent wait [--timeout SECONDS]\nWait for activity from " + scope + " and show delivery evidence, failures and reports.")
 	case "status":
-		out.plain("usage: sxf agent status\nList status and reports for " + scope + ".")
+		out.plain("usage: sxf agent status\nList status, delivery evidence, failures and reports for " + scope + ".")
 	case "read":
 		out.plain("usage: sxf agent read NAME\nRead recent activity from " + scope + ".")
 	case "stop":

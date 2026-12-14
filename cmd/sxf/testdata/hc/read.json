@@ -14,5 +14,37 @@
       "text": ""
     },
     "stderr": ""
+  },
+  {
+    "args": [
+      "read",
+      "t14",
+      "--lines",
+      "0",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "complete": true,
+      "how": "screen",
+      "text": "<hc>t15 sxfprobe-error hit an error: Model example is not supported. See: hc read t15</hc>"
+    },
+    "stderr": ""
+  },
+  {
+    "args": [
+      "read",
+      "t13",
+      "--lines",
+      "0",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "complete": true,
+      "how": "screen",
+      "text": "<hc>t16 sxfprobe-unreported exited (exit 0). Read: hc read t16</hc>"
+    },
+    "stderr": ""
   }
 ]
