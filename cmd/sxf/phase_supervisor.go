@@ -88,7 +88,7 @@ func (s phaseSupervisor) needsReportingParent(ctx context.Context, lead terminal
 		if err != nil {
 			return false, err
 		}
-		if child.Labels[labelPhase] != "" && (child.needsRecovery() || child.Status.State == "working") {
+		if child.Labels[labelPhase] != "" && !child.cancelledAssignment() && (child.needsRecovery() || child.Status.State == "working") {
 			return true, nil
 		}
 	}
@@ -376,6 +376,9 @@ func (s phaseSupervisor) pendingPhaseTasks(ctx context.Context, lead terminal) (
 	for _, term := range agents {
 		state := term.taskState()
 		switch state {
+		case taskStopped:
+		case taskStopping:
+			failure = errors.Join(failure, fmt.Errorf("sub-agent %s has an unresolved stop", term.Name))
 		case taskReported:
 			if term.State == "live" && term.Status.State == "working" {
 				pending = true
@@ -439,7 +442,7 @@ func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) er
 		scoped, listErr := s.phaseDescendants(ctx, lead)
 		problems = append(problems, listErr)
 		for _, term := range scoped {
-			if term.Status.State == "working" {
+			if !term.cancelledAssignment() && term.Status.State == "working" {
 				working = append(working, term)
 			}
 		}

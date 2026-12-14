@@ -40,6 +40,14 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 		report.fail("Sub-agent continuation skipped after cancellation", ctxErr)
 	} else {
 		var err error
+		if run.GitDir != "" && run.RunID != "" && run.Attempt != "" {
+			lock, err := lockAgentPhase(run.GitDir, run.RunID, run.Attempt)
+			if err != nil {
+				report.fail("Could not coordinate sub-agent recovery", err)
+				return report
+			}
+			defer func() { _ = lock.Close() }()
+		}
 		if run.RunID != "" && run.Attempt != "" {
 			if err := s.checkRecoveryParents(ctx, run); err != nil {
 				report.fail("Agent relationship recovery is incomplete", err)
@@ -103,11 +111,14 @@ func (s phaseSupervisor) checkRecoveryParents(ctx context.Context, run runInfo) 
 		byAddress[item.Address] = term
 	}
 	for _, term := range byAddress {
-		if term.Labels[labelLead] == "true" || (term.State != "live" && term.Labels[labelInterrupted] == "") {
+		if term.Labels[labelLead] == "true" || term.cancelledAssignment() || (term.State != "live" && term.Labels[labelInterrupted] == "") {
 			continue
 		}
 		parent, ok := byAddress[term.Parent]
-		if term.Labels["sxf-agent-id"] == "" || !ok || (parent.State != "live" && !parent.lost()) || parent.Labels["sxf-agent-id"] != term.Labels["sxf-parent-id"] || term.Labels["sxf-parent-id"] == "" {
+		if term.Labels["sxf-agent-id"] == "" || !ok || parent.Labels["sxf-agent-id"] != term.Labels["sxf-parent-id"] || term.Labels["sxf-parent-id"] == "" {
+			return fmt.Errorf("sub-agent %s has a missing or unrelated parent; inspect it in herdr before resuming", term.Address)
+		}
+		if !parent.cancelledAssignment() && parent.State != "live" && !parent.lost() {
 			return fmt.Errorf("sub-agent %s has a missing or unrelated parent; inspect it in herdr before resuming", term.Address)
 		}
 	}

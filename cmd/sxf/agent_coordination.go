@@ -91,7 +91,7 @@ func waitForAgents(ctx context.Context, hc hcClient, children map[string]visible
 	var addresses []string
 	for _, child := range children {
 		state := child.Status.State
-		if child.State != "live" || (state != "working" && child.taskState() == taskReported) {
+		if child.taskState() == taskStopped || child.State != "live" || (state != "working" && child.taskState() == taskReported) {
 			continue
 		}
 		if state != "working" && state != "" {
@@ -269,20 +269,25 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 	for _, name := range slices.Sorted(maps.Keys(chosen)) {
 		child := chosen[name]
 		state := child.Status.State
-		if child.State != "live" {
+		if child.taskState() == taskStopped {
+			state = "stopped"
+		} else if child.State != "live" {
 			state = "exited"
 		} else if state == "" || state == "done" {
 			state = "idle"
 		}
 		line := name + ": " + state
-		if task := child.Labels[labelTask]; task != "" {
+		if child.Labels[labelStopCascade] != "" {
+			line += " (cancellation pending)"
+		}
+		if task := child.Labels[labelTask]; task != "" && task != taskStopped {
 			line += " (task " + task + ")"
 		}
 		line += " (parent " + child.parentName + ")"
 		if outcome := child.Labels["sxf-outcome"]; outcome != "" {
 			if child.Labels["sxf-report-state"] == "preparing" {
 				line += "\nReport (submission unconfirmed): " + outcome
-			} else if child.taskState() == taskReported {
+			} else if child.taskState() == taskReported || child.taskState() == taskStopped {
 				line += "\nReport: " + outcome
 			} else {
 				line += "\nPrevious report: " + outcome
@@ -318,9 +323,25 @@ func sendAgentMessage(args []string, hc hcClient, out *terminalOutput) error {
 		return err
 	}
 	ctx := context.Background()
-	caller, record, depth, parent, err := resolveCaller(ctx, hc)
+	caller, record, _, _, err := resolveCaller(ctx, hc)
 	if err != nil {
 		return err
+	}
+	lock, err := lockAgentCoordination(ctx, record)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	previous := caller
+	caller, current, depth, parent, err := resolveCaller(ctx, hc)
+	if err != nil {
+		return err
+	}
+	if record.Attempt != current.Attempt || !sameAssignment(previous, caller) {
+		return errors.New("agent assignment changed; check status before messaging")
+	}
+	if caller.cancelledAssignment() || parent.cancelledAssignment() {
+		return errors.New("this assignment was cancelled; ask your parent for a new assignment")
 	}
 	if depth == 0 && to == "" {
 		return errors.New("use sxf agent message --to NAME to contact a sub-agent")
@@ -337,6 +358,15 @@ func sendAgentMessage(args []string, hc hcClient, out *terminalOutput) error {
 		if err != nil {
 			return err
 		}
+		if child.Labels["sxf-parent-id"] != "lead" {
+			parent, err := directAgent(ctx, hc, caller, record, child.parentName, false)
+			if err != nil {
+				return err
+			}
+			if parent.Labels[labelStopCascade] != "" {
+				return fmt.Errorf("cannot deliver a question to %s while its cancellation is pending", to)
+			}
+		}
 		recipient, destination = child.terminal, child.Labels["sxf-name"]
 		text = "Lead agent question:\n" + message + "\n\nReply with `sxf agent message --lead 'your reply'`."
 	case reply:
@@ -346,6 +376,9 @@ func sendAgentMessage(args []string, hc hcClient, out *terminalOutput) error {
 		}
 		destination = "the lead"
 		text = fmt.Sprintf("Sub-agent %s reply to the lead:\n%s", name, message)
+	}
+	if recipient.cancelledAssignment() {
+		return fmt.Errorf("cannot deliver message to %s because the assignment is stopped or stopping", destination)
 	}
 	if recipient.State != "live" {
 		return fmt.Errorf("cannot deliver message to %s because the terminal has exited", destination)
@@ -362,7 +395,7 @@ func sendAgentMessage(args []string, hc hcClient, out *terminalOutput) error {
 			return fmt.Errorf("cannot deliver message to %s until the agent is ready", destination)
 		}
 	}
-	current, err := loadRunRecord(record.Checkout, invocation{Kind: record.Kind, Issue: record.Issue})
+	current, err = loadRunRecord(record.Checkout, invocation{Kind: record.Kind, Issue: record.Issue})
 	if err != nil {
 		return err
 	}
@@ -395,32 +428,49 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 	if depth >= 2 {
 		return errors.New("you cannot address sub-agents; ask your parent to coordinate")
 	}
-	child, err := directAgent(ctx, hc, caller, record, args[0], true)
-	if err != nil {
-		return err
-	}
-	lock, err := lockAgentTask(record, child.Labels["sxf-agent-id"])
+	lock, err := lockAgentCoordination(ctx, record)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
-	caller, record, _, _, err = resolveCaller(ctx, hc)
+	if err := checkDelegatingAssignment(ctx, hc, caller, record); err != nil {
+		return err
+	}
+	child, err := directAgent(ctx, hc, caller, record, args[0], false)
 	if err != nil {
 		return err
 	}
-	child, err = directAgent(ctx, hc, caller, record, args[0], true)
-	if err != nil {
-		return err
+	if child.Labels[labelStopCascade] != "" || child.taskState() == taskStopping {
+		return fmt.Errorf("cancellation of %s is pending; finish it with sxf agent stop %s", args[0], args[0])
+	}
+	if child.taskState() == taskPreparing {
+		return fmt.Errorf("wait until the initial assignment to %s has been submitted", args[0])
+	}
+	if child.lost() && child.taskState() == taskStopped {
+		child, err = reviveStoppedAgent(ctx, hc, out, caller, child)
+		if err != nil {
+			return err
+		}
+	}
+	if child.State != "live" {
+		return fmt.Errorf("sub-agent %s has exited", args[0])
+	}
+	if child.taskState() == taskStopped && child.Status.State != "done" && child.Status.State != "idle" {
+		return fmt.Errorf("sub-agent %s must be idle before accepting a new assignment; inspect with sxf agent read %s", args[0], args[0])
 	}
 	previous := child.Labels[labelTask]
-	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSending}); err != nil {
+	assignment, err := newIdentity()
+	if err != nil {
+		return err
+	}
+	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSending, labelAssignment: assignment}); err != nil {
 		return fmt.Errorf("follow-up was not sent: %w", err)
 	}
 	if err := hc.send(ctx, child.Address, message); err != nil {
 		if classifySend(err) == sendUncertain {
 			return fmt.Errorf("follow-up delivery is uncertain; inspect the sub-agent before retrying: %w", err)
 		}
-		if labelErr := hc.label(ctx, child.Address, map[string]string{labelTask: previous}); labelErr != nil {
+		if labelErr := hc.label(ctx, child.Address, map[string]string{labelTask: previous, labelAssignment: child.Labels[labelAssignment]}); labelErr != nil {
 			return errors.Join(fmt.Errorf("follow-up was not sent: %w", err), labelErr)
 		}
 		return fmt.Errorf("follow-up was not sent: %w", err)

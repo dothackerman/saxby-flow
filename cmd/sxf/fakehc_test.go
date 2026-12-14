@@ -930,7 +930,9 @@ func (f *fakeHC) behave(address, behaviour string) {
 	switch behaviour {
 	case "reports":
 		e.status, e.turn = "done", 1
-	case "working", "brief", "cycles", "stops-on-interrupt":
+	case "stops-on-interrupt":
+		e.status, e.interruptOutcome = "working", "stopped"
+	case "working", "brief", "cycles":
 		e.status = "working"
 	case "ignores-interrupt":
 		e.status = "working"

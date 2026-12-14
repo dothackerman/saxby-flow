@@ -13,7 +13,7 @@ const reviveTimeout = 120 * time.Second
 
 func runLabels(t terminal) map[string]string {
 	labels := map[string]string{}
-	for _, key := range []string{labelIssue, labelPhase, labelWhere, labelLead, labelVerdict, labelInterrupted, labelTranscript, labelRunID, labelAttempt, "sxf-checkout", "sxf-kind", "sxf-agent-id", "sxf-parent-id", "sxf-name", labelTask, "sxf-outcome", "sxf-report", "sxf-report-state"} {
+	for _, key := range []string{labelIssue, labelPhase, labelWhere, labelLead, labelVerdict, labelInterrupted, labelTranscript, labelRunID, labelAttempt, "sxf-checkout", "sxf-kind", "sxf-agent-id", "sxf-parent-id", "sxf-name", labelTask, labelAssignment, labelStopCascade, "sxf-outcome", "sxf-report", "sxf-report-state"} {
 		if value := t.Labels[key]; value != "" {
 			labels[key] = value
 		}
@@ -289,7 +289,7 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 
 func (t terminal) needsRecovery() bool {
 	mark := t.Labels[labelInterrupted]
-	return mark != "" && mark != "false" || t.taskState().needsReport()
+	return !t.cancelledAssignment() && (mark != "" && mark != "false" || t.taskState().needsReport())
 }
 
 func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeReport, lead string, subs []agent, verdictDone bool) []agent {
@@ -301,6 +301,12 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 	var starting []started
 	for _, sub := range subs {
 		old := sub.now
+		if old.cancelledAssignment() {
+			if old.Labels[labelStopCascade] != "" {
+				s.output.say("Sub-agent %s: cancellation pending. Inspect with sxf agent status and retry sxf agent stop %s.", old.Labels["sxf-name"], old.Labels["sxf-name"])
+			}
+			continue
+		}
 		if !old.lost() {
 			ready = append(ready, sub)
 			continue

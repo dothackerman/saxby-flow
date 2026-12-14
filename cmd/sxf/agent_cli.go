@@ -15,6 +15,7 @@ import (
 const (
 	maxAgentMessage = 32768
 	labelTask       = "sxf-task"
+	labelAssignment = "sxf-assignment"
 	taskPreparing   = "preparing"
 	taskSending     = "sending"
 	taskSubmitted   = "submitted"
@@ -101,7 +102,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 			scope := agentInspectionScope(depth)
 			out.plain(`  start    Start a direct sub-agent.
   send     Assign follow-up work to a direct sub-agent.`)
-			out.plain("  wait     Wait for activity from " + scope + ".\n  status   List status and reports for " + scope + ".\n  read     Read recent activity from " + scope + ".")
+			out.plain("  wait     Wait for activity from " + scope + ".\n  status   List status and reports for " + scope + ".\n  read     Read recent activity from " + scope + ".\n  stop     Cancel assignments and their delegated work for " + scope + ".")
 		}
 		if canUseRoles(depth) {
 			var roles []string
@@ -139,7 +140,7 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		switch args[0] {
 		case "send":
 			out.plain("usage: sxf agent send NAME (message | --stdin)\nAssign follow-up work to a direct sub-agent. Check activity to see whether the sub-agent acted on it.")
-		case "message", "wait", "status", "read":
+		case "message", "wait", "status", "read", "stop":
 			return agentCoordinationHelp(args[0], hc, out)
 		default:
 			return errors.New("unknown operation; see sxf agent --help")
@@ -149,6 +150,8 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 	switch args[0] {
 	case "start":
 		return startAgent(args[1:], hc, out)
+	case "stop":
+		return stopAgent(args[1:], hc, out)
 	case "send":
 		return sendAgentFollowup(args[1:], hc, out)
 	case "status":
@@ -164,22 +167,26 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		if err != nil {
 			return err
 		}
-		caller, record, depth, parent, err := resolveCaller(context.Background(), hc)
+		caller, record, depth, _, err := resolveCaller(context.Background(), hc)
 		if err != nil {
 			return err
 		}
 		if depth > 0 {
-			taskLock, err := lockAgentTask(record, caller.Labels["sxf-agent-id"])
+			lock, err := lockAgentCoordination(context.Background(), record)
 			if err != nil {
 				return err
 			}
-			defer func() { _ = taskLock.Close() }()
-			caller, _, depth, parent, err = resolveCaller(context.Background(), hc)
+			defer func() { _ = lock.Close() }()
+			previous := caller
+			caller, _, depth, parent, err := resolveCaller(context.Background(), hc)
 			if err != nil {
 				return err
 			}
-			if depth == 0 {
-				return errors.New("agent relationship changed; retry after recovery")
+			if depth == 0 || !sameAssignment(previous, caller) {
+				return errors.New("agent assignment changed; check status before reporting")
+			}
+			if caller.cancelledAssignment() || parent.cancelledAssignment() {
+				return errors.New("this assignment was cancelled; ask your parent for a new assignment")
 			}
 			if parent.State != "live" {
 				return errors.New("missing or unrelated current parent; ask for recovery")
@@ -229,6 +236,10 @@ func agentCoordinationHelp(operation string, hc hcClient, out *terminalOutput) e
 		return nil
 	}
 	if !canDelegate(depth) {
+		if operation == "stop" {
+			out.plain("You have no sub-agents to stop.")
+			return nil
+		}
 		out.plain("You have no sub-agents to inspect.")
 		return nil
 	}
@@ -240,6 +251,8 @@ func agentCoordinationHelp(operation string, hc hcClient, out *terminalOutput) e
 		out.plain("usage: sxf agent status\nList status and reports for " + scope + ".")
 	case "read":
 		out.plain("usage: sxf agent read NAME\nRead recent activity from " + scope + ".")
+	case "stop":
+		out.plain("usage: sxf agent stop NAME\nCancel an assignment and its delegated work. You can stop " + scope + ". Use status or read to inspect an unresolved stop, then retry it.")
 	}
 	return nil
 }

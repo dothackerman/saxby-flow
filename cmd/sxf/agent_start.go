@@ -127,16 +127,12 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
-	lockDir, err := agentLockDir(gitDir)
-	if err != nil {
-		return err
-	}
-	lock, err := os.OpenFile(filepath.Join(lockDir, record.RunID+"-"+record.Attempt+"-agents.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := lockAgentPhase(gitDir, record.RunID, record.Attempt)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
 		return err
 	}
 	terms, err := hc.listAll(ctx, map[string]string{labelRunID: record.RunID, labelAttempt: record.Attempt})
@@ -184,7 +180,7 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		labels[labelTranscript] = transcript
 		command = append(command, "--session-id", strings.TrimPrefix(transcript, claudeTranscriptPrefix))
 	}
-	if _, _, _, _, err := resolveCaller(ctx, hc); err != nil {
+	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
 		return err
 	}
 	address, err := hc.run(ctx, launch{name: nextName(name, all), cwd: cwd, parent: parent.Address, labels: labels, command: command})
@@ -202,14 +198,19 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if err := supervisor.awaitReady(ctx, address); err != nil {
 		return fmt.Errorf("sub-agent %s did not become ready: %w", name, err)
 	}
-	if _, _, _, _, err := resolveCaller(ctx, hc); err != nil {
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
 		return fmt.Errorf("task was not delivered: %w", err)
 	}
-	taskLock, err := lockAgentTask(record, id)
+	child, err := hc.get(ctx, address)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = taskLock.Close() }()
+	if child.State != "live" || !child.matchesAttempt(record) || child.agentID() != id || child.taskState() != taskPreparing || child.cancelledAssignment() {
+		return fmt.Errorf("initial assignment to %s is no longer preparing", name)
+	}
 	if err := hc.label(ctx, address, map[string]string{labelTask: taskSending}); err != nil {
 		return fmt.Errorf("could not record task delivery attempt: %w", err)
 	}
@@ -229,19 +230,20 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	return nil
 }
 
-func lockAgentTask(record *runRecord, id string) (*os.File, error) {
-	if !validIdentity(id) {
-		return nil, errors.New("invalid agent identity; ask your parent for help")
-	}
-	gitDir, err := command(context.Background(), record.Checkout, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+func lockAgentCoordination(ctx context.Context, record *runRecord) (*os.File, error) {
+	gitDir, err := command(ctx, record.Checkout, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return nil, err
 	}
+	return lockAgentPhase(gitDir, record.RunID, record.Attempt)
+}
+
+func lockAgentPhase(gitDir, runID, attempt string) (*os.File, error) {
 	dir, err := agentLockDir(gitDir)
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, record.Attempt+"-"+id+".lock")
+	path := filepath.Join(dir, runID+"-"+attempt+"-agents.lock")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
@@ -259,4 +261,18 @@ func agentLockDir(gitDir string) (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+func checkDelegatingAssignment(ctx context.Context, hc hcClient, previous terminal, record *runRecord) error {
+	caller, current, _, _, err := resolveCaller(ctx, hc)
+	if err != nil {
+		return err
+	}
+	if current.Attempt != record.Attempt || !sameAssignment(previous, caller) {
+		return errors.New("the delegating assignment changed; check status before retrying")
+	}
+	if caller.cancelledAssignment() {
+		return errors.New("this assignment was cancelled; ask your parent for a new assignment")
+	}
+	return nil
 }

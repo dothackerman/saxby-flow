@@ -6,6 +6,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Added
 
+- The lead can use `sxf agent stop NAME` at either depth, and first-level sub-agents can stop their own sub-agents. Cancellation includes delegated assignments, preserves reports, and survives resume. The immediate parent can reuse a stopped sub-agent with a new assignment. ([#107](https://github.com/dothackerman/saxby-flow/issues/107))
 - The lead can use `sxf agent status`, `wait` and `read` to inspect both levels of sub-agents in the current phase attempt, including investigators under a finished parent. Use `sxf agent message --to NAME` for questions and `sxf agent message --lead` for replies. Only the immediate parent can assign follow-up work with `sxf agent send NAME`. ([#105](https://github.com/dothackerman/saxby-flow/issues/105))
 - `sxf configure` discovers dev-tool folders and revisits declined tools using the setup prompts. Confirmed choices stay in the Git-ignored `.sxf/config/access.local` and apply to new runs. Recorded runs keep their original access scope.
 
