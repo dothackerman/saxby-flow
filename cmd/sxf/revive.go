@@ -241,7 +241,7 @@ func (s phaseSupervisor) subAgents(ctx context.Context, address string) (found [
 	return found, nil
 }
 
-func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeReport, lead string, verdictDone bool) {
+func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeReport, lead string) {
 	subs, err := s.subAgents(ctx, lead)
 	if err != nil {
 		report.fail("Some or all sub-agent continuation attempts skipped because sxf could not check their state", err)
@@ -253,13 +253,13 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 		failed   bool
 	}
 	var branches []branch
-	for _, parent := range s.reviveSubAgents(ctx, report, lead, subs, verdictDone) {
+	for _, parent := range s.reviveSubAgents(ctx, report, lead, subs) {
 		failures := report.failures
 		children, err := s.subAgents(ctx, parent.now.Address)
 		if err != nil {
 			report.fail("Could not check the sub-agents of "+parent.now.Address, err)
 		}
-		ready := s.reviveSubAgents(ctx, report, parent.now.Address, children, verdictDone)
+		ready := s.reviveSubAgents(ctx, report, parent.now.Address, children)
 		branches = append(branches, branch{parent: parent, children: ready, failed: report.failures != failures})
 	}
 	for _, group := range branches {
@@ -273,7 +273,7 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 					report.fail("Sub-agent "+child.now.Address+": Could not write the continue message", err)
 					continue
 				}
-				s.continueSubAgent(ctx, report, child.now, message, verdictDone)
+				s.continueSubAgent(ctx, report, child.now, message)
 			}
 		}
 		message, err := continueMessage()
@@ -282,7 +282,7 @@ func (s phaseSupervisor) continueSubAgents(ctx context.Context, report *resumeRe
 			continue
 		}
 		if !group.failed && report.failures == failures {
-			s.continueSubAgent(ctx, report, sub.now, message, verdictDone)
+			s.continueSubAgent(ctx, report, sub.now, message)
 		}
 	}
 }
@@ -292,7 +292,7 @@ func (t terminal) needsRecovery() bool {
 	return mark != "" && mark != "false" || t.taskState().needsReport()
 }
 
-func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeReport, lead string, subs []agent, verdictDone bool) []agent {
+func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeReport, lead string, subs []agent) []agent {
 	type started struct {
 		old     agent
 		address string
@@ -340,14 +340,6 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 		if err != nil {
 			report.fail(subject+": Lost and not revivable", err)
 			report.add("If its work needs no continuation, clear the label with " + clear + " and retry --resume.")
-			continue
-		}
-		if verdictDone && old.Labels[labelRunID] == "" {
-			revival.noParent = true
-			delete(revival.labels, labelInterrupted)
-			report.fail(subject+": Lost. Recovery is pending in a completed phase", nil)
-			report.add("Revive it with: " + reviveByHand(revival))
-			report.add("Continue its work in the new terminal, then clear the label with " + clear + ".")
 			continue
 		}
 		revival.parent = lead

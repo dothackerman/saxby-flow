@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -345,30 +346,104 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 			t.Fatalf("recovery: %s %v", out, err)
 		}
 	})
-	t.Run("ordinary resume advances a completed phase after its checks", func(t *testing.T) {
+	t.Run("recorded verdict advances once after restart and a clean worktree", func(t *testing.T) {
 		r := newResumeCLI(t, releases)
-		r.hc.expect(turnEnds("t1", "done").label("verdict", "done"))
-		r.hc.onCall(func(call string) {
-			if strings.HasPrefix(call, "hc wait t1 ") {
-				r.hc.breaks("hc ls", errors.New("list unavailable"))
-			}
-		})
 		if out, err := r.run(); err == nil {
-			t.Fatalf("expected failure before next phase: %s", out)
+			t.Fatalf("expected unfinished phase: %s", out)
 		}
-		r.hc.onCall(nil)
-		r.hc.breaks("hc ls", nil)
+		labels := maps.Clone(r.hc.term("t1").labels)
+		delete(labels, labelLead)
+		labels["sxf-agent-id"], labels["sxf-parent-id"], labels["sxf-name"] = "helper", "lead", "helper"
+		labels[labelTask], labels[labelInterrupted] = taskSubmitted, continuationPending
+		r.hc.add(fakeTerm{address: "helper", parent: "t1", cwd: r.worktree, labels: labels})
+		r.extra = []string{"HC_TERMINAL_ID=t1"}
+		for range 2 {
+			if out, err := r.invoke(r.worktree, r.older, "agent", "done"); err != nil {
+				t.Fatalf("record verdict: %s %v", out, err)
+			}
+		}
+		r.extra = nil
 		r.upgrade()
-		r.hc.expect(turnEnds("t2", "done").label("verdict", "done"))
-		if out, err := r.run("--resume"); err != nil {
-			t.Fatalf("advance: %s %v", out, err)
+		r.hc.stopHerdr("stopped_by_restart")
+		dirty := filepath.Join(r.worktree, "untracked")
+		put(t, dirty, "work", 0o644)
+		out, err := r.run("--resume")
+		if err == nil || !strings.Contains(out, "uncommitted changes") ||
+			strings.Count(out, "outstanding sub-agent work") != 1 || !strings.Contains(out, "helper (helper): lost") {
+			t.Fatalf("dirty resume: %s %v", out, err)
 		}
-		if got := r.hc.sent("t1"); len(got) != 0 {
-			t.Fatalf("completed lead got a continue message: %q", got)
+		if err := os.Remove(dirty); err != nil {
+			t.Fatal(err)
+		}
+		r.hc.expect(turnEnds("t2", "done").label("verdict", "done"))
+		out, err = r.run("--resume")
+		if err != nil || strings.Contains(out, "outstanding sub-agent work") {
+			t.Fatalf("clean resume: %s %v", out, err)
+		}
+		r.hc.remove("t2")
+		out, err = r.run("--resume")
+		if err != nil || strings.Contains(out, "outstanding sub-agent work") {
+			t.Fatalf("completed run without its last lead terminal: %s %v", out, err)
+		}
+		if len(r.hc.sent("t1"))+len(r.hc.sent("helper")) != 0 {
+			t.Fatal("completion recovery sent continue messages")
 		}
 		commands := r.hc.runCommands()
 		if len(commands) != 2 || commands[1][0] != r.older || !strings.Contains(commands[1][len(commands[1])-1], "/sxf-review") || !slices.Contains(commands[1], "ORIGINAL_SCOPE") {
 			t.Fatalf("next phase: %q", commands)
+		}
+	})
+	t.Run("blocked verdict can resume after nested continuation is resolved", func(t *testing.T) {
+		r := newResumeCLI(t, releases)
+		r.hc.expect(turnEnds("t1", "working").label(labelVerdict, "blocked: missing test credentials"))
+		if out, err := r.run(); err == nil || !strings.Contains(out, "blocked: missing test credentials") ||
+			strings.Contains(out, "outstanding sub-agent work") {
+			t.Fatalf("blocked phase: %s %v", out, err)
+		}
+		add := func(name, parent, mark string) {
+			id, err := newIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			labels := maps.Clone(r.hc.term("t1").labels)
+			delete(labels, labelLead)
+			delete(labels, labelVerdict)
+			labels["sxf-agent-id"], labels["sxf-name"] = id, name
+			labels["sxf-parent-id"] = r.hc.term(parent).labels["sxf-agent-id"]
+			labels[labelTask], labels[labelInterrupted] = taskSubmitted, mark
+			r.hc.add(fakeTerm{address: name, parent: parent, cwd: r.worktree, status: "idle", labels: labels})
+		}
+		add("parent", "t1", continuationReady)
+		add("investigator", "parent", continuationPending)
+		add("independent", "t1", continuationSubmitted)
+		r.extra = []string{"HC_TERMINAL_ID=independent"}
+		out, err := r.invoke(r.worktree, r.older, "agent", "done", "found the credentials")
+		if err != nil || strings.Contains(out, "outstanding sub-agent work") ||
+			r.hc.term("t1").labels[labelVerdict] != "blocked: missing test credentials" {
+			t.Fatalf("sub-agent report changed the phase verdict: %s %v", out, err)
+		}
+		r.extra = nil
+		r.hc.behave("t1", "reports")
+		out, err = r.run("--resume")
+		if err == nil || !strings.Contains(out, "Sub-agent investigator: Continue message delivery is uncertain") {
+			t.Fatalf("unresolved resume: %s %v", out, err)
+		}
+		if len(r.hc.sent("parent"))+len(r.hc.sent("investigator"))+len(r.hc.sent("independent")) != 0 ||
+			len(r.hc.sent("t1")) != 1 {
+			t.Fatalf("unexpected continuation before inspection: %q", r.hc.calls())
+		}
+		if err := r.hc.client().label(t.Context(), "investigator", map[string]string{labelInterrupted: continuationReady}); err != nil {
+			t.Fatal(err)
+		}
+		r.hc.expect(turnEnds("t1", "done").label(labelVerdict, "done"), turnEnds("t2", "done").label(labelVerdict, "done"))
+		if out, err := r.run("--resume"); err != nil {
+			t.Fatalf("resume after inspection: %s %v", out, err)
+		}
+		for _, address := range []string{"t1", "parent", "investigator"} {
+			sent := r.hc.sent(address)
+			if len(sent) == 0 || sent[len(sent)-1] != resumeMessage {
+				t.Errorf("missing continue message for %s: %q", address, sent)
+			}
 		}
 	})
 	t.Run("removed recorded phase explains recovery", func(t *testing.T) {

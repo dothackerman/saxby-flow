@@ -232,7 +232,9 @@ func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 		"hc send t5 " + resumeMessage,
 		"hc label t5 interrupted=submitted",
 		"hc label t5 interrupted=",
+		"hc label t4 interrupted=resuming",
 		"hc send t4 " + resumeMessage,
+		"hc label t4 interrupted=submitted",
 	}
 	if got := l.writes(); !slices.Equal(got, want) {
 		t.Errorf("writes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -396,14 +398,6 @@ func TestResumeDoesNotReviveTheLeadAgentOfADonePhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.hc.stopHerdr("stopped_by_restart")
-	checkResumeReport(t, l.resume(t),
-		"Sub-agent t2: Lost. Recovery is pending in a completed phase",
-		"hc run --bg --outlive-parent --no-parent --name run7-fixer --cwd "+l.run.Worktree+" --label transcript="+subTranscript+" -- ",
-		"hc label t2 interrupted=",
-		"Run progression paused until sub-agent recovery is complete.")
-	if err := l.hc.client().label(t.Context(), "t2", map[string]string{"interrupted": ""}); err != nil {
-		t.Fatal(err)
-	}
 	if err := l.resume(t); err != nil {
 		t.Fatal(err)
 	}

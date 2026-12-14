@@ -122,7 +122,9 @@ Tasks, reports, follow-ups and messages each accept up to 32,768 UTF-8 bytes. Fo
 
 `sxf agent start` prints the allocated name, then confirms terminal creation, readiness and assignment submission separately. If readiness times out, the command exits with an error and leaves the assignment unsubmitted. Use `sxf agent read NAME` to inspect the attempt and `sxf agent status` to check whether herdr recorded a terminal. After a confirmed rejection or an unsubmitted assignment, you can start a replacement with a new name. If submission is uncertain, inspect before retrying to avoid duplicating work.
 
-Both levels of sub-agents receive the same instructions for reporting to their immediate parent. Use `sxf agent done` when the work is complete or `sxf agent blocked 'reason'` when it cannot continue. A lead's report is the phase verdict. Reports accept a literal message or `--stdin` for multiline text. `blocked` requires a reason. For a longer report, point to a shared artifact. After a done report, the supervisor still checks the worktree.
+Both levels of sub-agents receive the same instructions for reporting to their immediate parent. Use `sxf agent done` when the work is complete or `sxf agent blocked 'reason'` when it cannot continue. A lead's report is the phase verdict. Reports accept a literal message or `--stdin` for multiline text. `blocked` requires a reason. For a longer report, point to a shared artifact.
+
+When the lead reports `done`, sxf lists outstanding work at both depths, including investigators whose parent is idle, finished, or failed. The phase advances once the run worktree is clean. Remaining agents can still write after that check. A lead's `blocked` verdict stops the phase with its reason. Resolve the blocker and use `--resume` to continue.
 
 Herdr sends native error and exit notices to the terminal that delegated the work. `sxf agent status` shows delivery evidence, confirmed failures and explicit reports. `sxf agent wait [--timeout SECONDS]` shows the same information after waiting for activity. An explicit harness error or a final exit without an explicit report establishes an agent failure. A startup timeout with no reported blocker leaves the cause unknown.
 
@@ -199,7 +201,7 @@ An unfinished run keeps its workflow after a stop or crash. Use the `ticket` or 
 
 Start and resume through an updated sxf executable. It keeps the issue lock when handing either form of resume to v0.4.0. Older executables launched directly use their original workflow-specific checks and can allow competing ticket and spec runs.
 
-Use `--resume` to continue with a lead agent that is open in herdr or that herdr lost in a restart. Use `--resume <phase>` to restart the phase with a new lead agent when its lead exited or never started. If sxf cannot tell, check herdr first.
+Use `--resume` to continue a run from its recorded phase. Use `--resume <phase>` to start a fresh attempt of a named phase with a new lead agent.
 
 ```sh
 sxf ticket 42 --resume
@@ -208,7 +210,9 @@ sxf ticket 42 --resume review
 
 The same resume options work with `sxf spec`.
 
-On `--resume`, sxf continues each interrupted sub-agent that it safely can. If an outcome needs recovery, sxf reports its terminal address and pauses before it messages the lead, supervises the phase, or moves on. The phase finishes only when the lead agent sets a `done` verdict.
+Plain `--resume` uses a recorded `done` verdict, including after a restart. It checks the run worktree and advances without reviving agents or sending continue messages to collect reports. An outstanding-work notice is shown once per phase attempt.
+
+For an unfinished phase, sxf continues each interrupted sub-agent that it safely can. If a continuation needs inspection, sxf reports the terminal address and holds continue messages to the affected parent and the lead until you resolve it. Independent sub-agents can still resume.
 
 A successful `hc send` confirms the paste and the submit, which uses Enter by default. A successful reply can still show `started: false` or `started: null`. Terminal status and turn numbers show activity, not its cause. herdr rejects a send to a blocked, missing, or finished terminal, and a command that cannot start submits nothing. A lost response, a cancel during a send, or an exit before sxf records the result can leave the submission uncertain.
 
@@ -216,7 +220,7 @@ sxf records an interruption attempt before it sends `hc interrupt` to a sub-agen
 
 Before a send, sxf marks the attempt `interrupted=resuming`. After herdr confirms it, sxf records `interrupted=submitted`, then clears the label. If only the clear fails, the next `--resume` repairs the label without sending again. If the send response or the record is lost, inspect the terminal before you retry.
 
-Open the terminal with `hc attach <address>`. If the sub-agent is working or needs no continue message, clear the label with `hc label <address> interrupted=`. If it needs a continue message in an unfinished phase, run `hc label <address> interrupted=ready` and `--resume` again. If the phase verdict is already `done`, continue the work in the sub-agent terminal and clear the label once it is under way. Recovery depends on herdr keeping the labels and on one supervisor resuming a phase at a time.
+Open the terminal with `hc attach <address>`. If the sub-agent is working or needs no continue message, clear the label with `hc label <address> interrupted=`. If it needs a continue message in an unfinished phase, run `hc label <address> interrupted=ready` and `--resume` again. For an uncertain continue message to the lead, use `hc label <address> interrupted=submitted` if the work is underway or no continuation is needed. If the lead still needs the message, use `hc label <address> interrupted=ready` and retry `--resume`. Recovery depends on herdr keeping the labels and on one supervisor resuming a phase at a time.
 
 ### After a restart
 
@@ -228,7 +232,7 @@ sxf does not revive these agents:
 
 - A lost sub-agent whose label is `interrupting`, `resuming`, `submitted`, or `true`. sxf prints a command that revives it. Run it, inspect the new terminal, and clear or set the label as above.
 - An agent without a `transcript` label, such as one from a run of an earlier version, or one whose start command sxf cannot read. For a lead, restart the phase with `--resume <phase>`. For a sub-agent, clear its label with `hc label <address> interrupted=` and run `--resume` again.
-- A lead that reported `done` with no work left below it. If descendants still need to report, sxf restores the lead as their parent and keeps its verdict. The run advances only once outstanding work is resolved and the worktree is clean.
+- Agents from a phase where the lead already reported `done`.
 
 sxf holds each parent's continue message until its descendants are handled, and pauses the lead while any recovery is unresolved. A missing parent needs a person to recover it.
 

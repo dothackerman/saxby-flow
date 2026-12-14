@@ -18,12 +18,11 @@ const (
 	resumeSend
 	resumeInspectPending
 	resumeInspectLegacy
-	resumeInspectCompleted
 	resumeInspectWorking
 	resumeInspectUnknown
 )
 
-func decideResume(sub terminal, verdictDone bool) resumeDecision {
+func decideResume(sub terminal) resumeDecision {
 	switch sub.Labels[labelInterrupted] {
 	case "", "false":
 		return resumeNotInterrupted
@@ -34,9 +33,6 @@ func decideResume(sub terminal, verdictDone bool) resumeDecision {
 	case legacyInterruption:
 		return resumeInspectLegacy
 	case continuationReady:
-		if verdictDone {
-			return resumeInspectCompleted
-		}
 		if sub.Status.State == "working" {
 			return resumeInspectWorking
 		}
