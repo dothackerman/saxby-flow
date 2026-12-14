@@ -405,7 +405,7 @@ func TestReportFindsTheCurrentImmediateParent(t *testing.T) {
 	parentLabels["sxf-name"] = "implementer"
 	parentLabels[labelTask] = taskSubmitted
 	hc.add(fakeTerm{address: "old-parent", name: "implementer", cwd: root, parent: "lead", state: "finished", reason: "stopped_by_restart", labels: parentLabels})
-	hc.add(fakeTerm{address: "new-parent", name: "implementer-2", cwd: root, parent: "lead", labels: parentLabels})
+	hc.add(fakeTerm{address: "new-parent", name: "implementer-2", cwd: root, parent: "lead", status: "idle", labels: parentLabels})
 	childLabels := maps.Clone(parentLabels)
 	childLabels["sxf-agent-id"] = "22222222222222222222222222222222"
 	childLabels["sxf-parent-id"] = parentLabels["sxf-agent-id"]

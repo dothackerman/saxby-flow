@@ -56,6 +56,11 @@ func TestBuiltAgentRejectsFollowupDuringStartup(t *testing.T) {
 			if err == nil || !strings.Contains(string(out), "original assignment") || !strings.Contains(string(out), "sxf agent read investigate") {
 				t.Errorf("premature follow-up: %s %v", out, err)
 			}
+			out, err = call("lead", "message", "--to", "investigate", "premature question").CombinedOutput()
+			if err == nil {
+				t.Errorf("premature question succeeded: %s", out)
+			}
+			checkDeliveryOutput(t, out, "original assignment", "sxf agent read investigate")
 			if parent == "lead" {
 				labels := maps.Clone(hc.term(child).labels)
 				labels["sxf-parent-id"] = labels["sxf-agent-id"]
@@ -240,7 +245,8 @@ func TestBuiltAgentWaitAndStatusRetainLateFailureAndExplicitReport(t *testing.T)
 		t.Fatalf("blocked report: %s %v", out, err)
 	}
 	hc.finish("t3")
-	hc.expect(childStops("t2", "error"))
+	hc.behave("t2", "working")
+	hc.expect(turnEnds("t2", "error"))
 	for _, args := range [][]string{{"wait", "--timeout", "1"}, {"status"}} {
 		out, err := call("t1", args...).CombinedOutput()
 		if err != nil {
@@ -252,9 +258,10 @@ func TestBuiltAgentWaitAndStatusRetainLateFailureAndExplicitReport(t *testing.T)
 		}
 	}
 	out, err = call("lead", "status").CombinedOutput()
-	if err != nil || strings.Contains(string(out), "investigate") || strings.Contains(string(out), "Confirmed agent failure") {
-		t.Errorf("lead received evidence for another agent's child: %s %v", out, err)
+	if err != nil {
+		t.Fatalf("lead status: %s %v", out, err)
 	}
+	checkDeliveryOutput(t, out, "investigate: error", "(parent implementer)", "Confirmed agent failure")
 	for _, command := range hc.calls() {
 		if strings.HasPrefix(command, "hc run ") && strings.Contains(command, "sxf-name=investigate") &&
 			(!strings.Contains(command, "--parent t1 ") || strings.Contains(command, "--no-notify")) {

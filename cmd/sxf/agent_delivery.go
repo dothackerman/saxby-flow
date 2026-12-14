@@ -29,10 +29,15 @@ func (t terminal) acceptsMessage() error {
 	name := t.Labels["sxf-name"]
 	switch t.taskState() {
 	case taskSubmitted, taskReported:
-		if t.State == "live" {
-			return nil
+		if t.State != "live" {
+			return fmt.Errorf("sub-agent %s has no current live terminal. %s", name, inspectAgent(name))
 		}
-		return fmt.Errorf("sub-agent %s has no current live terminal. %s", name, inspectAgent(name))
+		switch t.Status.State {
+		case "idle", "done", "working":
+			return nil
+		default:
+			return fmt.Errorf("sub-agent %s has no current ready status. %s", name, inspectAgent(name))
+		}
 	case taskSending:
 		return fmt.Errorf("sub-agent %s has an unconfirmed submission. %s Do not resend while delivery is uncertain", name, inspectAgent(name))
 	default:
@@ -44,13 +49,14 @@ func (t terminal) acceptsMessage() error {
 }
 
 func (t terminal) confirmedAgentFailure() string {
+	if t.State == "live" && t.Status.State == "error" {
+		return "harness reported an error (" + t.humanWaitDetail() + ")"
+	}
 	if t.hasCurrentReport() {
 		return ""
 	}
 	switch {
-	case t.State == "live" && t.Status.State == "error":
-		return "harness reported an error (" + t.humanWaitDetail() + ")"
-	case t.State == "finished" && !t.Keep && t.Reason == "exited":
+	case t.State == "finished" && t.Reason == "exited":
 		if t.Signal != nil {
 			return fmt.Sprintf("terminal exited on signal %d before a report", *t.Signal)
 		}

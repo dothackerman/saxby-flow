@@ -381,7 +381,11 @@ func (s phaseSupervisor) pendingPhaseTasks(ctx context.Context, lead terminal) (
 				pending = true
 			}
 		case taskPreparing, taskSending, taskSubmitted:
-			pending = pending || term.confirmedAgentFailure() == ""
+			if reason := term.confirmedAgentFailure(); reason != "" {
+				failure = errors.Join(failure, fmt.Errorf("sub-agent %s: %s", term.Name, reason))
+				continue
+			}
+			pending = true
 		case taskFailed, taskNotSubmitted:
 			continue
 		default:
