@@ -32,7 +32,7 @@ Press Enter to add all, enter `choose` to decide per dev-tool, or enter `none` t
 
 `sxf install --yes` accepts the proposals and creates missing folders. `sxf install --no-input` only prints them. Both flags work with `--upgrade`, skip the PATH prompt, and leave shell profiles unchanged. Setup reads answers from the terminal even when the installer is piped into `sh`. To install and set up in one command, run `gh release download -R dothackerman/saxby-flow -p install.sh -O - | sh -s -- --yes` from the repository root. Add `--upgrade` to move an existing checkout to the latest release.
 
-Setup adds accepted folders under `[folders]` in the Git-ignored `.sxf/config/access.local` and never changes existing lines. Edit that file to change them. After a .NET SDK update, run `dotnet` once outside the agent sandbox, or run `sxf install` again, so the SDK finishes its first-use setup. pip is not a known dev-tool, because a cold pip install without a writable cache disables caching and succeeds. Cargo is not one either, because concurrent builds need locks in its home folder, which also holds credentials and programs. For a single agent, a Rust repository can list `~/.cargo/registry` and `~/.cargo/git` by hand. See [ADR 0009](docs/adr/0009-agents-write-the-users-own-tool-caches.md).
+Setup adds accepted folders under `[folders]` in the Git-ignored `.sxf/config/access.local`. After a .NET SDK update, run `dotnet` once outside the agent sandbox, or run `sxf configure` so the SDK finishes its first-use setup. pip is not a known dev-tool, because a cold pip install without a writable cache disables caching and succeeds. Cargo is not one either, because concurrent builds need locks in its home folder, which also holds credentials and programs. For a single agent, a Rust repository can list `~/.cargo/registry` and `~/.cargo/git` by hand. See [ADR 0009](docs/adr/0009-agents-write-the-users-own-tool-caches.md).
 
 Repository setup writes:
 
@@ -55,6 +55,12 @@ Setup converts `.sxf/config/env.md` to `.sxf/config/access` when the shared file
 Review the setup report for the paths to stage, commit and push. Include the new release pin, updated shipped skills and harness links, any settings setup added or converted, and the deleted tracked launcher or `env.md` when applicable. Push before starting a run so its branch picks up the published skills and pin.
 
 The shared command uses the nearest `.sxf/version` from any subfolder or linked worktree. It downloads and verifies missing releases. To repair a damaged pin, restore a valid release tag from Git, then run `sxf install`.
+
+## Configure dev-tool folders
+
+Run `sxf configure` from the root of a configured checkout after adding a tracked dev-tool marker or to reconsider a previous decline. It uses the setup prompts and saves confirmed choices in `.sxf/config/access.local`. Accepting a previously declined tool removes its decline. To remove an accepted folder, edit `[folders]` in that file.
+
+Use `sxf configure --no-input` to preview proposals or `sxf configure --yes` to accept them all, including proposals for previously declined tools. Without a terminal and without `--yes`, the command previews proposals and saves no choices. A new run reads the updated local access scope. A recorded run retains the scope it started with.
 
 ## Prerequisites
 

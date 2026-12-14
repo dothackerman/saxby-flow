@@ -137,12 +137,30 @@ func toolOutput(ctx context.Context, emptyFolderOutsideRepository, name string, 
 	return strings.TrimSpace(string(out)), err
 }
 
-func installDevTools(ctx context.Context, dir string, accept, noInput bool, out *terminalOutput) error {
-	tracked, err := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "-z").Output()
+func checkConfigureCheckout(ctx context.Context, dir string) error {
+	if err := checkRoot(ctx, dir); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".sxf", "version"))
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("no sxf version pin found; run the shared installer from the repository root")
+	}
+	if err != nil {
+		return err
+	}
+	if !validRelease(strings.TrimSpace(string(data))) {
+		return errors.New("invalid sxf version pin in .sxf/version; restore a published release tag")
+	}
+	return nil
+}
+
+func configureDevTools(ctx context.Context, dir string, accept, noInput, revisitDeclines bool, out *terminalOutput) error {
+	tracked, err := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "--deduplicate", "-z").Output()
 	if err != nil {
 		return fmt.Errorf("list tracked files: %w", err)
 	}
-	path := filepath.Join(dir, ".sxf/config/access.local")
+	const localPath = ".sxf/config/access.local"
+	path := filepath.Join(dir, localPath)
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -172,7 +190,7 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 				}
 			}
 		}
-		if len(markers) == 0 || localHas(string(data), "declined", tool.name) {
+		if len(markers) == 0 || (!revisitDeclines && localHas(string(data), "declined", tool.name)) {
 			continue
 		}
 		found := markers[0]
@@ -201,7 +219,7 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 		if err != nil {
 			return err
 		}
-		proposal := toolProposal{name: tool.name}
+		proposal := toolProposal{name: tool.name, source: fmt.Sprintf("%s (%s)", tool.name, found)}
 		seen := make(map[string]bool)
 		for _, folder := range folders {
 			if !filepath.IsAbs(folder) || folder == "/" || folder == home || strings.ContainsAny(folder, "\r\n") {
@@ -231,11 +249,6 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 			if listed && !missing {
 				continue
 			}
-			description := fmt.Sprintf("%s (%s): %s", tool.name, found, entry)
-			if missing {
-				description += " (will create)"
-			}
-			out.plain(description)
 			proposal.folders = append(proposal.folders, cacheFolder{folder, entry, missing, listed})
 		}
 		if len(proposal.folders) > 0 {
@@ -245,9 +258,14 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 	if len(proposals) == 0 {
 		return nil
 	}
+	if _, err := command(ctx, dir, "git", "check-ignore", "-q", "--", localPath); err != nil {
+		return fmt.Errorf("keep %s local to this checkout by making it untracked and Git-ignored: %w", localPath, err)
+	}
+	showDevToolProposals(proposals, out)
+	const applyProposals = "Run sxf configure in a terminal to review folder choices. Run sxf configure --yes to accept all proposals, including previously declined tools."
 	if !accept {
 		if noInput {
-			out.plain("To add these folders, run: sxf install --yes")
+			out.plain(applyProposals)
 			return nil
 		}
 		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
@@ -255,7 +273,7 @@ func installDevTools(ctx context.Context, dir string, accept, noInput bool, out 
 			if tty != nil {
 				_ = tty.Close()
 			}
-			out.plain("To add these folders, run: sxf install --yes")
+			out.plain(applyProposals)
 			return nil
 		}
 		defer func() { _ = tty.Close() }()
@@ -276,9 +294,29 @@ type cacheFolder struct {
 }
 
 type toolProposal struct {
-	name     string
-	folders  []cacheFolder
-	declined bool
+	name, source string
+	folders      []cacheFolder
+	declined     bool
+}
+
+func showDevToolProposals(proposals []toolProposal, out *terminalOutput) {
+	var folders []cacheFolder
+	sources := make(map[string][]string)
+	for _, proposal := range proposals {
+		for _, folder := range proposal.folders {
+			if len(sources[folder.path]) == 0 {
+				folders = append(folders, folder)
+			}
+			sources[folder.path] = append(sources[folder.path], proposal.source)
+		}
+	}
+	for _, folder := range folders {
+		description := strings.Join(sources[folder.path], ", ") + ": " + folder.entry
+		if folder.missing {
+			description += " (will create)"
+		}
+		out.plain(description)
+	}
 }
 
 func chooseDevTools(tty *os.File, proposals []toolProposal) error {
@@ -325,7 +363,8 @@ func chooseDevTools(tty *os.File, proposals []toolProposal) error {
 	}
 }
 
-func saveDevTools(path string, data []byte, proposals []toolProposal, out *terminalOutput) error {
+func saveDevTools(path string, original []byte, proposals []toolProposal, out *terminalOutput) error {
+	data := original
 	mode := fs.FileMode(0o644)
 	if info, err := os.Lstat(path); err == nil {
 		if !info.Mode().IsRegular() {
@@ -338,7 +377,9 @@ func saveDevTools(path string, data []byte, proposals []toolProposal, out *termi
 	var messages []string
 	for _, p := range proposals {
 		if p.declined {
-			data = addLocalLine(data, "declined", p.name)
+			if !localHas(string(data), "declined", p.name) {
+				data = addLocalLine(data, "declined", p.name)
+			}
 			messages = append(messages, "Declined "+p.name)
 			continue
 		}
@@ -357,15 +398,36 @@ func saveDevTools(path string, data []byte, proposals []toolProposal, out *termi
 			data = addLocalLine(data, "folders", folder.entry)
 			messages = append(messages, "Added "+folder.entry)
 		}
+		data = removeLocalLine(data, "declined", p.name)
 	}
-	if err := replaceFile(path, bytes.NewReader(data), mode); err != nil {
-		return err
+	changed := !bytes.Equal(data, original)
+	if changed {
+		if err := replaceFile(path, bytes.NewReader(data), mode); err != nil {
+			return err
+		}
 	}
 	for _, message := range messages {
 		out.plain(message)
 	}
-	out.plain("Saved choices in " + path + "; edit this file to change them")
+	if changed {
+		out.plain("Saved choices in " + path + ". Run sxf configure to revisit declines or edit this file to manage its entries.")
+	}
 	return nil
+}
+
+func removeLocalLine(data []byte, section, value string) []byte {
+	var result bytes.Buffer
+	current := ""
+	for line := range strings.SplitAfterSeq(string(data), "\n") {
+		entry := strings.TrimSpace(line)
+		if accessHeader(entry) {
+			current = entry
+		}
+		if current != "["+section+"]" || entry != value {
+			result.WriteString(line)
+		}
+	}
+	return result.Bytes()
 }
 
 func localHas(data, section, value string) bool {
