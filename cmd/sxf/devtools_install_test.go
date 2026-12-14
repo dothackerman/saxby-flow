@@ -429,6 +429,7 @@ func TestConfigurePrintsProposalsWithoutRecordingUnconfirmedChoices(t *testing.T
 	local := filepath.Join(f.repo, ".sxf/config/access.local")
 	original := "# choice from first setup\n[declined]\nuv\n"
 	put(t, local, original, 0o644)
+	gitTest(t, f.repo, "add", "-f", ".sxf/config/access.local")
 	for _, args := range [][]string{nil, {"--no-input"}} {
 		out, err := f.unattended("configure", args...)
 		if err != nil || !strings.Contains(out, "uv (uv.lock): ~/.cache/uv (will create)") || !strings.Contains(out, "sxf configure --yes") || strings.Contains(out, "[all/choose/none]") {
@@ -441,6 +442,10 @@ func TestConfigurePrintsProposalsWithoutRecordingUnconfirmedChoices(t *testing.T
 			t.Fatalf("unconfirmed folder: %v", err)
 		}
 	}
+	if out, err := f.unattended("configure", "--yes"); err == nil || !strings.Contains(out, "untracked and Git-ignored") {
+		t.Fatalf("tracked choices: %s %v", out, err)
+	}
+	gitTest(t, f.repo, "rm", "--cached", ".sxf/config/access.local")
 	out, err := f.unattended("configure", "--yes")
 	if err != nil || !strings.Contains(out, "Added ~/.cache/uv") {
 		t.Fatalf("apply proposals: %s %v", out, err)
@@ -544,5 +549,51 @@ func TestInstallRecreatesListedMissingFolder(t *testing.T) {
 	}
 	if out := f.run(t, "--yes"); strings.Contains(out, "~/.cache/uv") {
 		t.Fatal(out)
+	}
+}
+
+func TestConfigureRejectsCacheResolvingToHome(t *testing.T) {
+	f := newDevToolInstall(t)
+	f.run(t, "--no-input")
+	put(t, filepath.Join(f.repo, "uv.lock"), "", 0o644)
+	gitTest(t, f.repo, "add", "uv.lock")
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\necho \"$HOME/cache\"\n", 0o755)
+	if err := os.Symlink(f.home, filepath.Join(f.home, "cache")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.unattended("configure", "--yes")
+	if err == nil || !strings.Contains(out, "uv (uv.lock): invalid cache folder") || !strings.Contains(out, "sxf configure") {
+		t.Fatalf("invalid folder: %s %v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.repo, ".sxf/config/access.local")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected local choices: %v", err)
+	}
+}
+
+func TestConfigureReconsidersListedFoldersWithoutDuplicatingSharedAccess(t *testing.T) {
+	f := newDevToolInstall(t)
+	f.run(t, "--no-input")
+	put(t, filepath.Join(f.repo, "uv.lock"), "", 0o644)
+	gitTest(t, f.repo, "add", "uv.lock")
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\necho \"$HOME/cache\"\n", 0o755)
+	if err := os.Mkdir(filepath.Join(f.home, "cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(f.repo, ".sxf/config/access")
+	local := shared + ".local"
+	put(t, shared, "[folders]\n~/cache\n", 0o644)
+	if out, err := f.unattended("configure", "--yes"); err != nil || strings.Contains(out, "uv.lock") {
+		t.Fatalf("already shared cache should need no choice: %s %v", out, err)
+	}
+	if _, err := os.Stat(local); !os.IsNotExist(err) {
+		t.Fatalf("unexpected machine entry for shared folder: %v", err)
+	}
+	put(t, shared, "[folders]\n", 0o644)
+	put(t, local, "[folders]\n~/cache\n[declined]\nuv\n", 0o644)
+	if out, err := f.unattended("configure", "--yes"); err != nil || !strings.Contains(out, "uv.lock") {
+		t.Fatalf("expected a chance to reconsider uv: %s %v", out, err)
+	}
+	if data, err := os.ReadFile(local); err != nil || string(data) != "[folders]\n~/cache\n[declined]\n" {
+		t.Fatalf("expected only the decline removed: %q %v", data, err)
 	}
 }

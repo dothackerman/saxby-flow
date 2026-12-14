@@ -129,7 +129,7 @@ cp "$RELEASES/$version" "$dir/$RELEASE_BINARY"
 	put(t, filepath.Join(first, ".sxf/bin/sxf"), "#!/bin/sh\necho 0.3.0\n", 0o755)
 	out := run(first, "v1.0.0", "--no-input")
 	if !strings.Contains(out, "uv.lock") || strings.Contains(out, "[all/choose/none]") || !strings.Contains(out, "Removed legacy launcher sxf") {
-		t.Fatal(out)
+		t.Fatalf("expected unattended uv preview and launcher removal: %s", out)
 	}
 	for _, path := range []string{"sxf", ".sxf/bin/sxf"} {
 		if _, err := os.Lstat(filepath.Join(first, path)); !os.IsNotExist(err) {
@@ -272,7 +272,7 @@ cp "$REPO/$RELEASE" "$dir/sxf_linux_amd64"
 		return string(out), err
 	}
 	if out, err := run("v1", "valid"); err != nil {
-		t.Fatal(out, err)
+		t.Fatalf("expected a successful initial install: %s %v", out, err)
 	}
 	assertDefault := func() {
 		t.Helper()
@@ -280,19 +280,19 @@ cp "$REPO/$RELEASE" "$dir/sxf_linux_amd64"
 		cmd.Dir = home
 		out, err := cmd.Output()
 		if err != nil || string(out) != "one\n" {
-			t.Fatal(string(out), err)
+			t.Fatalf("expected the previous default to print one: %s %v", string(out), err)
 		}
 	}
 	if out, err := run("v2", "unavailable"); err == nil {
-		t.Fatal(out, err)
+		t.Fatalf("expected unavailable release to fail: %s %v", out, err)
 	}
 	assertDefault()
 	if out, err := run("v2", "corrupt"); err == nil || !strings.Contains(out, "checksum") {
-		t.Fatal(out, err)
+		t.Fatalf("expected checksum failure: %s %v", out, err)
 	}
 	assertDefault()
 	if out, err := run("v1", "unavailable"); err != nil || !strings.Contains(out, "already installed") {
-		t.Fatal(out, err)
+		t.Fatalf("expected installed release reuse: %s %v", out, err)
 	}
 	records, err := os.ReadFile(calls)
 	if err != nil || string(records) != "v1\nv2\nv2\n" {

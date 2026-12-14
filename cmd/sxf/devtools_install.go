@@ -145,15 +145,12 @@ func checkConfigureCheckout(ctx context.Context, dir string) error {
 	if err := checkRoot(ctx, dir); err != nil {
 		return err
 	}
-	data, err := os.ReadFile(filepath.Join(dir, ".sxf", "version"))
-	if errors.Is(err, os.ErrNotExist) {
-		return errors.New("no sxf version pin found; run the shared installer from the repository root")
-	}
+	pin, err := readCheckoutPin(dir)
 	if err != nil {
 		return err
 	}
-	if !validRelease(strings.TrimSpace(string(data))) {
-		return errors.New("invalid sxf version pin in .sxf/version; restore a published release tag")
+	if pin == "" {
+		return errors.New("no sxf version pin found; run the shared installer from the repository root")
 	}
 	return nil
 }
@@ -168,6 +165,10 @@ func configureDevTools(ctx context.Context, dir string, accept, noInput, revisit
 	data, _, err := readDevToolChoices(path)
 	if err != nil {
 		return fmt.Errorf("cannot read choices in %s: %w. Restore a readable, regular file at that path", localPath, err)
+	}
+	shared, err := os.ReadFile(filepath.Join(dir, sharedAccessPath))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cannot read shared folders: %w", err)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -222,7 +223,7 @@ func configureDevTools(ctx context.Context, dir string, accept, noInput, revisit
 			problems = append(problems, fmt.Errorf("%s: cache query failed; skipped. Check that the query works in your shell: %w", source, err))
 			continue
 		}
-		proposal, err := tool.propose(source, result, home, string(data))
+		proposal, err := tool.propose(source, result, home, string(data), string(shared))
 		if err != nil {
 			problems = append(problems, fmt.Errorf("%s: invalid cache folder; skipped. Correct the tool's cache settings: %w", source, err))
 			continue
@@ -233,9 +234,6 @@ func configureDevTools(ctx context.Context, dir string, accept, noInput, revisit
 	}
 	if len(proposals) == 0 {
 		return errors.Join(problems...)
-	}
-	if _, err := command(ctx, dir, "git", "check-ignore", "-q", "--", localPath); err != nil {
-		return errors.Join(errors.Join(problems...), fmt.Errorf("cannot save new choices. Make %s untracked and Git-ignored: %w", localPath, err))
 	}
 	showDevToolProposals(proposals, out)
 	const applyProposals = "Run sxf configure in a terminal to review folder choices. Run sxf configure --yes to accept all proposals, including previously declined tools."
@@ -257,10 +255,13 @@ func configureDevTools(ctx context.Context, dir string, accept, noInput, revisit
 			return errors.Join(errors.Join(problems...), fmt.Errorf("no choices from this prompt were saved: %w", err))
 		}
 	}
+	if _, err := command(ctx, dir, "git", "check-ignore", "-q", "--", localPath); err != nil {
+		return errors.Join(errors.Join(problems...), fmt.Errorf("cannot save new choices. Make %s untracked and Git-ignored: %w", localPath, err))
+	}
 	return errors.Join(append(problems, saveDevTools(path, proposals, revisitDeclines, out))...)
 }
 
-func (tool knownDevTool) propose(source, result, home, data string) (toolProposal, error) {
+func (tool knownDevTool) propose(source, result, home, data, shared string) (toolProposal, error) {
 	folders, err := tool.folders(result, home)
 	if err != nil {
 		return toolProposal{}, err
@@ -269,7 +270,7 @@ func (tool knownDevTool) propose(source, result, home, data string) (toolProposa
 	seen := make(map[string]bool)
 	for _, reported := range folders {
 		folder := filepath.Clean(reported)
-		if !filepath.IsAbs(folder) || folder == "/" || folder == filepath.Clean(home) || strings.ContainsAny(reported, "\r\n") {
+		if !filepath.IsAbs(folder) || strings.ContainsAny(reported, "\r\n") {
 			return toolProposal{}, fmt.Errorf("invalid path %q", reported)
 		}
 		if seen[folder] {
@@ -280,17 +281,18 @@ func (tool knownDevTool) propose(source, result, home, data string) (toolProposa
 		if relative, ok := strings.CutPrefix(folder, home+string(filepath.Separator)); ok {
 			entry = "~/" + relative
 		}
-		info, err := os.Stat(folder)
-		missing := errors.Is(err, os.ErrNotExist)
-		if err != nil && !missing {
+		_, reason, err := resolveAccessFolder(entry)
+		if err != nil {
 			return toolProposal{}, err
 		}
-		if err == nil && !info.IsDir() {
-			return toolProposal{}, fmt.Errorf("%s is not a directory", folder)
+		missing := reason == missingAccessFolder
+		if reason != "" && !missing {
+			return toolProposal{}, fmt.Errorf("%s: %s", folder, reason)
 		}
 		listed := localHas(data, "folders", entry) || localHas(data, "folders", folder)
-		if !listed || missing {
-			proposal.folders = append(proposal.folders, cacheFolder{folder, entry, missing})
+		sharedFolder := localHas(shared, "folders", entry) || localHas(shared, "folders", folder)
+		if !listed && !sharedFolder || missing || localHas(data, "declined", tool.name) {
+			proposal.folders = append(proposal.folders, cacheFolder{path: folder, entry: entry, missing: missing, shared: sharedFolder})
 		}
 	}
 	return proposal, nil
@@ -301,8 +303,8 @@ func emptyFolderWithOnlyUserConfigAbove(home string) (string, error) {
 }
 
 type cacheFolder struct {
-	path, entry string
-	missing     bool
+	path, entry     string
+	missing, shared bool
 }
 
 type toolProposal struct {
@@ -425,7 +427,7 @@ func saveDevTools(path string, proposals []toolProposal, revisitDeclines bool, o
 			continue
 		}
 		for _, folder := range p.folders {
-			if localHas(string(data), "folders", folder.entry) || localHas(string(data), "folders", folder.path) {
+			if folder.shared || localHas(string(data), "folders", folder.entry) || localHas(string(data), "folders", folder.path) {
 				continue
 			}
 			data = addLocalLine(data, "folders", folder.entry)

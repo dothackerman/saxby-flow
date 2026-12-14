@@ -18,7 +18,7 @@ No comments in Go code. If code needs explaining, rename, extract or restructure
 - `lint/` holds golangci-lint module plugins and nothing else. Each plugin is its own Go module, so its dependencies stay out of the root `go.mod`.
 - A test file sits beside the file it tests (`config_test.go` beside `config.go`).
 - Add a folder or a second package only when a file can no longer be described by one purpose.
-- `assets/` is the second Go package. Its one Go file embeds the launcher, default configs and skills because Go can embed only files at or below the package directory.
+- `assets/` is the second Go package. Its one Go file embeds the ignore rules, default configs and skills because Go can embed only files at or below the package directory.
 - `cmd/sxf/instructions/` holds the embedded text templates for agent prompts.
 - Use the standard library. Adding a dependency needs a reason written in the pull request.
 

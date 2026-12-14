@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +46,9 @@ func TestProjectInstallPublishesLegacyMigration(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join("testdata/install/v0.3.0", fixture))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if fixture == "ignore" {
+			data = append(data, []byte("# Project files\nprivate/")...)
 		}
 		if fixture == "env.md" {
 			data = append(data, []byte("GOPRIVATE\nGOPRIVATE\n")...)
@@ -107,6 +109,7 @@ func TestProjectInstallPublishesLegacyMigration(t *testing.T) {
 		}
 	}
 	gitTest(t, repo, "check-ignore", localAccess)
+	gitTest(t, repo, "check-ignore", ".sxf/private/settings")
 	gitTest(t, repo, "add", "-A")
 	gitTest(t, repo, "commit", "-qm", "Migrate Saxby Flow")
 	remote := t.TempDir()
@@ -165,6 +168,7 @@ func TestProjectInstallPartialLegacyCheckout(t *testing.T) {
 		binary     bool
 		wantRetire []string
 	}{
+		{name: "conditional launcher", launcher: "conditional-launcher", binary: true, wantRetire: []string{"sxf", ".sxf/bin/sxf"}},
 		{name: "launcher only", launcher: "stock-launcher", wantRetire: []string{"sxf"}},
 		{name: "executable only", binary: true, wantRetire: []string{".sxf/bin/sxf"}},
 		{name: "unrelated command", launcher: "unrelated-command", binary: true, wantRetire: []string{".sxf/bin/sxf"}},
@@ -196,8 +200,8 @@ func TestProjectInstallPartialLegacyCheckout(t *testing.T) {
 					t.Errorf("unrelated command in setup report:\n%s", out)
 				}
 			}
-			backups, err := filepath.Glob(filepath.Join(installer.repo, ".sxf/upgrade-*"))
-			if err != nil || len(backups) != 0 {
+			backups, err := filepath.Glob(filepath.Join(installer.repo, ".git/sxf-install.*"))
+			if err != nil || len(backups) != 1 || filepath.Base(backups[0]) != "sxf-install.lock" {
 				t.Errorf("migration backups: %v %v", backups, err)
 			}
 		})
@@ -338,22 +342,67 @@ func TestProjectUpgradeRollsBackFailedHarnessReplacement(t *testing.T) {
 	}
 }
 
-func TestPublishedInstallerRecoversInterruptedCheckoutWithMissingPin(t *testing.T) {
+func interruptUpgrade(t *testing.T, r *resumeCLI, skill string) {
+	t.Helper()
+	for range 5 {
+		put(t, skill, "old instructions\n", 0o644)
+		before, err := os.Stat(skill)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		cmd := r.command(r.root, r.newer, "install", "--upgrade", "--no-input")
+		var output bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &output, &output
+		if err := cmd.Start(); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		for ctx.Err() == nil {
+			if current, err := os.Stat(skill); err != nil || !os.SameFile(before, current) {
+				break
+			}
+		}
+		_ = cmd.Process.Kill()
+		err = cmd.Wait()
+		cancel()
+		if out, check := r.invoke(r.root, r.newer, "--version"); check != nil && strings.Contains(out, "interrupted") {
+			return
+		}
+		if _, statErr := os.Stat(filepath.Join(r.root, ".sxf/version")); statErr != nil {
+			t.Fatalf("upgrade stopped before replacing the skill: %v %s", err, &output)
+		}
+		if err := os.Remove(filepath.Join(r.root, ".sxf/version")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("upgrade completed before interruption on every attempt")
+}
+
+func interruptedCheckout(t *testing.T) *resumeCLI {
+	t.Helper()
 	r := newResumeCLIWithReleases(t, buildUpgradeResumeReleases(t), historicalResumeRelease, upgradedResumeRelease)
 	r.extra = []string{"SXF_TEST_LATEST_RELEASE=" + upgradedResumeRelease}
 	for _, tool := range []string{"claude", "codex"} {
 		put(t, filepath.Join(r.bin, tool), "#!/bin/sh\nexit 1\n", 0o755)
 	}
-	journal := filepath.Join(r.root, ".git/sxf-install.pending")
-	const skill = ".agents/skills/sxf-implement/SKILL.md"
-	put(t, filepath.Join(journal, "old-0/SKILL.md"), "old instructions\n", 0o644)
-	put(t, filepath.Join(r.root, skill), "partially upgraded instructions\n", 0o644)
-	if err := os.Rename(filepath.Join(r.root, ".sxf/version"), filepath.Join(journal, "old-1")); err != nil {
+	const skill = ".agents/skills/sxf-code-review/SKILL.md"
+	if err := os.Remove(filepath.Join(r.root, ".sxf/version")); err != nil {
 		t.Fatal(err)
 	}
-	put(t, filepath.Join(journal, "new-1"), upgradedResumeRelease+"\n", 0o644)
-	put(t, filepath.Join(journal, "manifest"), "{\"Changes\":[{\"Path\":\".agents/skills/sxf-implement\",\"Existed\":true},{\"Path\":\".sxf/version\",\"Existed\":true}]}", 0o600)
-	if out, err := r.invoke(r.root, r.v2, "--version"); err == nil || !strings.Contains(out, "interrupted") {
+	interruptUpgrade(t, r, filepath.Join(r.root, skill))
+	return r
+}
+
+func TestPublishedInstallerRecoversInterruptedCheckoutWithMissingPin(t *testing.T) {
+	r := interruptedCheckout(t)
+	const skill = ".agents/skills/sxf-code-review/SKILL.md"
+	noGit := exec.CommandContext(t.Context(), r.newer, "--version")
+	noGit.Dir, noGit.Env = r.root, []string{"HOME=" + r.home, "PATH=" + t.TempDir()}
+	if out, err := noGit.CombinedOutput(); err == nil || !strings.Contains(string(out), "interrupted") {
+		t.Fatalf("expected pending recovery to block startup even without git: %s %v", out, err)
+	}
+	if out, err := r.invoke(r.root, r.newer, "--version"); err == nil || !strings.Contains(out, "interrupted") {
 		t.Fatalf("incomplete checkout appeared usable: %q %v", out, err)
 	}
 	status := gitTest(t, r.root, "status", "--porcelain", "--untracked-files=all")
@@ -370,12 +419,9 @@ func TestPublishedInstallerRecoversInterruptedCheckoutWithMissingPin(t *testing.
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(skills, 0o755) })
-		if out, err := r.invoke(r.root, "sh", script, "--no-input"); err == nil || !strings.Contains(out, "Keep "+journal) ||
+		if out, err := r.invoke(r.root, "sh", script, "--no-input"); err == nil || !strings.Contains(out, "Keep ") ||
 			!strings.Contains(out, "rerun the published installer") {
 			t.Fatalf("blocked recovery: %q %v", out, err)
-		}
-		if data, err := os.ReadFile(filepath.Join(journal, "old-0/SKILL.md")); err != nil || string(data) != "old instructions\n" {
-			t.Fatalf("original instructions lost: %q %v", data, err)
 		}
 		if err := os.Chmod(skills, 0o755); err != nil {
 			t.Fatal(err)
@@ -388,7 +434,7 @@ func TestPublishedInstallerRecoversInterruptedCheckoutWithMissingPin(t *testing.
 	if out, err := r.invoke(r.root, shared, "--version"); err != nil || strings.TrimSpace(out) != upgradedResumeRelease {
 		t.Fatalf("selected version after retry: %q %v", out, err)
 	}
-	want, err := os.ReadFile("../../assets/skills/sxf-implement/SKILL.md")
+	want, err := os.ReadFile("../../assets/skills/sxf-code-review/SKILL.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +444,7 @@ func TestPublishedInstallerRecoversInterruptedCheckoutWithMissingPin(t *testing.
 	if data, err := os.ReadFile(filepath.Join(r.root, ".sxf/config/ticket.md")); err != nil || string(data) != originalWorkflow {
 		t.Fatalf("workflow after recovery: %q %v", data, err)
 	}
-	for _, path := range []string{journal, filepath.Join(r.root, ".git/sxf-install.cleanup")} {
+	for _, path := range []string{filepath.Join(r.root, ".git/sxf-install.pending"), filepath.Join(r.root, ".git/sxf-install.cleanup")} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Fatalf("recovery files remain in %s: %v", path, err)
 		}
@@ -480,23 +526,25 @@ func TestProjectInstallPreservesUnrelatedUpgradeDirectories(t *testing.T) {
 }
 
 func TestProjectInstallRejectsUnsafeRecoveryPaths(t *testing.T) {
-	installer := newProjectInstaller(t)
-	repo := installer.repo
+	r := interruptedCheckout(t)
+	repo := r.root
 	outside := t.TempDir()
 	put(t, filepath.Join(outside, "sxf-pr/SKILL.md"), "outside the checkout\n", 0o644)
 	put(t, filepath.Join(repo, ".agents/skills/custom/SKILL.md"), "project instructions\n", 0o644)
-	journal := filepath.Join(repo, ".git", "sxf-install.pending")
-	manifest := filepath.Join(journal, "manifest")
-	assertRefused := func(path, want string) {
+	manifest := filepath.Join(repo, ".git/sxf-install.pending/manifest")
+	original, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRefused := func(want string) {
 		t.Helper()
-		put(t, manifest, "{\"Changes\":[{\"Path\":"+strconv.Quote(path)+",\"Existed\":false}]}", 0o600)
-		cmd := exec.CommandContext(t.Context(), installer.shared, "install", "--upgrade", "--no-input")
-		cmd.Dir, cmd.Env = repo, installer.env
-		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), want) {
-			t.Fatalf("unsafe recovery of %s: %q %v", path, out, err)
+		if out, err := r.invoke(repo, r.newer, "install", "--upgrade", "--no-input"); err == nil || !strings.Contains(out, want) {
+			t.Fatalf("expected recovery to refuse %q: %q %v", want, out, err)
 		}
 	}
-	assertRefused(".agents/skills/custom", "invalid recovery path")
+	put(t, manifest, strings.Replace(string(original), ".agents/skills/sxf-pr", ".agents/skills/custom", 1), 0o600)
+	assertRefused("invalid recovery path")
+	put(t, manifest, string(original), 0o600)
 	skills := filepath.Join(repo, ".agents/skills")
 	if err := os.Rename(skills, filepath.Join(repo, ".agents/project-skills")); err != nil {
 		t.Fatal(err)
@@ -504,7 +552,7 @@ func TestProjectInstallRejectsUnsafeRecoveryPaths(t *testing.T) {
 	if err := os.Symlink(outside, skills); err != nil {
 		t.Fatal(err)
 	}
-	assertRefused(".agents/skills/sxf-pr", ".agents/skills must be a directory")
+	assertRefused(".agents/skills must be a directory")
 	for _, check := range []struct{ path, want string }{
 		{filepath.Join(repo, ".agents/project-skills/custom/SKILL.md"), "project instructions\n"},
 		{filepath.Join(outside, "sxf-pr/SKILL.md"), "outside the checkout\n"},
@@ -512,5 +560,48 @@ func TestProjectInstallRejectsUnsafeRecoveryPaths(t *testing.T) {
 		if data, err := os.ReadFile(check.path); err != nil || string(data) != check.want {
 			t.Errorf("recovery changed %s: %q %v", check.path, data, err)
 		}
+	}
+}
+
+func TestUpgradeRejectsUnusableWorkflowFile(t *testing.T) {
+	installer := newProjectInstaller(t)
+	pin := filepath.Join(installer.repo, ".sxf/version")
+	put(t, pin, "v0.4.0\n", 0o644)
+	workflow := filepath.Join(installer.repo, ".sxf/config/ticket.md")
+	if err := os.MkdirAll(workflow, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), installer.shared, "install", "--upgrade", "--no-input")
+	cmd.Dir, cmd.Env = installer.repo, installer.env
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), workflow) || !strings.Contains(string(out), "rerun") {
+		t.Fatalf("unusable workflow: %s %v", out, err)
+	}
+	if got, err := os.ReadFile(pin); err != nil || string(got) != "v0.4.0\n" {
+		t.Fatalf("previous pin: %q %v", got, err)
+	}
+	if err := os.Remove(workflow); err != nil {
+		t.Fatal(err)
+	}
+	installer.install(t, "--upgrade", "--no-input")
+}
+
+func TestUpgradeWithSeparateGitFilesystem(t *testing.T) {
+	metadata, err := os.MkdirTemp("/dev/shm", "sxf-git-")
+	if err != nil {
+		t.Skipf("separate writable filesystem unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(metadata) })
+	installer := newProjectInstaller(t)
+	installer.repo = t.TempDir()
+	gitTest(t, installer.repo, "init", "--separate-git-dir="+filepath.Join(metadata, "git"))
+	gitTest(t, installer.repo, "remote", "add", "origin", "https://github.com/example/project")
+	putLegacyLauncher(t, installer.repo, "stock-launcher")
+	put(t, filepath.Join(installer.repo, ".sxf/bin/sxf"), "old", 0o755)
+	installer.install(t, "--upgrade", "--no-input")
+	if data, err := os.ReadFile(filepath.Join(installer.repo, ".sxf/version")); err != nil || string(data) != "v1.0.0\n" {
+		t.Fatalf("upgraded pin: %q %v", data, err)
+	}
+	if matches, err := filepath.Glob(filepath.Join(installer.repo, ".sxf-install-*")); err != nil || len(matches) != 0 {
+		t.Fatalf("unexpected upgrade leftovers: %v %v", matches, err)
 	}
 }

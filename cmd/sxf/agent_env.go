@@ -128,6 +128,8 @@ func containsPath(parent, child string) bool {
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
+const missingAccessFolder = "folder does not exist"
+
 func resolveAccessFolder(entry string) (string, string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -183,7 +185,7 @@ func resolveAccessFolder(entry string) (string, string, error) {
 	}
 	info, err := os.Stat(folder)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", "folder does not exist", nil
+		return "", missingAccessFolder, nil
 	}
 	if err != nil {
 		return "", "", err

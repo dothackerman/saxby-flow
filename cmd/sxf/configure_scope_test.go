@@ -35,7 +35,7 @@ func TestBuiltCLIConfigureUpdatesFreshRunScopeOnly(t *testing.T) {
 	put(t, local, previousChoices, 0o644)
 	configured := filepath.Join(r.home, "uv-cache")
 	run := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(t.Context(), r.v1, args...)
+		cmd := exec.CommandContext(t.Context(), r.older, args...)
 		cmd.Dir = r.root
 		cmd.Env = append(hcEnvironment("sxf-test", r.home), "HOME="+r.home, "PATH="+r.bin+string(os.PathListSeparator)+os.Getenv("PATH"), "SXF_TEST_HC_SOCKET="+r.socket)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

@@ -1,5 +1,7 @@
 # The folders of known dev-tools are found at install or configure and kept on the machine
 
+Proposed for maintainer approval. Replaces ADR 0008.
+
 A Codex agent can write only in the folders that sxf passes to it. Package managers and build tools keep their caches in the home directory, so an agent that installs a dependency asks for an escalation each time (issue #66). The place of such a cache differs for each system and each user. The build cache of Go is `~/.cache/go-build` on Linux and `~/Library/Caches/go-build` on macOS.
 
 The agent access scope is written in two files in `.sxf/config/`. The file `access` is committed. It holds what is the same in every clone: variable names, and folders that the tooling of the repository itself needs. The file `access.local` is ignored by Git. It holds the folders of the known dev-tools on this machine, and the known dev-tools that the person declined.
@@ -9,6 +11,8 @@ The installer and `sxf configure` fill `access.local`. They look for the marker 
 A run reads both files once from the checkout where it starts, and passes the union to its agents. A run finds no folders and creates none.
 
 ## Considered options
+
+- ADR 0008 limited discovery to installation and only added entries. Reconsidering a decline required a manual edit, and discovering a new tool required reinstalling shipped skills. Explicit configuration now uses the same prompts and removes a decline only after the user accepts that tool.
 
 - Write tool names in a committed file, and ask each tool for its folders at the start of each run. Each run would then execute every tool before the first agent starts. `dotnet nuget locals all --list` takes about one second. The file would also not show the folders that the agents can write. Dropped.
 - Write the folders in one committed file. A folder that is right on Linux is wrong on macOS, and a person who moved a cache with `XDG_CACHE_HOME` gets a folder that does not match. Dropped.

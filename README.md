@@ -14,7 +14,7 @@ The installer downloads and verifies the latest release or reuses it from the sh
 
 If `~/.local/bin` is not on `PATH`, the installer offers to add it to your shell profile. Without a terminal, it prints the line to add. To decline, answer no or run `sh install.sh --no-modify-path`. To read the installer first, download `install.sh` from the latest release.
 
-Repository setup finds known dev-tools by marker files that Git tracks, at any depth: uv (`uv.lock`), npm (`package-lock.json` or `npm-shrinkwrap.json`), Go (`go.mod`), .NET (`*.sln` or `*.slnx`), pnpm (`pnpm-lock.yaml`), and yarn (`yarn.lock`). It asks each installed tool for its cache folders once, from an empty folder outside the repository, so that repository files cannot run code or choose writable folders. Setup therefore reports your own settings and the tool defaults. List a folder that a project setting such as `.npmrc` moves by hand. Setup skips a tool that is not installed. It lists each new folder with a marker and marks the folders it will create. A listed folder that no longer exists is proposed again and created without a second entry. With a terminal, setup asks:
+Repository setup finds known dev-tools by marker files that Git tracks, at any depth: uv (`uv.lock`), npm (`package-lock.json` or `npm-shrinkwrap.json`), Go (`go.mod`), .NET (`*.sln` or `*.slnx`), pnpm (`pnpm-lock.yaml`), and yarn (`yarn.lock`). It asks each installed tool for its cache folders once, from an empty folder outside the repository, so that repository files cannot run code or choose writable folders. Setup therefore reports your own settings and the tool defaults. List a folder that a project setting such as `.npmrc` moves by hand. Setup skips a tool that is not installed. It skips folders already available through shared or local settings and lists each new folder with a marker and marks the folders it will create. A listed folder that no longer exists is proposed again and created without a second entry. With a terminal, setup asks:
 
 ```text
 uv (uv.lock): ~/.cache/uv (will create)
@@ -51,7 +51,7 @@ Run the same published installer again from the repository root to switch that c
 
 For v0.3.0 checkouts, setup removes the old `./sxf` launcher, including versions that check the checkout-local executable's version, and removes `.sxf/bin/sxf`. An unrelated command named `sxf` stays in place. Use the shared `sxf` command for future runs.
 
-Setup converts `.sxf/config/env.md` to `.sxf/config/access` when the shared file is missing, preserving variable names and turning notes into comments. When both files exist, both stay in place and sxf warns that it uses `access`. Local choices in `.sxf/config/access.local` stay on your machine.
+Setup keeps custom rules in `.sxf/.gitignore` and adds missing Saxby rules. It converts `.sxf/config/env.md` to `.sxf/config/access` when the shared file is missing, preserving variable names and turning notes into comments. When both files exist, both stay in place and sxf warns that it uses `access`. Local choices in `.sxf/config/access.local` stay on your machine.
 
 Review the setup report for the paths to stage, commit and push. Include the new release pin, updated shipped skills and harness links, any settings setup added or converted, and the deleted tracked launcher or `env.md` when applicable. Push before starting a run so its branch picks up the published skills and pin.
 
@@ -59,7 +59,7 @@ Review the setup report for the paths to stage, commit and push. Include the new
 
 If a required checkout change fails, setup restores the previous files. Correct the path or setting named in the error and rerun the published installer from the repository root. For an invalid pin, restore a file containing a valid release tag, for example from Git. A v0.3.0 checkout can start without a pin.
 
-If the installer was interrupted, rerunning it restores the previous checkout before it checks the pin or attempts an upgrade. If recovery reports that it stopped, keep the recovery directory named in the error, correct the reported problem and rerun the installer. Recovery files live in Git's metadata for that worktree and are removed when setup finishes. Keep the worktree and its Git metadata on the same filesystem so setup can move files atomically. Wait for any other installer working in that checkout to finish before retrying.
+If the installer was interrupted, rerunning it restores the previous checkout before it checks the pin or attempts an upgrade. If recovery reports that it stopped, keep the recovery directory named in the error, correct the reported problem and rerun the installer. Setup keeps a recovery journal in the worktree's Git metadata. When that metadata lives on another filesystem, setup also uses a temporary, Git-ignored `.sxf-install-*` directory in the checkout root. Keep both locations intact until setup removes the recovery files. Wait for any other installer working in that checkout to finish before retrying.
 
 If setup reports that the checkout upgrade completed and a dev-tool needs attention, fix the reported problem and run `sxf configure`.
 

@@ -20,7 +20,7 @@ func buildUpgradeResumeReleases(t *testing.T) string {
 	t.Helper()
 	releases := realTempDir(t)
 	tag := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "--quiet", "refs/tags/"+historicalResumeRelease)
-	oldSource := "."
+	var oldSource string
 	if err := tag.Run(); err == nil {
 		archive := exec.CommandContext(t.Context(), "git", "archive", "refs/tags/"+historicalResumeRelease, "go.mod", "assets", "cmd/sxf")
 		archive.Dir = "../.."
@@ -36,7 +36,7 @@ func buildUpgradeResumeReleases(t *testing.T) string {
 		}
 		oldSource = filepath.Join(source, "cmd/sxf")
 	} else {
-		t.Logf("building a versioned executable for %s in this shallow or source-only checkout", historicalResumeRelease)
+		t.Skipf("historical resume requires the %s tag: %v", historicalResumeRelease, err)
 	}
 	for _, release := range []struct{ tag, source string }{
 		{historicalResumeRelease, oldSource},
@@ -57,7 +57,7 @@ func TestPublishedInstallerUpgradesV040AndResumesRecordedRun(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(shared), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(r.v1, shared); err != nil {
+	if err := os.Symlink(r.older, shared); err != nil {
 		t.Fatal(err)
 	}
 	for _, tool := range []string{"claude", "codex"} {
@@ -84,7 +84,7 @@ func TestPublishedInstallerUpgradesV040AndResumesRecordedRun(t *testing.T) {
 	r.hc.add(fakeTerm{
 		address: "t1", name: "run7-implement", cwd: r.worktree, state: "finished", reason: "stopped_by_restart",
 		argv: []string{
-			r.v1, "agent-env", "ORIGINAL_SCOPE", "--writable", filepath.Join(r.root, ".git"),
+			r.older, "agent-env", "ORIGINAL_SCOPE", "--writable", filepath.Join(r.root, ".git"),
 			"--writable", runWorktrees, "--writable", recordedFolder, "--", "claude", "--permission-mode", "auto",
 			"--model", "claude-opus", "--effort", "high", "--disallowedTools", "Agent,Task,Workflow", "--session-id", transcript, "/sxf-implement",
 		},
@@ -159,16 +159,16 @@ func TestPublishedInstallerUpgradesV040AndResumesRecordedRun(t *testing.T) {
 	const versionNotice = "run uses recorded sxf version v0.4.0; checkout pins v0.5.0"
 	r.hc.expect(startsIdle("t2"), turnEnds("t2", "done").label("verdict", "done"), turnEnds("t3", "done").label("verdict", "done"))
 	continued := run([]string{"--resume"}, versionNotice, "lead=opus:high, reviewer=gpt-old:high")
-	checkScope(continued, r.v1, "ORIGINAL_SCOPE", recordedFolder)
+	checkScope(continued, r.older, "ORIGINAL_SCOPE", recordedFolder)
 	if i := slices.Index(continued[0], "--resume"); i < 0 || i+1 == len(continued[0]) || continued[0][i+1] != transcript {
 		t.Errorf("plain resume did not revive the recorded lead transcript: %q", continued[0])
 	}
 
 	r.hc.expect(turnEnds("t4", "done").label("verdict", "done"), turnEnds("t5", "done").label("verdict", "done"))
 	restarted := run([]string{"--resume", "implement"}, versionNotice, "lead=opus:low, reviewer=gpt-new:low")
-	checkScope(restarted, r.v1, "ORIGINAL_SCOPE", recordedFolder)
+	checkScope(restarted, r.older, "ORIGINAL_SCOPE", recordedFolder)
 
 	r.hc.expect(turnEnds("t6", "done").label("verdict", "done"), turnEnds("t7", "done").label("verdict", "done"))
 	fresh := run(nil, "lead=opus:low, reviewer=gpt-new:low")
-	checkScope(fresh, r.v2, "CHANGED_SCOPE", currentFolder)
+	checkScope(fresh, r.newer, "CHANGED_SCOPE", currentFolder)
 }

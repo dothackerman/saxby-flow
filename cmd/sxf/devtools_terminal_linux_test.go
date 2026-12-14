@@ -156,13 +156,13 @@ func TestConfigureRevisitsDeclinesWithTheSetupPrompts(t *testing.T) {
 	local := filepath.Join(f.repo, ".sxf/config/access.local")
 	put(t, local, "# keep\n[declined]\n# reason\nuv\n[variables]\nMY_TOOL\n", 0o600)
 	if out := terminalInstall(t, f.command("--upgrade"), ""); strings.Contains(out, "nested/uv.lock") {
-		t.Fatal(out)
+		t.Fatalf("upgrade should skip declined uv: %s", out)
 	}
 	marker("web/package-lock.json")
 	put(t, filepath.Join(f.tools, "npm"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/npm-cache\"\n", 0o755)
 	upgrade := terminalInstall(t, f.command("--upgrade"), "choose\ny\n")
 	if !strings.Contains(upgrade, "npm (web/package-lock.json): ~/npm-cache/_cacache (will create)") || strings.Contains(upgrade, "nested/uv.lock") {
-		t.Fatal(upgrade)
+		t.Fatalf("expected only the new npm proposal: %s", upgrade)
 	}
 	skill := filepath.Join(f.repo, ".agents/skills/sxf-tdd/SKILL.md")
 	put(t, skill, "local shipped skill edit\n", 0o644)
@@ -171,7 +171,7 @@ func TestConfigureRevisitsDeclinesWithTheSetupPrompts(t *testing.T) {
 		return terminalInstall(t, f.cli("configure"), answer)
 	}
 	if out := configure("none\n"); !strings.Contains(out, "Declined uv") {
-		t.Fatal(out)
+		t.Fatalf("expected a saved uv decline: %s", out)
 	}
 	if data, err := os.ReadFile(local); err != nil || strings.Count(string(data), "\nuv\n") != 1 {
 		t.Fatalf("expected one declined entry for uv, got %q, %v", data, err)
@@ -183,7 +183,7 @@ func TestConfigureRevisitsDeclinesWithTheSetupPrompts(t *testing.T) {
 		}
 	}
 	if out := configure(""); strings.Contains(out, "Add dev-tool folders?") {
-		t.Fatal(out)
+		t.Fatalf("expected no prompt with all choices saved: %s", out)
 	}
 	want := "# keep\n[declined]\n# reason\n[variables]\nMY_TOOL\n[folders]\n~/npm-cache/_cacache\n~/npm-cache/_logs\n~/.cache/uv\n"
 	if data, err := os.ReadFile(local); err != nil || string(data) != want {

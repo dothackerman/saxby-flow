@@ -22,16 +22,9 @@ func checkoutPin(dir string) (string, string, error) {
 		if err := checkCheckoutMigration(dir); err != nil {
 			return "", "", err
 		}
-		data, err := os.ReadFile(filepath.Join(dir, checkoutPinPath))
-		if err == nil {
-			pin := strings.TrimSpace(string(data))
-			if !validRelease(pin) {
-				return "", "", fmt.Errorf("invalid sxf version pin in %s; restore a published release tag", filepath.Join(dir, ".sxf", "version"))
-			}
-			return dir, pin, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", "", err
+		pin, err := readCheckoutPin(dir)
+		if err != nil || pin != "" {
+			return dir, pin, err
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {

@@ -19,10 +19,10 @@ const (
 )
 
 type resumeCLI struct {
-	t                                         *testing.T
-	root, worktree, bin, home, v1, v2, socket string
-	hc                                        *fakeHC
-	extra                                     []string
+	t                                               *testing.T
+	root, worktree, bin, home, older, newer, socket string
+	hc                                              *fakeHC
+	extra                                           []string
 }
 
 func newResumeCLI(t *testing.T, releases string) *resumeCLI {
@@ -71,18 +71,23 @@ esac
 		put(t, target, string(data), 0o755)
 		paths = append(paths, target)
 	}
-	r.v1, r.v2 = paths[0], paths[1]
+	r.older, r.newer = paths[0], paths[1]
 	r.socket = r.hc.serveCLI(t, bin)
 	return r
 }
 
 func (r *resumeCLI) run(args ...string) (string, error) {
 	r.t.Helper()
-	return r.invoke(r.root, r.v2, append([]string{"ticket", "7"}, args...)...)
+	return r.invoke(r.root, r.newer, append([]string{"ticket", "7"}, args...)...)
 }
 
 func (r *resumeCLI) invoke(dir, program string, args ...string) (string, error) {
 	r.t.Helper()
+	out, err := r.command(dir, program, args...).CombinedOutput()
+	return string(out), err
+}
+
+func (r *resumeCLI) command(dir, program string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(r.t.Context(), program, args...)
 	cmd.Dir = dir
 	cmd.Env = append([]string{
@@ -96,8 +101,7 @@ func (r *resumeCLI) invoke(dir, program string, args ...string) (string, error) 
 		"GORACE=" + os.Getenv("GORACE"),
 		"SXF_TEST_HC_SOCKET=" + r.socket,
 	}, r.extra...)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return cmd
 }
 
 func (r *resumeCLI) git(dir string, args ...string) {
@@ -144,7 +148,7 @@ func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
 			t.Fatalf("launches: %q", commands)
 		}
 		for _, command := range commands {
-			if command[0] != r.v1 || !slices.Contains(command, "ORIGINAL_SCOPE") || slices.Contains(command, "CHANGED_SCOPE") {
+			if command[0] != r.older || !slices.Contains(command, "ORIGINAL_SCOPE") || slices.Contains(command, "CHANGED_SCOPE") {
 				t.Errorf("wrong executable or scope: %q", command)
 			}
 		}
@@ -175,11 +179,11 @@ func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
 		if len(commands) != 5 {
 			t.Fatalf("launches: %q", commands)
 		}
-		if commands[2][0] != r.v1 || !slices.Contains(commands[2], "ORIGINAL_SCOPE") || slices.Contains(commands[2], "CHANGED_SCOPE") {
+		if commands[2][0] != r.older || !slices.Contains(commands[2], "ORIGINAL_SCOPE") || slices.Contains(commands[2], "CHANGED_SCOPE") {
 			t.Errorf("restart: %q", commands[2])
 		}
 		for _, command := range commands[3:] {
-			if command[0] != r.v2 || !slices.Contains(command, "CHANGED_SCOPE") || slices.Contains(command, "ORIGINAL_SCOPE") {
+			if command[0] != r.newer || !slices.Contains(command, "CHANGED_SCOPE") || slices.Contains(command, "ORIGINAL_SCOPE") {
 				t.Errorf("new run: %q", command)
 			}
 		}
@@ -219,7 +223,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 			gitTest(t, r.root, "worktree", "add", "--detach", ticket)
 			for i, parent := range []string{tc.lead, tc.first} {
 				r.hc.expect(startsIdle([]string{tc.first, tc.second}[i]))
-				cmd := exec.Command(r.v1, "agent", "start", "--role", "reviewer", "--cwd", ticket, "review changes")
+				cmd := exec.Command(r.older, "agent", "start", "--role", "reviewer", "--cwd", ticket, "review changes")
 				cmd.Dir = r.worktree
 				cmd.Env = append(os.Environ(), "HOME="+r.home, "XDG_DATA_HOME="+filepath.Join(r.home, "data"), "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID="+parent, "SXF_TEST_HC_SOCKET="+r.socket)
 				if out, err := cmd.CombinedOutput(); err != nil {
@@ -250,7 +254,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 			t.Fatalf("expected recovery guidance: %s", out)
 		}
 		r.hc.breaks("hc send", nil)
-		cmd := exec.Command(r.v1, "agent", "--help")
+		cmd := exec.Command(r.older, "agent", "--help")
 		cmd.Dir = r.home
 		cmd.Env = append(os.Environ(), "HOME="+r.home, "XDG_DATA_HOME="+filepath.Join(r.home, "data"), "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID=t2", "SXF_TEST_HC_SOCKET="+r.socket)
 		out, err := cmd.CombinedOutput()
@@ -260,7 +264,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 		put(t, filepath.Join(r.worktree, ".sxf/version"), "v2.0.0\n", 0o644)
 		put(t, filepath.Join(r.bin, "codex"), "#!/bin/sh\nprintf '%s\n' \"$ORIGINAL_SCOPE\" \"${CHANGED_SCOPE-unset}\" \"$@\"\n", 0o755)
 		r.hc.expect(startsIdle("t3"))
-		cmd = exec.Command(r.v1, "agent", "start", "--role", "reviewer", "review changes")
+		cmd = exec.Command(r.older, "agent", "start", "--role", "reviewer", "review changes")
 		cmd.Dir = r.home
 		cmd.Env = append(os.Environ(), "HOME="+r.home, "XDG_DATA_HOME="+filepath.Join(r.home, "data"), "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID=t2", "SXF_TEST_HC_SOCKET="+r.socket)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -268,7 +272,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 		}
 		commands := r.hc.runCommands()
 		sub := commands[len(commands)-1]
-		if sub[0] != r.v1 || !slices.Contains(sub, "ORIGINAL_SCOPE") || slices.Contains(sub, "CHANGED_SCOPE") {
+		if sub[0] != r.older || !slices.Contains(sub, "ORIGINAL_SCOPE") || slices.Contains(sub, "CHANGED_SCOPE") {
 			t.Fatalf("delegation executable or scope: %q", sub)
 		}
 		launch := exec.Command(sub[0], sub[1:]...)
@@ -277,7 +281,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 		if got, err := launch.CombinedOutput(); err != nil || !strings.Contains(string(got), "new-value\nunset\n") || !strings.Contains(string(got), "gpt-old") || !strings.Contains(string(got), "model_reasoning_effort=high") {
 			t.Fatalf("unused role after upgrade: %s %v", got, err)
 		}
-		report := exec.Command(r.v1, "agent", "done", "reviewed")
+		report := exec.Command(r.older, "agent", "done", "reviewed")
 		report.Dir = r.worktree
 		report.Env = append(os.Environ(), "HOME="+r.home, "PATH="+r.bin+":"+os.Getenv("PATH"), "HC_TERMINAL_ID=t3", "SXF_TEST_HC_SOCKET="+r.socket)
 		if out, err := report.CombinedOutput(); err != nil {
@@ -334,7 +338,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 			t.Fatalf("completed lead got a continue message: %q", got)
 		}
 		commands := r.hc.runCommands()
-		if len(commands) != 2 || commands[1][0] != r.v1 || !strings.Contains(commands[1][len(commands[1])-1], "/sxf-review") || !slices.Contains(commands[1], "ORIGINAL_SCOPE") {
+		if len(commands) != 2 || commands[1][0] != r.older || !strings.Contains(commands[1][len(commands[1])-1], "/sxf-review") || !slices.Contains(commands[1], "ORIGINAL_SCOPE") {
 			t.Fatalf("next phase: %q", commands)
 		}
 	})
@@ -369,7 +373,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 			t.Fatalf("adopted restart: %s %v", out, err)
 		}
 		commands := r.hc.runCommands()
-		if len(commands) != 1 || commands[0][0] != r.v2 || !slices.Contains(commands[0], "CHANGED_SCOPE") || !strings.Contains(commands[0][len(commands[0])-1], "/sxf-review") {
+		if len(commands) != 1 || commands[0][0] != r.newer || !slices.Contains(commands[0], "CHANGED_SCOPE") || !strings.Contains(commands[0][len(commands[0])-1], "/sxf-review") {
 			t.Fatalf("adopted phase: %q", commands)
 		}
 	})
@@ -417,7 +421,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 		}
 		r.hc.add(fakeTerm{
 			address: "t2", name: "run7-helper", parent: "t1", cwd: r.worktree,
-			argv:   []string{r.v1, "agent-env", "ORIGINAL_SCOPE", "--writable", filepath.Join(r.root, ".git"), "--", "claude", "--session-id", "22222222-2222-4222-8222-222222222222", "--permission-mode", "auto", "--model", "claude-opus", "--effort", "high"},
+			argv:   []string{r.older, "agent-env", "ORIGINAL_SCOPE", "--writable", filepath.Join(r.root, ".git"), "--", "claude", "--session-id", "22222222-2222-4222-8222-222222222222", "--permission-mode", "auto", "--model", "claude-opus", "--effort", "high"},
 			labels: map[string]string{"interrupted": "ready", "transcript": subTranscript},
 		})
 		r.upgrade()
@@ -431,7 +435,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 			t.Fatalf("launches: %q", commands)
 		}
 		for _, command := range commands {
-			if command[0] != r.v1 || !slices.Contains(command, "ORIGINAL_SCOPE") || slices.Contains(command, "CHANGED_SCOPE") {
+			if command[0] != r.older || !slices.Contains(command, "ORIGINAL_SCOPE") || slices.Contains(command, "CHANGED_SCOPE") {
 				t.Errorf("scope or release: %q", command)
 			}
 		}
@@ -445,7 +449,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 			t.Fatalf("expected unfinished phase: %s", out)
 		}
 		r.upgrade()
-		binary, err := os.ReadFile(r.v1)
+		binary, err := os.ReadFile(r.older)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -453,7 +457,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 		put(t, archive, string(binary), 0o755)
 		checksum := filepath.Join(r.home, "checksums")
 		sum := sha256.Sum256(binary)
-		put(t, checksum, fmt.Sprintf("%x  %s\n", sum, filepath.Base(r.v1)), 0o644)
+		put(t, checksum, fmt.Sprintf("%x  %s\n", sum, filepath.Base(r.older)), 0o644)
 		put(t, filepath.Join(r.bin, "gh"), `#!/bin/sh
 [ "$1 $2" = 'release download' ] || exit 1
 while [ "$#" -gt 0 ]; do
@@ -463,25 +467,25 @@ done
 cp "$SXF_RELEASE_ARCHIVE" "$dir/$SXF_RELEASE_NAME"
 cp "$SXF_RELEASE_CHECKSUM" "$dir/checksums.txt"
 `, 0o755)
-		r.extra = []string{"SXF_RELEASE_ARCHIVE=" + archive, "SXF_RELEASE_NAME=" + filepath.Base(r.v1), "SXF_RELEASE_CHECKSUM=" + checksum}
-		if err := os.Remove(r.v1); err != nil {
+		r.extra = []string{"SXF_RELEASE_ARCHIVE=" + archive, "SXF_RELEASE_NAME=" + filepath.Base(r.older), "SXF_RELEASE_CHECKSUM=" + checksum}
+		if err := os.Remove(r.older); err != nil {
 			t.Fatal(err)
 		}
-		put(t, checksum, strings.Repeat("0", 64)+"  "+filepath.Base(r.v1)+"\n", 0o644)
+		put(t, checksum, strings.Repeat("0", 64)+"  "+filepath.Base(r.older)+"\n", 0o644)
 		out, err := r.run("--resume")
 		if err == nil || !strings.Contains(out, "checksum") {
 			t.Fatalf("bad checksum: %s %v", out, err)
 		}
-		if _, err := os.Stat(r.v1); !os.IsNotExist(err) {
+		if _, err := os.Stat(r.older); !os.IsNotExist(err) {
 			t.Fatalf("unverified release installed: %v", err)
 		}
-		put(t, checksum, fmt.Sprintf("%x  %s\n", sum, filepath.Base(r.v1)), 0o644)
+		put(t, checksum, fmt.Sprintf("%x  %s\n", sum, filepath.Base(r.older)), 0o644)
 		put(t, filepath.Join(r.root, ".sxf/config/ticket.md"), "## broken\nlead: invalid\n", 0o644)
 		out, err = r.run("--resume")
 		if err == nil || !strings.Contains(out, "ticket.md") {
 			t.Fatalf("verified restoration: %s %v", out, err)
 		}
-		restored, err := os.ReadFile(r.v1)
+		restored, err := os.ReadFile(r.older)
 		if err != nil || sha256.Sum256(restored) != sum {
 			t.Fatalf("restored release: %v", err)
 		}

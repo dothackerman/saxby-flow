@@ -89,7 +89,7 @@ func installCheckout(ctx context.Context, dir string, args []string, upgrade boo
 	if _, err := missingCheckoutDirectories(dir, checkoutParents); err != nil {
 		return fmt.Errorf("correct the checkout location and rerun the installer: %w", err)
 	}
-	pin, err := readInstallPin(dir)
+	pin, err := readCheckoutPin(dir)
 	if err != nil {
 		return err
 	}
@@ -101,7 +101,7 @@ func installCheckout(ctx context.Context, dir string, args []string, upgrade boo
 	return install(ctx, transaction, out)
 }
 
-func readInstallPin(dir string) (string, error) {
+func readCheckoutPin(dir string) (string, error) {
 	path := filepath.Join(dir, checkoutPinPath)
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {

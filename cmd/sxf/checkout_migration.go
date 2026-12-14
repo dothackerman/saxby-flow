@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/dothackerman/saxby-flow/assets"
@@ -65,7 +66,7 @@ func (m *checkoutMigration) apply(ctx context.Context, transaction checkoutTrans
 	if err != nil {
 		return err
 	}
-	if _, err := readInstallPin(dir); err != nil {
+	if _, err := readCheckoutPin(dir); err != nil {
 		return err
 	}
 	updates, err := m.plan(dir, pin)
@@ -86,6 +87,22 @@ func (m *checkoutMigration) apply(ctx context.Context, transaction checkoutTrans
 		m.out.plainError(fmt.Errorf("checkout upgrade completed. Rerun the installer after restoring write access to clean up its files: %w", err))
 	}
 	return nil
+}
+
+func checkoutFileExists(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, linkErr := os.Lstat(path); errors.Is(linkErr, fs.ErrNotExist) {
+			return false, nil
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%s must be a regular file", path)
+	}
+	return true, nil
 }
 
 func (m *checkoutMigration) plan(dir, pin string) ([]checkoutUpdate, error) {
@@ -109,10 +126,12 @@ func (m *checkoutMigration) plan(dir, pin string) ([]checkoutUpdate, error) {
 	for _, kind := range []string{"spec", "ticket"} {
 		name := "config/" + kind + ".md"
 		target := ".sxf/" + name
-		if _, err := os.Lstat(filepath.Join(dir, target)); errors.Is(err, fs.ErrNotExist) {
-			add(target, func(path string) error { return installAsset(name, path, 0o644) })
-		} else if err != nil {
+		exists, err := checkoutFileExists(filepath.Join(dir, target))
+		if err != nil {
 			return nil, err
+		}
+		if !exists {
+			add(target, func(path string) error { return installAsset(name, path, 0o644) })
 		}
 	}
 
@@ -138,14 +157,11 @@ func (m *checkoutMigration) plan(dir, pin string) ([]checkoutUpdate, error) {
 		add(link, func(path string) error { return os.Symlink("../../.agents/skills/"+name, path) })
 	}
 	const ignore = ".sxf/.gitignore"
-	if info, err := os.Lstat(filepath.Join(dir, ignore)); err == nil {
-		if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-			return nil, fmt.Errorf("%s must be a file", ignore)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	rules, err := checkoutIgnoreRules(filepath.Join(dir, ignore))
+	if err != nil {
 		return nil, err
 	}
-	add(ignore, func(path string) error { return installAsset("ignore", path, 0o644) })
+	add(ignore, func(path string) error { return os.WriteFile(path, rules, 0o644) })
 	if access != nil {
 		add(sharedAccessPath, func(path string) error { return os.WriteFile(path, access, 0o644) })
 	}
@@ -163,6 +179,33 @@ func (m *checkoutMigration) plan(dir, pin string) ([]checkoutUpdate, error) {
 	}
 	add(checkoutPinPath, func(path string) error { return os.WriteFile(path, []byte(pin+"\n"), 0o644) })
 	return updates, nil
+}
+
+func checkoutIgnoreRules(path string) ([]byte, error) {
+	required, err := assets.Files.ReadFile("ignore")
+	if err != nil {
+		return nil, err
+	}
+	exists, err := checkoutFileExists(path)
+	if err != nil || !exists {
+		return required, err
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	rules := string(current)
+	existing := strings.Split(strings.ReplaceAll(rules, "\r\n", "\n"), "\n")
+	for rule := range strings.Lines(string(required)) {
+		if slices.Contains(existing, strings.TrimSpace(rule)) {
+			continue
+		}
+		if rules != "" && !strings.HasSuffix(rules, "\n") {
+			rules += "\n"
+		}
+		rules += rule
+	}
+	return []byte(rules), nil
 }
 
 func checkRemovableSkill(path string) error {
@@ -214,29 +257,25 @@ const (
 func (m *checkoutMigration) prepareAccess(dir string) ([]byte, bool, error) {
 	access := filepath.Join(dir, sharedAccessPath)
 	legacy := filepath.Join(dir, legacyEnvPath)
-	if info, err := os.Stat(access); err == nil {
-		if !info.Mode().IsRegular() {
-			return nil, false, fmt.Errorf("%s must be a file", access)
-		}
+	exists, err := checkoutFileExists(access)
+	if err != nil {
+		return nil, false, err
+	}
+	if exists {
 		if _, err := os.Lstat(legacy); err == nil {
 			m.keptEnvironment = legacy
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, false, err
 		}
 		return nil, false, nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, false, err
 	}
-	info, err := os.Stat(legacy)
-	if errors.Is(err, fs.ErrNotExist) {
-		content, err := assets.Files.ReadFile("config/access")
-		return content, false, err
-	}
+	exists, err = checkoutFileExists(legacy)
 	if err != nil {
 		return nil, false, err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("%s must be a file containing one variable name per line", legacy)
+	if !exists {
+		content, err := assets.Files.ReadFile("config/access")
+		return content, false, err
 	}
 	source, err := os.ReadFile(legacy)
 	if err != nil {
@@ -331,7 +370,6 @@ func isLegacyLauncher(script string) bool {
 		return false
 	}
 	bindings := make(map[string]bool)
-	var invocation string
 	for line := range strings.SplitSeq(script, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -340,11 +378,12 @@ func isLegacyLauncher(script string) bool {
 		if name, value, ok := strings.Cut(line, "="); ok && envName.MatchString(name) {
 			bindings[name] = legacyProgram.MatchString(value)
 		}
-		invocation = line
+		if legacyDirect.MatchString(line) {
+			return true
+		}
+		if forward := legacyForward.FindStringSubmatch(line); forward != nil && bindings[forward[1]+forward[2]] {
+			return true
+		}
 	}
-	if legacyDirect.MatchString(invocation) {
-		return true
-	}
-	forward := legacyForward.FindStringSubmatch(invocation)
-	return forward != nil && bindings[forward[1]+forward[2]]
+	return false
 }
