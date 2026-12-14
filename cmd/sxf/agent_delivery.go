@@ -1,13 +1,13 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 )
 
 const (
 	labelTask        = "sxf-task"
+	labelAssignment  = "sxf-assignment"
 	labelTaskDetail  = "sxf-task-detail"
 	taskPreparing    = "preparing"
 	taskNotSubmitted = "not-submitted"
@@ -49,6 +49,9 @@ func (t terminal) acceptsMessage() error {
 }
 
 func (t terminal) confirmedAgentFailure() string {
+	if t.cancelledAssignment() {
+		return ""
+	}
 	if t.State == "live" && t.Status.State == "error" {
 		return "harness reported an error (" + t.humanWaitDetail() + ")"
 	}
@@ -74,14 +77,7 @@ func (t terminal) hasCurrentReport() bool {
 	return t.Labels["sxf-outcome"] != "" && (t.taskState() == taskReported || t.Labels["sxf-report-state"] != "")
 }
 
-func checkAssignmentReadiness(ctx context.Context, hc hcClient, address, id string, event waitResult) error {
-	term, err := hc.get(ctx, address)
-	if err != nil {
-		return fmt.Errorf("could not verify the new terminal: %w", err)
-	}
-	if term.agentID() != id {
-		return errors.New("could not verify the new terminal's identity")
-	}
+func checkAssignmentReadiness(term terminal, event waitResult) error {
 	if failure := term.confirmedAgentFailure(); failure != "" {
 		return errors.New(failure)
 	}

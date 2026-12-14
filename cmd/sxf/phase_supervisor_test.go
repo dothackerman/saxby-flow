@@ -569,6 +569,8 @@ func TestLeadCompletesPhaseWithUnresolvedDelegation(t *testing.T) {
 	add("idle-parent", "t1", "idle", taskReported, "")
 	add("still-working", "idle-parent", "working", taskReported, "")
 	add("under-failed", "rejected", "blocked", taskSubmitted, "")
+	add("cancelled", "t1", "idle", taskStopped, "")
+	add("cancelling", "t1", "working", taskStopping, "")
 	hc.finish("replacement")
 	old := maps.Clone(hc.term("idle-parent").labels)
 	old[labelTask] = taskSubmitted
@@ -590,12 +592,12 @@ func TestLeadCompletesPhaseWithUnresolvedDelegation(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := output.String()
-	for _, want := range []string{"outstanding sub-agent work", "readiness", "timed out waiting for readiness", "rejected", "unsupported model", "investigator (investigator): working", "still-working (still-working): working", "under-failed (under-failed): blocked"} {
+	for _, want := range []string{"outstanding sub-agent work", "readiness", "timed out waiting for readiness", "rejected", "unsupported model", "investigator (investigator): working", "still-working (still-working): working", "under-failed (under-failed): blocked", "cancelling (cancelling): working (assignment stopping). Cancellation pending"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %s", want, got)
 		}
 	}
-	for _, absent := range []string{"replacement", "idle-parent", "old-parent"} {
+	for _, absent := range []string{"replacement", "idle-parent", "old-parent", "cancelled"} {
 		if strings.Contains(got, absent) {
 			t.Errorf("listed completed agent %q: %s", absent, got)
 		}
@@ -655,16 +657,14 @@ func TestBlockedVerdictStopsWhileLeadWaitIsStillOpen(t *testing.T) {
 	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	s.hc.exec = func(ctx context.Context, dir, program string, args ...string) (string, error) {
-		if len(args) > 1 && args[0] == "wait" && args[1] == "t1" {
+	hc.onContextCall(func(ctx context.Context, call string) {
+		if strings.HasPrefix(call, "hc wait t1 ") {
 			if err := hc.client().label(ctx, "t1", map[string]string{labelVerdict: "blocked: missing test credentials"}); err != nil {
-				return "", err
+				t.Error(err)
 			}
 			<-ctx.Done()
-			return "", ctx.Err()
 		}
-		return hc.exec(ctx, dir, program, args...)
-	}
+	})
 	err := s.runPhase(ctx, run, p, "")
 	if err == nil || !strings.Contains(err.Error(), "phase verdict: blocked: missing test credentials") {
 		t.Fatalf("phase stop: %v", err)

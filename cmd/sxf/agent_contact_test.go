@@ -237,6 +237,15 @@ func TestBuiltAgentContactRejectsOutOfScopeAndAmbiguousTargets(t *testing.T) {
 		{"lead", []string{"send", "agent", "across two levels"}, nil},
 		{"t1", []string{"send", "agent", "ambiguous identity"}, &alias},
 		{"t1", []string{"send", "other-reviewer", "sibling assignment"}, nil},
+		{"lead", []string{"stop", "old-agent"}, nil},
+		{"stale", []string{"stop", "agent"}, nil},
+		{"lead", []string{"stop", "unrelated"}, nil},
+		{"lead", []string{"stop", "wrong-parent"}, nil},
+		{"lead", []string{"stop", "agent"}, &alias},
+		{"lead", []string{"stop", "other-reviewer"}, &duplicate},
+		{"lead", []string{"stop", "reviewer"}, &alias},
+		{"t1", []string{"stop", "other-reviewer"}, nil},
+		{"t2", []string{"stop", "agent"}, nil},
 	} {
 		if tc.extra != nil {
 			hc.add(*tc.extra)
@@ -246,7 +255,7 @@ func TestBuiltAgentContactRejectsOutOfScopeAndAmbiguousTargets(t *testing.T) {
 			t.Errorf("%s accepted %q: %s", tc.caller, tc.args, output)
 		}
 		for _, call := range hc.calls()[start:] {
-			if strings.HasPrefix(call, "hc send ") || strings.HasPrefix(call, "hc label ") || strings.HasPrefix(call, "hc read ") {
+			if strings.HasPrefix(call, "hc send ") || strings.HasPrefix(call, "hc label ") || strings.HasPrefix(call, "hc read ") || strings.HasPrefix(call, "hc interrupt ") {
 				t.Errorf("rejected %q invoked %s", tc.args, call)
 			}
 		}

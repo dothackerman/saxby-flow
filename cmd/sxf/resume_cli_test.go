@@ -317,6 +317,9 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 		if out, err := report.CombinedOutput(); err != nil {
 			t.Fatalf("report: %s %v", out, err)
 		}
+		if err := r.hc.client().label(t.Context(), "t2", map[string]string{labelInterrupted: continuationReady}); err != nil {
+			t.Fatal(err)
+		}
 		put(t, filepath.Join(r.worktree, ".sxf/version"), "v1.0.0\n", 0o644)
 		r.hc.expect(turnEnds("t2", "done").label("verdict", "done"), turnEnds("t4", "done").label("verdict", "done"))
 		if out, err := r.run("--resume"); err != nil {

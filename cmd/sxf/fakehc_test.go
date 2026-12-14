@@ -798,7 +798,7 @@ type fakeHC struct {
 	commands   [][]string
 	slept      []time.Duration
 	afterPause func()
-	hook       func(string)
+	hook       func(context.Context, string)
 	broken     map[string]error
 	answered   []rawAnswer
 	clock      int64
@@ -922,6 +922,14 @@ func (f *fakeHC) expect(steps ...step) {
 }
 
 func (f *fakeHC) onCall(hook func(call string)) {
+	if hook == nil {
+		f.onContextCall(nil)
+		return
+	}
+	f.onContextCall(func(_ context.Context, call string) { hook(call) })
+}
+
+func (f *fakeHC) onContextCall(hook func(context.Context, string)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.hook = hook
@@ -965,7 +973,9 @@ func (f *fakeHC) behave(address, behaviour string) {
 	switch behaviour {
 	case "reports":
 		e.status, e.turn = "done", 1
-	case "working", "brief", "cycles", "stops-on-interrupt":
+	case "stops-on-interrupt":
+		e.status, e.interruptOutcome = "working", "stopped"
+	case "working", "brief", "cycles":
 		e.status = "working"
 	case "ignores-interrupt":
 		e.status = "working"
@@ -985,7 +995,7 @@ func (f *fakeHC) exec(ctx context.Context, _, program string, args ...string) (s
 	}
 	f.mu.Unlock()
 	if hook != nil {
-		hook(call)
+		hook(ctx, call)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err

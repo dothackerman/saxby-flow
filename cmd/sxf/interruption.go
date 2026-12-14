@@ -23,6 +23,9 @@ const (
 )
 
 func decideResume(sub terminal) resumeDecision {
+	if sub.cancelledAssignment() {
+		return resumeNotInterrupted
+	}
 	switch sub.Labels[labelInterrupted] {
 	case "", "false":
 		return resumeNotInterrupted

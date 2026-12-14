@@ -20,8 +20,11 @@ func (s phaseSupervisor) noticeOutstandingWork(ctx context.Context, lead termina
 	}
 	var outstanding []string
 	for _, agent := range agents {
+		if agent.taskState() == taskStopped && agent.Labels[labelStopCascade] == "" {
+			continue
+		}
 		if agent.taskState() == taskReported && agent.Labels["sxf-outcome"] != blockedVerdict &&
-			(agent.State != "live" || agent.Status.State != "working") {
+			(agent.State != "live" || agent.Status.State != "working") && !agent.cancelledAssignment() {
 			continue
 		}
 		name := agent.Labels["sxf-name"]
@@ -44,7 +47,9 @@ func (s phaseSupervisor) noticeOutstandingWork(ctx context.Context, lead termina
 		if detail := agent.assignmentStatus(); detail != "" {
 			line += ". " + detail
 		}
-		if failure := agent.confirmedAgentFailure(); failure != "" {
+		if agent.cancelledAssignment() {
+			line += ". Cancellation pending"
+		} else if failure := agent.confirmedAgentFailure(); failure != "" {
 			line += ". Confirmed agent failure: " + failure
 		} else if agent.Labels["sxf-outcome"] == blockedVerdict {
 			line += ". Reported blocked: " + agent.Labels["sxf-report"]

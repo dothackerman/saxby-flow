@@ -101,7 +101,7 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 		}
 		var problems []error
 		for _, child := range descendants {
-			if child.Status.State == "working" {
+			if !child.cancelledAssignment() && child.Status.State == "working" {
 				problems = append(problems, s.interruptSubAgent(ctx, child))
 			}
 		}
@@ -278,7 +278,7 @@ func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) (termi
 			}
 			working := false
 			for _, child := range children {
-				if child.Status.State == "working" {
+				if !child.cancelledAssignment() && child.Status.State == "working" {
 					working = true
 					break
 				}
@@ -308,6 +308,9 @@ func (s phaseSupervisor) pendingPhaseTasks(ctx context.Context, lead terminal) (
 		return false, err
 	}
 	for _, term := range agents {
+		if term.cancelledAssignment() {
+			continue
+		}
 		state := term.taskState()
 		if term.State == "live" && term.Status.State == "working" ||
 			(state == taskPreparing || state.needsReport()) && term.confirmedAgentFailure() == "" {
@@ -394,7 +397,7 @@ func (s phaseSupervisor) interruptAgents(ctx context.Context, address string) er
 		scoped, listErr := s.phaseDescendants(ctx, lead)
 		problems = append(problems, listErr)
 		for _, term := range scoped {
-			if term.Status.State == "working" {
+			if !term.cancelledAssignment() && term.Status.State == "working" {
 				working = append(working, term)
 			}
 		}
