@@ -903,6 +903,9 @@ func checkPreparationEvents(t *testing.T, events, want, programs []string, wantE
 		}
 		return
 	}
+	if len(events) > 0 && strings.HasPrefix(events[0], "hc ls --all --json ") {
+		events = events[1:]
+	}
 	n := 0
 	for i, event := range events {
 		stamp, message, _ := strings.Cut(event, " ")

@@ -14,8 +14,8 @@ With a local run record, both forms of resume keep the original Saxby release (A
 - If the recorded phase is unfinished, `--resume` continues it with its original skill selection, lead model, thinking effort and roles. Later phases use the workflow read at resume.
 - `--resume <phase>` starts the named phase with a fresh lead agent and the current workflow settings. This also works after the run completes, until a new run replaces the record.
 
-Within a checkout, a lock allows one supervisor at a time for each workflow kind and issue number. A crash releases the lock but can leave agents working. The unfinished run record prevents a fresh start from putting a second lead in charge of the same work. The user must choose how to resume.
+Within a starting checkout, the lock allows one supervising process per issue number across ticket and spec. Both forms of resume can still hand off to v0.4.0, which validates the original workflow lock. The issue uses a POSIX record lock, which survives exec and ends with the supervising process even if an older release passed the file descriptor to a child. Updated executables also take both workflow locks to detect supervisors started directly through v0.4.0. A crash can leave agents working. The unfinished record keeps the workflow bound to the run and tells the user which command to resume.
 
-Plain resume requires the record. Saxby stops if the record is damaged or if it is missing while live or lost agents for that work item remain in the checkout.
+Plain resume requires the record. Saxby stops on conflicting or damaged records or when a missing record leaves live or lost agents unaccounted for in the same checkout.
 
 In a fresh clone, GitHub can identify the run branch but cannot tell Saxby which phases finished. The user chooses a phase to restart with that checkout's release, workflow and access scope. The branch adoption rule still applies (ADR 0003).

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -185,4 +186,85 @@ func newIdentity() (string, error) {
 
 func (r *runRecord) accessScope() accessScope {
 	return accessScope{names: r.EnvNames, folders: r.WritableFolders[1:]}
+}
+
+type issueRunRecords struct {
+	requested, other *runRecord
+}
+
+func loadIssueRunRecords(root string, inv invocation) (issueRunRecords, error) {
+	var records issueRunRecords
+	var err error
+	records.requested, err = loadRunRecord(root, inv)
+	if err != nil {
+		return records, err
+	}
+	other := invocation{Kind: otherWorkflow(inv.Kind), Issue: inv.Issue}
+	records.other, err = loadRunRecord(root, other)
+	if err != nil {
+		return records, fmt.Errorf("cannot verify the %s run record for #%s; inspect %s and herdr before recovery: %w", other.Kind, inv.Issue, recordPath(root, other), err)
+	}
+	if records.other.unfinished() && records.requested.unfinished() {
+		return records, fmt.Errorf("conflicting unfinished runs for #%s; inspect %s and %s and their agents in herdr before recovery", inv.Issue, recordPath(root, inv), recordPath(root, other))
+	}
+	if records.other.unfinished() {
+		return records, unfinishedRunError(records.other)
+	}
+	if records.requested.unfinished() && !inv.Resume {
+		return records, unfinishedRunError(records.requested)
+	}
+	return records, nil
+}
+
+func (r *runRecord) unfinished() bool {
+	return r != nil && !r.Completed
+}
+
+func unfinishedRunError(record *runRecord) error {
+	command := "sxf " + record.Kind + " " + record.Issue + " --resume"
+	return fmt.Errorf("unfinished run for %s #%s\nContinue the run with %s or restart a phase with %s <phase>", record.Kind, record.Issue, command, command)
+}
+
+func (records issueRunRecords) checkAgents(ctx context.Context, hc hcClient, root string, inv invocation) error {
+	if records.requested != nil && records.other != nil {
+		return nil
+	}
+	terms, err := hc.listAll(ctx, map[string]string{labelIssue: inv.Issue})
+	if err != nil {
+		return fmt.Errorf("check for local agents for issue #%s: %w", inv.Issue, err)
+	}
+	worktrees := filepath.Join(root+"-worktrees", inv.Issue)
+	for _, term := range terms {
+		if !term.liveOrLost() {
+			continue
+		}
+		agent, err := hc.get(ctx, term.Address)
+		if err != nil {
+			return err
+		}
+		checkout, kind := agent.Labels["sxf-checkout"], agent.Labels["sxf-kind"]
+		rel, relErr := filepath.Rel(worktrees, term.Cwd)
+		local := checkout == root || checkout == "" && relErr == nil && filepath.IsLocal(rel)
+		if !local || records.accountsFor(kind, agent.Labels[labelRunID]) {
+			continue
+		}
+		subject := "issue #" + inv.Issue
+		if kind == "ticket" || kind == "spec" {
+			subject = kind + " #" + inv.Issue
+		}
+		return fmt.Errorf("local run record is missing, but an agent for %s remains in %s; inspect it with hc get %s --json and restore its run record before recovery", subject, term.Cwd, term.Address)
+	}
+	if records.requested == nil && inv.Resume && inv.Phase == "" {
+		return fmt.Errorf("no local run record for %s #%s; choose a phase with --resume <phase> on another machine", inv.Kind, inv.Issue)
+	}
+	return nil
+}
+
+func (records issueRunRecords) accountsFor(kind, id string) bool {
+	for _, record := range []*runRecord{records.requested, records.other} {
+		if record != nil && (record.Kind == kind || kind == "" && record.RunID == id) {
+			return true
+		}
+	}
+	return false
 }

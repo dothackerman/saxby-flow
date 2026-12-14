@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const (
@@ -95,6 +98,7 @@ func TestPublishedInstallerUpgradesV040AndResumesRecordedRun(t *testing.T) {
 		},
 	})
 	put(t, filepath.Join(r.root, ".sxf/config/ticket.md"), changedWorkflow, 0o644)
+	put(t, filepath.Join(r.root, ".sxf/config/spec.md"), changedWorkflow, 0o644)
 	put(t, filepath.Join(r.root, ".sxf/config/access"), "[variables]\nCHANGED_SCOPE\n[folders]\n"+currentFolder+"\n", 0o644)
 
 	installer, err := filepath.Abs("../../install.sh")
@@ -129,7 +133,44 @@ func TestPublishedInstallerUpgradesV040AndResumesRecordedRun(t *testing.T) {
 	run := func(args []string, expectedOutput ...string) [][]string {
 		t.Helper()
 		start := len(r.hc.runCommands())
+		var probed atomic.Bool
+		if len(args) != 0 {
+			r.hc.onCall(func(call string) {
+				if !strings.HasPrefix(call, "hc wait ") || !probed.CompareAndSwap(false, true) {
+					return
+				}
+				for _, competing := range [][]string{
+					{"ticket", "7", "--resume"},
+					{"spec", "7"},
+					{"spec", "7", "--resume"},
+					{"spec", "7", "--resume", "implement"},
+				} {
+					ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+					cmd := exec.CommandContext(ctx, shared, competing...)
+					cmd.Dir, cmd.Env = r.root, r.command(r.root, shared).Env
+					output, err := cmd.CombinedOutput()
+					timedOut := ctx.Err()
+					cancel()
+					if timedOut != nil || err == nil || !strings.Contains(string(output), "locked") {
+						t.Errorf("historical resume %v allowed competing %v during %s: %q, %v (context: %v)", args, competing, call, output, err, timedOut)
+					}
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				other := exec.CommandContext(ctx, shared, "ticket", "8", "--resume", "unknown")
+				other.Dir, other.Env = r.root, r.command(r.root, shared).Env
+				output, err := other.CombinedOutput()
+				timedOut := ctx.Err()
+				cancel()
+				if timedOut != nil || err == nil || !strings.Contains(string(output), "no phase is named") || strings.Contains(string(output), "locked") {
+					t.Errorf("historical resume %v excluded unrelated ticket #8 during %s: %q, %v (context: %v)", args, call, output, err, timedOut)
+				}
+			})
+		}
 		out, err := r.invoke(r.root, shared, append([]string{"ticket", "7"}, args...)...)
+		r.hc.onCall(nil)
+		if len(args) != 0 && !probed.Load() {
+			t.Errorf("historical resume %v never reached the handoff contention probe", args)
+		}
 		if err != nil {
 			t.Fatalf("sxf ticket 7 %v: %v\n%s", args, err, out)
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -159,28 +159,23 @@ func selectRelease(args []string) error {
 		}
 		return nil
 	}
-	if inv, e := parseArgs(args); e == nil && inv.Resume {
+	inv, parseErr := parseArgs(args)
+	var records issueRunRecords
+	if parseErr == nil {
 		root, err = filepath.EvalSymlinks(root)
 		if err != nil {
 			return err
 		}
-		inherited, e := inheritedRunLock(root, inv)
-		if e != nil {
-			return e
+		selectedRunLock, err = lockWorkItem(root, inv)
+		if err != nil {
+			return err
 		}
-		if !inherited {
-			lock, e := lockWorkItem(root, inv)
-			if e != nil {
-				return e
-			}
-			selectedRunLock = lock
+		records, err = loadIssueRunRecords(root, inv)
+		if err != nil {
+			return err
 		}
-		record, e := loadRunRecord(root, inv)
-		if e != nil {
-			return e
-		}
-		if record != nil && record.Version != pin {
-			if !inherited {
+		if record := records.requested; inv.Resume && record != nil && record.Version != pin {
+			if !selectedRunLock.inherited {
 				newTerminalOutput(time.Now).plainError(fmt.Errorf("run uses recorded sxf version %s; checkout pins %s", record.Version, pin))
 			}
 			if record.Version == "dev" {
@@ -210,12 +205,10 @@ func selectRelease(args []string) error {
 		return nil
 	}
 	if selectedRunLock != nil {
-		fd := int(selectedRunLock.Fd())
-		_, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, 0)
-		if e != 0 {
-			return e
+		if err := records.checkAgents(context.Background(), newHCClient(), root, inv); err != nil {
+			return err
 		}
-		if err := os.Setenv(inheritedLockEnv, strconv.Itoa(fd)); err != nil {
+		if err := selectedRunLock.handoff(inv.Resume); err != nil {
 			return err
 		}
 	}
