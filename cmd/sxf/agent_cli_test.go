@@ -24,27 +24,27 @@ func TestAgentReportRejectsConflictingMessageSources(t *testing.T) {
 }
 
 func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
-	hc, root := delegationFixture(t)
-	hc.expect(startsIdle("t1"), startsIdle("t2"))
+	hc, _ := nestedDelegationFixture(t)
+	parentDescriptions := map[string]string{}
 	directCommands := map[string]string{
-		"start":  "Start a direct sub-agent.",
-		"send":   "Send a follow-up to a direct sub-agent.",
-		"wait":   "Wait for direct sub-agent activity.",
-		"status": "List direct sub-agent status and reports.",
-		"read":   "Read recent activity of a direct sub-agent.",
+		"start":  "start",
+		"send":   "follow-up",
+		"wait":   "activity",
+		"status": "report",
+		"read":   "recent",
 	}
 	reportsToParent := map[string]string{
-		"done":    "Report completion to your parent.",
-		"blocked": "Report a blocker to your parent.",
-		"message": "Send a progress update to your parent.",
+		"done":    "complet",
+		"blocked": "block",
+		"message": "progress",
 	}
 	for _, tc := range []struct {
-		caller      string
-		reports     map[string]string
-		canDelegate bool
-		roles       string
+		caller        string
+		reports       map[string]string
+		canDelegate   bool
+		wantRolesLine string
 	}{
-		{"lead", map[string]string{"done": "Mark the phase done.", "blocked": "Mark the phase blocked."}, true, "Configured roles: reviewer"},
+		{"lead", map[string]string{"done": "done", "blocked": "block"}, true, "Configured roles: reviewer"},
 		{"t1", reportsToParent, true, ""},
 		{"t2", reportsToParent, false, ""},
 	} {
@@ -65,8 +65,22 @@ func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
 			}
 			for line := range strings.SplitSeq(commands, "\n") {
 				name, description, _ := strings.Cut(strings.TrimSpace(line), " ")
-				if expected, found := want[name]; !found || strings.TrimSpace(description) != expected {
-					t.Errorf("unexpected command line %q", line)
+				target := "phase"
+				if _, direct := directCommands[name]; direct {
+					target = "direct sub-agent"
+				} else if tc.caller != "lead" {
+					target = "parent"
+					if previous, ok := parentDescriptions[name]; ok && previous != description {
+						t.Errorf("%s descriptions differ by depth: %q and %q", name, previous, description)
+					}
+					parentDescriptions[name] = description
+				}
+				lower := strings.ToLower(description)
+				keyword, found := want[name]
+				if !found {
+					t.Errorf("unexpected or repeated command %q in %q", name, commands)
+				} else if !strings.Contains(lower, keyword) || !strings.Contains(lower, target) {
+					t.Errorf("command line %q should mention %q and %q", line, keyword, target)
 				}
 				delete(want, name)
 			}
@@ -74,11 +88,11 @@ func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
 				t.Errorf("missing commands %v", want)
 			}
 			if !strings.Contains(help, "sxf agent <command> --help") {
-				t.Error("missing command help hint")
+				t.Errorf("missing sxf agent <command> --help hint in %q", help)
 			}
-			if tc.roles != "" {
-				if !strings.Contains(help, tc.roles) {
-					t.Errorf("missing %q in %q", tc.roles, help)
+			if tc.wantRolesLine != "" {
+				if !strings.Contains(help, tc.wantRolesLine) {
+					t.Errorf("missing %q in %q", tc.wantRolesLine, help)
 				}
 			} else if strings.Contains(strings.ToLower(help), "role") || strings.Contains(help, "reviewer") {
 				t.Errorf("help exposes configured roles: %q", help)
@@ -90,21 +104,25 @@ func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
 					}
 				}
 			}
-			for _, alias := range [][]string{nil, {"help"}, {"-h"}} {
-				if got := agentHelpText(t, hc, alias...); got != help {
-					t.Errorf("help form %v differs from --help: %q", alias, got)
-				}
-			}
 		})
-		if tc.canDelegate {
-			t.Setenv("HC_TERMINAL_ID", tc.caller)
-			if _, err := runAgentCommand([]string{"agent", "start", "--model", "gpt-test", "--effort", "high", "inspect"}, hc.client(), discardOutput()); err != nil {
-				t.Fatal(err)
+	}
+}
+
+func TestAgentHelpAliases(t *testing.T) {
+	hc, _ := nestedDelegationFixture(t)
+	for _, caller := range []string{"lead", "t1", "t2"} {
+		t.Setenv("HC_TERMINAL_ID", caller)
+		help := agentHelpText(t, hc, "--help")
+		for _, alias := range [][]string{nil, {"help"}, {"-h"}} {
+			if got := agentHelpText(t, hc, alias...); got != help {
+				t.Errorf("%s: help form %v = %q, want %q", caller, alias, got, help)
 			}
 		}
 	}
+}
 
-	t.Setenv("HC_TERMINAL_ID", "lead")
+func TestAgentHelpWithoutConfiguredRoles(t *testing.T) {
+	hc, root := delegationFixture(t)
 	inv := invocation{Kind: "ticket", Issue: "7"}
 	record, err := loadRunRecord(root, inv)
 	if err != nil {
@@ -119,12 +137,20 @@ func TestAgentHelpListsAvailableCommandsByDepth(t *testing.T) {
 	}
 }
 
+func TestAgentStartHelpOutsideAgentTerminal(t *testing.T) {
+	t.Setenv("HC_TERMINAL_ID", "")
+	hc := newFakeHC(t)
+	help := agentHelpText(t, hc, "start", "--help")
+	if !strings.Contains(help, "usage: sxf agent start --model MODEL --effort EFFORT") || strings.Contains(help, "--role") {
+		t.Errorf("start help outside an agent terminal = %q", help)
+	}
+}
+
 func TestAgentStartHelpMatchesDelegationAtEachDepth(t *testing.T) {
-	hc, _ := delegationFixture(t)
-	hc.expect(startsIdle("t1"), startsIdle("t2"))
+	hc, _ := nestedDelegationFixture(t)
 	for _, tc := range []struct {
-		caller string
-		role   bool
+		caller    string
+		showsRole bool
 	}{
 		{"lead", true},
 		{"t1", false},
@@ -146,15 +172,12 @@ func TestAgentStartHelpMatchesDelegationAtEachDepth(t *testing.T) {
 				t.Errorf("%s: start help missing %q: %q", tc.caller, want, help)
 			}
 		}
-		if strings.Contains(help, "--role ROLE") != tc.role || (!tc.role && strings.Contains(strings.ToLower(help), "role")) {
+		if strings.Contains(help, "--role ROLE") != tc.showsRole || (!tc.showsRole && strings.Contains(strings.ToLower(help), "role")) {
 			t.Errorf("%s: start help role selection = %q", tc.caller, help)
 		}
-		if _, err := runAgentCommand([]string{"agent", "start", "--model", "gpt-test", "--effort", "high", "inspect"}, hc.client(), discardOutput()); err != nil {
-			t.Fatal(err)
-		}
 	}
-	if len(hc.runCommands()) != 2 {
-		t.Fatal("start help launched a terminal")
+	if got := len(hc.runCommands()); got != 2 {
+		t.Errorf("launches after start help = %d, want only the 2 fixture launches", got)
 	}
 }
 

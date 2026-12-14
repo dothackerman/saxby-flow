@@ -15,30 +15,45 @@ const agentDelegationDisabled = "delegation is disabled for this agent"
 
 var agentNamePattern = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 
+func canDelegate(depth int) bool {
+	return depth < 2
+}
+
+func canUseRoles(depth int) bool {
+	return depth == 0
+}
+
 func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	ctx := context.Background()
 	parent, record, depth, _, err := resolveCaller(ctx, hc)
 	if err != nil {
 		return err
 	}
-	if depth >= 2 {
+	if !canDelegate(depth) {
 		return errors.New(agentDelegationDisabled)
+	}
+	if !canUseRoles(depth) {
+		for _, arg := range args {
+			if arg == "--" {
+				break
+			}
+			if arg == "--role" || strings.HasPrefix(arg, "--role=") {
+				return errors.New("only the lead can use --role. Supply both --model and --effort")
+			}
+		}
 	}
 	var roleName, modelName, effort, name, cwd string
 	var messageArgs []string
 	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if depth == 1 && (arg == "--role" || strings.HasPrefix(arg, "--role=")) {
-			return errors.New("only the lead can use --role. Supply both --model and --effort")
-		}
 		switch arg {
 		case "--role", "--model", "--effort", "--name", "--cwd":
 			if seen[arg] {
 				return fmt.Errorf("%s may only be supplied once", arg)
 			}
 			seen[arg] = true
-			if i+1 >= len(args) || args[i+1] == "" {
+			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "--") {
 				return fmt.Errorf("%s requires a value", arg)
 			}
 			switch arg {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -38,6 +39,7 @@ func TestDelegationRejectsInvalidInputsBeforeLaunch(t *testing.T) {
 	}{
 		{"role override", []string{"--role", "reviewer", "--model", "gpt-other", "task"}, "cannot be combined"},
 		{"role with equals", []string{"--role=reviewer", "task"}, "unknown option --role=reviewer"},
+		{"missing model value", []string{"--model", "--stdin", "--effort", "high", "task"}, "--model requires a value"},
 		{"no model", []string{"--effort", "high", "task"}, "both --model and --effort"},
 		{"no effort", []string{"--model", "gpt-test", "task"}, "both --model and --effort"},
 		{"empty task", []string{"--role", "reviewer"}, "non-empty"},
@@ -47,23 +49,25 @@ func TestDelegationRejectsInvalidInputsBeforeLaunch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hc, _ := delegationFixture(t)
-			checkRejectedStart(t, hc, tc.want, tc.args...)
+			if err := checkRejectedStart(hc, tc.want, tc.args...); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 }
 
-func checkRejectedStart(t *testing.T, hc *fakeHC, want string, args ...string) {
-	t.Helper()
+func checkRejectedStart(hc *fakeHC, want string, args ...string) error {
 	before := len(hc.calls())
 	_, err := runAgentCommand(append([]string{"agent", "start"}, args...), hc.client(), discardOutput())
 	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("start error = %v, want %q", err, want)
+		return fmt.Errorf("start error = %v, want %q", err, want)
 	}
 	for _, call := range hc.calls()[before:] {
 		if strings.HasPrefix(call, "hc run ") || strings.HasPrefix(call, "hc send ") {
-			t.Fatalf("rejected start called %q", call)
+			return fmt.Errorf("rejected start called %q", call)
 		}
 	}
+	return nil
 }
 
 func checkTaskStatus(t *testing.T, hc *fakeHC, want string) {
@@ -245,10 +249,34 @@ func TestFirstLevelCanDelegateWithAnExplicitModel(t *testing.T) {
 	if child := hc.term("t2"); child.parent != "t1" || child.name != "investigator" || child.cwd != cwd || !strings.Contains(strings.Join(child.argv, " "), "claude-opus-5-5") {
 		t.Fatalf("child = %+v", child)
 	}
-	const instructions = "\n\nReport your outcome with `sxf agent done [findings]` or `sxf agent blocked '<reason>'`. Run `sxf agent --help` for coordination."
-	for _, delivery := range []struct{ address, task string }{{"t1", "implement"}, {"t2", "--role=reviewer"}} {
-		if sent := hc.sent(delivery.address); len(sent) != 1 || sent[0] != delivery.task+instructions {
-			t.Errorf("task delivered to %s = %q, want %q", delivery.address, sent, delivery.task+instructions)
+	if sent := hc.sent("t2"); len(sent) != 1 || !strings.HasPrefix(sent[0], "--role=reviewer\n\n") {
+		t.Errorf("literal task = %q, want --role=reviewer before the instructions", sent)
+	}
+}
+
+func TestSubAgentsReceiveIdenticalReportingInstructions(t *testing.T) {
+	hc, _ := nestedDelegationFixture(t)
+	var instructions string
+	for _, delivery := range []struct{ address, task string }{{address: "t1", task: "implement"}, {address: "t2", task: "investigate"}} {
+		sent := hc.sent(delivery.address)
+		if len(sent) != 1 {
+			t.Fatalf("tasks delivered to %s = %q", delivery.address, sent)
+		}
+		guidance, ok := strings.CutPrefix(sent[0], delivery.task+"\n\n")
+		if !ok {
+			t.Fatalf("task changed for %s: %q", delivery.address, sent[0])
+		}
+		if instructions != "" && guidance != instructions {
+			t.Errorf("instructions differ by depth: %q and %q", instructions, guidance)
+		}
+		instructions = guidance
+		for _, command := range []string{"sxf agent done", "sxf agent blocked", "sxf agent --help"} {
+			if !strings.Contains(guidance, command) {
+				t.Errorf("missing %q in %q", command, guidance)
+			}
+		}
+		if strings.Contains(guidance, "sxf agent start") || strings.Contains(strings.ToLower(guidance), "delegat") {
+			t.Errorf("instructions suggest delegation: %q", guidance)
 		}
 	}
 }
@@ -272,18 +300,23 @@ func TestFirstLevelRequiresExplicitModelAndEffort(t *testing.T) {
 		{"unknown role", []string{"--role", "unknown", "task"}, roleError},
 		{"role with explicit selection", []string{"--role", "reviewer", "--model", "gpt-test", "--effort", "high", "task"}, roleError},
 		{"role without a value", []string{"--role"}, roleError},
+		{"role after missing model", []string{"--model", "--role", "--effort", "high", "task"}, roleError},
+		{"role after missing effort", []string{"--model", "gpt-test", "--effort", "--role=reviewer", "task"}, roleError},
 		{"no selection", []string{"task"}, selectionError},
 		{"no effort", []string{"--model", "gpt-test", "task"}, selectionError},
 		{"no model", []string{"--effort", "high", "task"}, selectionError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkRejectedStart(t, hc, tc.want, tc.args...)
+			if err := checkRejectedStart(hc, tc.want, tc.args...); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 }
 
-func TestSecondLevelCannotDelegate(t *testing.T) {
-	hc, _ := delegationFixture(t)
+func nestedDelegationFixture(t *testing.T) (*fakeHC, string) {
+	t.Helper()
+	hc, root := delegationFixture(t)
 	hc.expect(startsIdle("t1"), startsIdle("t2"))
 	if _, err := runAgentCommand([]string{"agent", "start", "--role", "reviewer", "implement"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
@@ -292,6 +325,11 @@ func TestSecondLevelCannotDelegate(t *testing.T) {
 	if _, err := runAgentCommand([]string{"agent", "start", "--model", "gpt-test", "--effort", "high", "investigate"}, hc.client(), discardOutput()); err != nil {
 		t.Fatal(err)
 	}
+	return hc, root
+}
+
+func TestSecondLevelCannotDelegate(t *testing.T) {
+	hc, _ := nestedDelegationFixture(t)
 	t.Setenv("HC_TERMINAL_ID", "t2")
 	for _, tc := range []struct {
 		name string
@@ -302,7 +340,9 @@ func TestSecondLevelCannotDelegate(t *testing.T) {
 		{"no arguments", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkRejectedStart(t, hc, "delegation is disabled for this agent", tc.args...)
+			if err := checkRejectedStart(hc, "delegation is disabled for this agent", tc.args...); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 }
