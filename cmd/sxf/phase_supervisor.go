@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -353,6 +354,7 @@ func (s phaseSupervisor) phaseAssignments(ctx context.Context, lead terminal) (m
 			agents[id] = term
 		}
 	}
+	maps.DeleteFunc(agents, func(_ string, term terminal) bool { return term.removed() })
 	return agents, nil
 }
 
@@ -453,7 +455,8 @@ func (s phaseSupervisor) phaseDescendants(ctx context.Context, lead terminal) ([
 	if err != nil {
 		return nil, err
 	}
-	return s.hc.getEach(ctx, slices.DeleteFunc(items, func(item listing) bool { return item.Address == lead.Address }))
+	descendants, err := s.hc.getEach(ctx, slices.DeleteFunc(items, func(item listing) bool { return item.Address == lead.Address }))
+	return slices.DeleteFunc(descendants, terminal.removed), err
 }
 
 func (s phaseSupervisor) descendants(ctx context.Context, address string) ([]terminal, error) {

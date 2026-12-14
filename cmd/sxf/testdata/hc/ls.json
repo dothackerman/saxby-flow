@@ -570,5 +570,32 @@
       ]
     },
     "stderr": ""
+  },
+  {
+    "args": [
+      "ls",
+      "--all",
+      "--json",
+      "--label",
+      "sxf-probe=removal"
+    ],
+    "exit": 0,
+    "stdout": {
+      "hidden_finished": 0,
+      "terminals": [
+        {
+          "address": "t15",
+          "agent": "sh",
+          "cwd": "/work",
+          "name": "sxfprobe-error",
+          "parent": "t14",
+          "reason": "killed",
+          "signal": 1,
+          "state": "finished",
+          "turn": 0
+        }
+      ]
+    },
+    "stderr": ""
   }
 ]

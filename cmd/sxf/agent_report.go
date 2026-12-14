@@ -167,7 +167,7 @@ func reportRecipient(ctx context.Context, hc hcClient, attempt *runRecord, calle
 	if parent.cancelledAssignment() {
 		return terminal{}, 0, errors.New("the parent assignment is cancelled")
 	}
-	if depth == 2 && (parent.hasCurrentReport() && parent.Labels["sxf-outcome"] == doneVerdict || parent.confirmedAgentFailure() != "") {
+	if depth == 2 && (parent.hasCurrentReport() && parent.Labels["sxf-outcome"] == doneVerdict || parent.removed() || parent.confirmedAgentFailure() != "") {
 		return lead, depth, nil
 	}
 	if parent.State != "live" {

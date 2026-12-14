@@ -64,7 +64,7 @@ func (s phaseSupervisor) noticeOutstandingWork(ctx context.Context, lead termina
 }
 
 func (t terminal) unresolvedAssignment() bool {
-	if t.taskState() == taskStopped && t.Labels[labelStopCascade] == "" {
+	if t.removed() || t.taskState() == taskStopped && t.Labels[labelStopCascade] == "" {
 		return false
 	}
 	return t.taskState() != taskReported || t.Labels["sxf-outcome"] == blockedVerdict ||

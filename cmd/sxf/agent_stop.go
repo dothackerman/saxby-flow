@@ -59,11 +59,17 @@ func stopAgent(args []string, hc hcClient, out *terminalOutput) error {
 			return err
 		}
 	}
-	if err := verifyStopTarget(ctx, hc, record, target.terminal); err != nil {
+	if target.removed() {
+		return fmt.Errorf("sub-agent %s was removed. %s", args[0], inspectAgent(args[0]))
+	}
+	if err := verifyAssignmentTarget(ctx, hc, record, target.terminal); err != nil {
 		return err
 	}
 	for child := range maps.Values(children) {
-		if err := verifyStopTarget(ctx, hc, record, child); err != nil {
+		if child.removed() {
+			continue
+		}
+		if err := verifyAssignmentTarget(ctx, hc, record, child); err != nil {
 			return err
 		}
 	}
@@ -89,7 +95,9 @@ func stopAgent(args []string, hc hcClient, out *terminalOutput) error {
 	}
 	stop(args[0], target.terminal)
 	for _, name := range slices.Sorted(maps.Keys(children)) {
-		stop(name, children[name])
+		if child := children[name]; !child.removed() {
+			stop(name, child)
+		}
 	}
 	if len(problems) != 0 {
 		return errors.Join(append(problems, fmt.Errorf("inspect with sxf agent status or sxf agent read NAME, then retry sxf agent stop %s", args[0]))...)
@@ -102,7 +110,7 @@ func stopAgent(args []string, hc hcClient, out *terminalOutput) error {
 	return nil
 }
 
-func verifyStopTarget(ctx context.Context, hc hcClient, record *runRecord, term terminal) error {
+func verifyAssignmentTarget(ctx context.Context, hc hcClient, record *runRecord, term terminal) error {
 	if term.State == "live" {
 		return verifyCurrentSubAgent(ctx, hc, record, term)
 	}
@@ -132,7 +140,7 @@ func stopAssignment(ctx context.Context, hc hcClient, term terminal) error {
 			return fmt.Errorf("herdr returned %q", outcome)
 		}
 	}
-	if err := hc.label(ctx, term.Address, map[string]string{labelTask: taskStopped, labelInterrupted: ""}); err != nil {
+	if err := hc.label(ctx, term.Address, map[string]string{labelTask: taskStopped, labelInterrupted: "", labelRemovedFailure: ""}); err != nil {
 		return fmt.Errorf("could not record the confirmed stop: %w", err)
 	}
 	return nil

@@ -408,6 +408,8 @@
       "/work",
       "--name",
       "sxfprobe-error",
+      "--label",
+      "sxf-probe=removal",
       "--",
       "sh",
       "-c",

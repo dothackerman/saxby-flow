@@ -91,7 +91,7 @@ func waitForAgents(ctx context.Context, hc hcClient, children map[string]visible
 	var addresses []string
 	for _, child := range children {
 		state := child.Status.State
-		if child.taskState() == taskStopped || child.State != "live" || (state != "working" && child.taskState() == taskReported) {
+		if child.removed() || child.taskState() == taskStopped || child.State != "live" || (state != "working" && child.taskState() == taskReported) {
 			continue
 		}
 		if child.confirmedAgentFailure() != "" || child.taskState() == taskFailed || child.taskState() == taskNotSubmitted {
@@ -271,21 +271,7 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(chosen)) {
 		child := chosen[name]
-		state := child.Status.State
-		if child.taskState() == taskStopped {
-			state = "stopped"
-		} else if child.lost() {
-			state = "lost (" + child.Reason + ")"
-		} else if child.State != "live" {
-			state = "finished"
-			if child.Reason != "" {
-				state = child.Reason
-			}
-		} else if state == "" {
-			state = "no status reported"
-		} else if state == "done" {
-			state = "idle"
-		}
+		state := child.observedAgentState()
 		line := name + ": " + state
 		if child.Labels[labelStopCascade] != "" {
 			line += " (cancellation pending)"
@@ -297,7 +283,9 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 		if delivery := child.assignmentStatus(); delivery != "" {
 			line += "\n" + delivery
 		}
-		if failure := child.confirmedAgentFailure(); failure != "" {
+		if child.removed() {
+			line += "\nRemoved after confirmed agent failure: " + child.Labels[labelRemovedFailure] + ". " + inspectAgent(name)
+		} else if failure := child.confirmedAgentFailure(); failure != "" {
 			line += "\nConfirmed agent failure: " + failure + ". " + inspectAgent(child.Labels["sxf-name"])
 		} else if state == "blocked" {
 			line += "\nHarness blocker: " + child.humanWaitDetail() + ". " + inspectAgent(child.Labels["sxf-name"])
@@ -322,6 +310,27 @@ func agentStatus(args []string, hc hcClient, out *terminalOutput) error {
 		out.plain(line)
 	}
 	return nil
+}
+
+func (t terminal) observedAgentState() string {
+	switch {
+	case t.removed():
+		return "removed"
+	case t.taskState() == taskStopped:
+		return "stopped"
+	case t.lost():
+		return "lost (" + t.Reason + ")"
+	case t.State != "live" && t.Reason != "":
+		return t.Reason
+	case t.State != "live":
+		return "finished"
+	case t.Status.State == "":
+		return "no status reported"
+	case t.Status.State == "done":
+		return "idle"
+	default:
+		return t.Status.State
+	}
 }
 
 func sendAgentMessage(args []string, hc hcClient, out *terminalOutput) error {
@@ -403,6 +412,9 @@ func sendAgentMessage(args []string, hc hcClient, out *terminalOutput) error {
 	if recipient.cancelledAssignment() {
 		return fmt.Errorf("cannot deliver message to %s because the assignment is stopped or stopping", destination)
 	}
+	if recipient.removed() {
+		return fmt.Errorf("cannot deliver message to %s because the sub-agent was removed. %s", destination, inspectAgent(destination))
+	}
 	if recipient.State != "live" {
 		return fmt.Errorf("cannot deliver message to %s because the terminal has exited", destination)
 	}
@@ -454,6 +466,9 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
+	if child.removed() {
+		return fmt.Errorf("sub-agent %s was removed. Start a replacement with a new name. %s", args[0], inspectAgent(args[0]))
+	}
 	if child.Labels[labelStopCascade] != "" || child.taskState() == taskStopping {
 		return fmt.Errorf("cancellation of %s is pending; finish it with sxf agent stop %s", args[0], args[0])
 	}
@@ -475,7 +490,7 @@ func sendAgentFollowup(args []string, hc hcClient, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
-	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSending, labelAssignment: assignment, labelReportState: ""}); err != nil {
+	if err := hc.label(ctx, child.Address, map[string]string{labelTask: taskSending, labelAssignment: assignment, labelReportState: "", labelRemovedFailure: ""}); err != nil {
 		return fmt.Errorf("follow-up was not sent: %w", err)
 	}
 	if err := hc.send(ctx, child.Address, message); err != nil {

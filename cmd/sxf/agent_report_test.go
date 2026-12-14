@@ -256,3 +256,20 @@ func TestBuiltAgentRoutesReportWhenParentExitsDuringDelivery(t *testing.T) {
 		t.Fatalf("report to exited parent = %q", got)
 	}
 }
+
+func TestBuiltAgentReportsToLeadAfterParentRemoval(t *testing.T) {
+	hc, _ := nestedDelegationFixture(t)
+	cli := coordinationCLI(t, hc)
+	output, err := cli("t2", "done", "initial investigation")
+	requireCoordinationOutput(t, output, err)
+	hc.finish("t1")
+	output, err = cli("lead", "remove", "reviewer")
+	requireCoordinationOutput(t, output, err, "reviewer: removed")
+	output, err = cli("t2", "done", "additional investigation findings")
+	requireCoordinationOutput(t, output, err)
+	if messages := hc.sent("lead"); len(messages) != 1 || !strings.Contains(messages[0], "additional investigation findings") {
+		t.Fatalf("report after parent removal: %q", messages)
+	}
+	output, err = cli("lead", "status")
+	requireCoordinationOutput(t, output, err, "reviewer: removed", "(parent reviewer)", "additional investigation findings")
+}

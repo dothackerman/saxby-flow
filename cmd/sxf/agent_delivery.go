@@ -49,14 +49,11 @@ func (t terminal) acceptsMessage() error {
 }
 
 func (t terminal) confirmedAgentFailure() string {
-	if t.cancelledAssignment() {
+	if t.removed() || t.cancelledAssignment() || t.hasCurrentReport() {
 		return ""
 	}
 	if t.State == "live" && t.Status.State == "error" {
 		return "harness reported an error (" + t.humanWaitDetail() + ")"
-	}
-	if t.hasCurrentReport() {
-		return ""
 	}
 	switch {
 	case t.State == "finished" && t.Reason == "exited":
