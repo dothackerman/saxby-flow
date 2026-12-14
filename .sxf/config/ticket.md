@@ -14,7 +14,7 @@ lead: gpt-6.2-sol:high
 
 ## review
 skill: sxf-code-review
-lead: gpt-6.3-astra:high
+lead: gpt-6.3-astra:medium
 reviewer: gpt-6.2-sol:high
 
 ## pr
