@@ -4,24 +4,17 @@ Turns a GitHub issue into a pull request that is ready for review, by running co
 
 ## Install
 
-Install the user-wide command on Linux or macOS:
+Run the published installer from the root of a Git repository to install or upgrade Saxby on Linux or macOS:
 
 ```sh
 gh release download -R dothackerman/saxby-flow -p install.sh -O - | sh
-sxf --version
 ```
 
-The installer downloads the latest release, verifies its checksum, and keeps it beside earlier releases. On Linux, releases live in `$XDG_DATA_HOME/sxf/releases`, by default `~/.local/share/sxf/releases`. On macOS, they live in `~/Library/Application Support/sxf/releases`. `~/.local/bin/sxf` runs the default release, which `sxf --version` shows outside a checkout.
+The installer downloads and verifies the latest release or reuses it from the shared release store. It sets up `~/.local/bin/sxf`, pins the current checkout, installs the shipped skills for both harnesses, and runs repository configuration. Outside a repository the installer sets up only the shared command. Earlier releases stay in the store. On Linux, releases live in `$XDG_DATA_HOME/sxf/releases`, by default `~/.local/share/sxf/releases`. On macOS, they live in `~/Library/Application Support/sxf/releases`. `sxf --version` shows the checkout's pin inside a configured checkout and the shared default outside one.
 
 If `~/.local/bin` is not on `PATH`, the installer offers to add it to your shell profile. Without a terminal, it prints the line to add. To decline, answer no or run `sh install.sh --no-modify-path`. To read the installer first, download `install.sh` from the latest release.
 
-Set up each repository separately, from its root:
-
-```sh
-sxf install
-```
-
-Repository setup finds known dev-tools by marker files that Git tracks, at any depth: uv (`uv.lock`), npm (`package-lock.json` or `npm-shrinkwrap.json`), Go (`go.mod`), .NET (`*.sln` or `*.slnx`), pnpm (`pnpm-lock.yaml`), and yarn (`yarn.lock`). It asks each installed tool for its cache folders once, from an empty folder outside the repository, so that repository files cannot run code or choose writable folders. Setup therefore reports your own settings and the tool defaults. List a folder that a project setting such as `.npmrc` moves by hand. Setup skips a tool that is not installed. It lists each new folder with a marker and marks the folders it will create. A listed folder that no longer exists is proposed again and created without a second entry. With a terminal, setup asks:
+Repository setup finds known dev-tools by marker files that Git tracks, at any depth: uv (`uv.lock`), npm (`package-lock.json` or `npm-shrinkwrap.json`), Go (`go.mod`), .NET (`*.sln` or `*.slnx`), pnpm (`pnpm-lock.yaml`), and yarn (`yarn.lock`). It asks each installed tool for its cache folders once, from an empty folder outside the repository, so that repository files cannot run code or choose writable folders. Setup therefore reports your own settings and the tool defaults. List a folder that a project setting such as `.npmrc` moves by hand. Setup skips a tool that is not installed. It skips folders already available through shared or local settings and lists each new folder with a marker and marks the folders it will create. A listed folder that no longer exists is proposed again and created without a second entry. With a terminal, setup asks:
 
 ```text
 uv (uv.lock): ~/.cache/uv (will create)
@@ -30,9 +23,15 @@ Add dev-tool folders? [all/choose/none] (default: all):
 
 Press Enter to add all, enter `choose` to decide per dev-tool, or enter `none` to decline all. Setup records declined tools in `access.local` and skips them later. On upgrade, it asks only about new or missing folders, and asks nothing when there are none.
 
-`sxf install --yes` accepts the proposals and creates missing folders. `sxf install --no-input` only prints them. Both flags work with `--upgrade`, skip the PATH prompt, and leave shell profiles unchanged. Setup reads answers from the terminal even when the installer is piped into `sh`. To install and set up in one command, run `gh release download -R dothackerman/saxby-flow -p install.sh -O - | sh -s -- --yes` from the repository root. Add `--upgrade` to move an existing checkout to the latest release.
+Setup reads answers from the terminal even when the installer is piped into `sh`. For unattended installation, pass `--yes` to accept proposals and create missing folders, or `--no-input` to print proposals and leave decisions for later:
 
-Setup adds accepted folders under `[folders]` in the Git-ignored `.sxf/config/access.local` and never changes existing lines. Edit that file to change them. After a .NET SDK update, run `dotnet` once outside the agent sandbox, or run `sxf install` again, so the SDK finishes its first-use setup. pip is not a known dev-tool, because a cold pip install without a writable cache disables caching and succeeds. Cargo is not one either, because concurrent builds need locks in its home folder, which also holds credentials and programs. For a single agent, a Rust repository can list `~/.cargo/registry` and `~/.cargo/git` by hand. See [ADR 0009](docs/adr/0009-agents-write-the-users-own-tool-caches.md).
+```sh
+gh release download -R dothackerman/saxby-flow -p install.sh -O - | sh -s -- --yes
+```
+
+Both options skip the PATH prompt and leave shell profiles unchanged. You can also pass them to `sxf install` when repairing a checkout.
+
+Setup adds accepted folders under `[folders]` in the Git-ignored `.sxf/config/access.local`. After a .NET SDK update, run `dotnet` once outside the agent sandbox, or run `sxf configure` so the SDK finishes its first-use setup. pip is not a known dev-tool, because a cold pip install without a writable cache disables caching and succeeds. Cargo is not one either, because concurrent builds need locks in its home folder, which also holds credentials and programs. For a single agent, a Rust repository can list `~/.cargo/registry` and `~/.cargo/git` by hand. See [ADR 0009](docs/adr/0009-agents-write-the-users-own-tool-caches.md).
 
 Repository setup writes:
 
@@ -46,11 +45,33 @@ Commit and push what setup wrote. A run works on a fresh copy from GitHub and se
 
 ## Upgrade
 
-Finish runs that started before you migrate, because they cannot resume after this upgrade. Run the shared installer again to get the latest release. Then run `sxf install --upgrade` in each repository root to update the pin and the shipped `sxf-*` skills. `sxf install` alone repairs a checkout at its current pin. Setup keeps your phase files and `.sxf/config/access`. The upgrade overwrites edits to a shipped skill, so apply them again.
+Run the same published installer again from the repository root to switch that checkout to the latest verified release. The installer keeps other checkout pins and preserves your phase settings, roles, agent access scope and saved dev-tool choices. Each install overwrites edits to shipped skills. If you maintain edits to a shipped skill, reapply them after installation and include them in your commit.
 
-If `access` does not exist, setup converts `.sxf/config/env.md` into it, with the notes as comments. If both exist, setup changes neither, and a run uses `access` and warns that it ignores `env.md`. Setup also removes the old committed `sxf` launcher and the checkout-local executable. Review these changes, including the deletions, then commit and push. sxf uses the nearest `.sxf/version` from any subfolder or linked worktree, and downloads and verifies missing releases. To recover a damaged pin, restore a valid release tag from Git, then run `sxf install`.
+`sxf install` repairs a checkout at its current pin. `sxf install --upgrade` installs the shared default already on this machine. Finish or abandon pre-v0.4.0 runs before migrating. Shared releases cannot resume those runs. A v0.4.0 run keeps its recorded release and agent access scope with both `--resume` and `--resume <phase>`. Fresh runs use the upgraded pin.
 
-Push before the next run. A run uses the skills on GitHub, so a run that starts before the push uses the old skills.
+For v0.3.0 checkouts, setup removes the old `./sxf` launcher, including versions that check the checkout-local executable's version, and removes `.sxf/bin/sxf`. An unrelated command named `sxf` stays in place. Use the shared `sxf` command for future runs.
+
+Setup keeps custom rules in `.sxf/.gitignore` and adds missing Saxby rules. It converts `.sxf/config/env.md` to `.sxf/config/access` when the shared file is missing, preserving variable names and turning notes into comments. When both files exist, both stay in place and sxf warns that it uses `access`. Local choices in `.sxf/config/access.local` stay on your machine.
+
+Review the setup report for the paths to stage, commit and push. Include the new release pin, updated shipped skills and harness links, any settings setup added or converted, and the deleted tracked launcher or `env.md` when applicable. Push before starting a run so its branch picks up the published skills and pin.
+
+### Retry a failed or interrupted upgrade
+
+If a required checkout change fails, setup restores the previous files. Correct the path or setting named in the error and rerun the published installer from the repository root. For an invalid pin, restore a file containing a valid release tag, for example from Git. A v0.3.0 checkout can start without a pin.
+
+If the installer was interrupted, rerunning it restores the previous checkout before it checks the pin or attempts an upgrade. If recovery reports that it stopped, keep the recovery directory named in the error, correct the reported problem and rerun the installer. Setup keeps a recovery journal in the worktree's Git metadata. When that metadata lives on another filesystem, setup also uses a temporary, Git-ignored `.sxf-install-*` directory in the checkout root. Keep both locations intact until setup removes the recovery files. Wait for any other installer working in that checkout to finish before retrying.
+
+If setup reports that the checkout upgrade completed and a dev-tool needs attention, fix the reported problem and run `sxf configure`.
+
+The shared command uses the nearest `.sxf/version` from any subfolder or linked worktree. It downloads and verifies missing releases.
+
+## Configure dev-tool folders
+
+Run `sxf configure` from the root of a configured checkout after adding a tracked dev-tool marker or to reconsider a previous decline. It uses the setup prompts and saves confirmed choices in `.sxf/config/access.local`. Accepting a previously declined tool removes its decline. To remove an accepted folder, edit `[folders]` in that file.
+
+Setup reports saved choices and explains how to fix tool query errors, invalid folders, creation failures and save errors. Installation and upgrade still succeed, so you can commit and push the checkout changes. After correcting the reported problem, run `sxf configure` to finish setup. Those errors cause `sxf configure` to exit with a nonzero status so scripts can detect incomplete configuration. Failed choices leave existing folders and declines in place.
+
+Use `sxf configure --no-input` to preview proposals or `sxf configure --yes` to accept them all, including proposals for previously declined tools. Without a terminal and without `--yes`, the command previews proposals and saves no choices. A new run reads the updated local access scope. A recorded run retains the scope it started with.
 
 ## Prerequisites
 

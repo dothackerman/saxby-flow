@@ -4,6 +4,21 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- `sxf configure` discovers dev-tool folders and revisits declined tools using the setup prompts. Confirmed choices stay in the Git-ignored `.sxf/config/access.local` and apply to new runs. Recorded runs keep their original access scope.
+
+### Changed
+
+- Run the published installer from a Git repository root to install or upgrade that checkout in one command. It selects the latest verified release, sets up the shared `sxf` command, updates the pin and shipped skills, and runs repository configuration. Existing phase settings, roles, access settings, saved tool choices and other checkout pins are preserved. Shipped skill edits are overwritten. Outside a repository, the installer sets up the shared command.
+
+### Fixed
+
+- Setup preserves custom `.sxf/.gitignore` rules and checks workflow file locations before applying required checkout changes together. Setup supports Git metadata on a separate filesystem, restores the previous checkout after a failed migration and recovers interrupted work on the next installer invocation. Correct any reported setting or filesystem problem before retrying.
+- Repository setup now removes v0.3.0 launchers that check the checkout-local executable's version as well as the stock launcher. It preserves unrelated commands named `sxf`. Finish or abandon pre-v0.4.0 runs before migrating, then use the shared `sxf` command. Setup reports the selected pin, refreshed skills and harness links, legacy removals, any environment conversion, and the Git changes to commit and push.
+- Dev-tool query, cache folder and local settings errors leave installation and upgrade usable. Setup reports saved choices, explains how to address remaining problems and points to `sxf configure` to retry.
+- On macOS, agent launches keep using their selected release when a later upgrade changes the shared command.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

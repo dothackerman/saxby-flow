@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "checkout": "@checkout@",
+  "kind": "ticket",
+  "issue": "7",
+  "branch": "issue-7",
+  "run_id": "b21e64f6d764b715d9b763e67165de47",
+  "version": "v0.4.0",
+  "env_names": [
+    "ORIGINAL_SCOPE"
+  ],
+  "writable_folders": [
+    "@checkout@-worktrees/7",
+    "@recorded-folder@"
+  ],
+  "phase": {
+    "Name": "implement",
+    "Skill": "sxf-implement",
+    "Lead": {
+      "Name": "opus",
+      "Effort": "high"
+    },
+    "Roles": [
+      {
+        "Name": "reviewer",
+        "Model": {
+          "Name": "gpt-old",
+          "Effort": "high"
+        }
+      }
+    ]
+  },
+  "attempt": "ec6afbb7695ade525ebb9b4ba640964c",
+  "completed": false
+}

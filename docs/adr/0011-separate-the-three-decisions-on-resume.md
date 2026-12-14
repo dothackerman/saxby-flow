@@ -8,7 +8,7 @@ The program version, workflow settings and agent access scope have different rea
 
 - The run keeps the version of sxf that started it. An upgrade can change how sxf interprets a recorded command. When the repository pins a different version, sxf reports the difference and uses the recorded version for that run.
 - A continuing phase keeps its skill selection, lead model, thinking effort and configured roles. A fresh phase uses the workflow settings read at the start of the current invocation. Restarting a phase by name therefore lets the user deliberately apply new settings.
-- The agent access scope stays with the run (ADR 0008). Otherwise a new sub-agent could gain access that its continuing lead lacks. The scope fixes variable names. Each terminal supplies the values (ADR 0004).
+- The agent access scope stays with the run (ADR 0016). Otherwise a new sub-agent could gain access that its continuing lead lacks. The scope fixes variable names. Each terminal supplies the values (ADR 0004).
 
 Starting the same work item again while its run is unfinished could leave two leads directing the same work. A lock lets only one supervisor control the run at a time. The record survives the supervisor, so even after a crash a new start must give way to an explicit resume. A completed record remains available for a deliberate phase restart until a new run replaces it.
 

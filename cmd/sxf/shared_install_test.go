@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -63,10 +64,18 @@ func TestResumeKeepsSupervisorLockDuringReleaseHandoff(t *testing.T) {
 	}
 }
 
-func TestSharedInstallerKeepsReleases(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "home with spaces")
+func TestSharedInstallerUpgradesOnlyCurrentCheckout(t *testing.T) {
+	home := filepath.Join(realTempDir(t), "home with spaces")
 	bin, releases := t.TempDir(), t.TempDir()
-	put(t, filepath.Join(bin, "uname"), "#!/bin/sh\ncase $1 in -s) echo Linux;; -m) echo x86_64;; esac\n", 0o755)
+	first, second := t.TempDir(), t.TempDir()
+	for _, repo := range []string{first, second} {
+		gitTest(t, repo, "init", "-q")
+		gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
+	}
+	for _, tool := range []string{"claude", "codex"} {
+		put(t, filepath.Join(bin, tool), "#!/bin/sh\nexit 0\n", 0o755)
+	}
+	socket := newFakeHC(t).serveCLI(t, bin)
 	for _, version := range []string{"v1.0.0", "v2.0.0"} {
 		cmd := exec.Command("go", "build", "-buildvcs=false", "-ldflags=-X main.version="+version, "-o", filepath.Join(releases, version), ".")
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -75,37 +84,114 @@ func TestSharedInstallerKeepsReleases(t *testing.T) {
 	}
 	put(t, filepath.Join(bin, "gh"), `#!/bin/sh
 if [ "$1 $2" = 'release view' ]; then echo "$RELEASE"; exit; fi
+case "$1 $2" in 'auth status'|'repo view') exit 0 ;; esac
 [ "$1 $2" = 'release download' ] || exit 1
 version=$3
 while [ "$#" -gt 0 ]; do
  case "$1" in -D) dir=$2; shift ;; esac
  shift
 done
-cp "$RELEASES/$version" "$dir/sxf_linux_amd64"
-(cd "$dir" && if command -v sha256sum >/dev/null; then sha256sum sxf_linux_amd64; else shasum -a 256 sxf_linux_amd64; fi > checksums.txt)
+cp "$RELEASES/$version" "$dir/$RELEASE_BINARY"
+(cd "$dir" && if command -v sha256sum >/dev/null; then sha256sum "$RELEASE_BINARY"; else shasum -a 256 "$RELEASE_BINARY"; fi > checksums.txt)
 `, 0o755)
+	put(t, filepath.Join(bin, "uv"), "#!/bin/sh\necho \"$HOME/.cache/uv\"\n", 0o755)
+	put(t, filepath.Join(first, "uv.lock"), "", 0o644)
+	gitTest(t, first, "add", "uv.lock")
+	binary := "sxf_" + runtime.GOOS + "_" + runtime.GOARCH
 	script, _ := filepath.Abs("../../install.sh")
-	run := func(version string) {
+	env := append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+bin+":"+os.Getenv("PATH"),
+		"SXF_TEST_HC_SOCKET="+socket, "RELEASE_BINARY="+binary, "RELEASES="+releases)
+	run := func(repo, version string, flags ...string) string {
 		t.Helper()
-		cmd := exec.Command("sh", script)
-		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+bin+":"+os.Getenv("PATH"), "RELEASE="+version, "RELEASES="+releases)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		cmd := exec.CommandContext(t.Context(), "sh", append([]string{script}, flags...)...)
+		cmd.Dir = repo
+		cmd.Env = append(append([]string{}, env...), "RELEASE="+version)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
 			t.Fatalf("install: %s %v", out, err)
 		}
+		return string(out)
 	}
-	run("v1.0.0")
-	run("v2.0.0")
-	for _, tc := range []struct{ path, want string }{
-		{filepath.Join(home, ".local/bin/sxf"), "v2.0.0"},
-		{filepath.Join(home, "data/sxf/releases/v1.0.0/sxf_linux_amd64"), "v1.0.0"},
-	} {
-		cmd := exec.Command(tc.path, "--version")
-		cmd.Dir = home
-		out, err := cmd.CombinedOutput()
-		if err != nil || strings.TrimSpace(string(out)) != tc.want {
-			t.Fatalf("%s: %q %v", tc.path, out, err)
+	assertFile := func(dir, path, want string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(dir, path))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s in %s: %q %v, want %q", path, dir, got, err, want)
 		}
 	}
+	const pin = ".sxf/version"
+	const local = ".sxf/config/access.local"
+	const shared = ".sxf/config/access"
+	const workflow = ".sxf/config/spec.md"
+	const shipped = "skills/sxf-pr/SKILL.md"
+	putLegacyLauncher(t, first, "version-checking-launcher")
+	put(t, filepath.Join(first, ".sxf/bin/sxf"), "#!/bin/sh\necho 0.3.0\n", 0o755)
+	out := run(first, "v1.0.0", "--no-input")
+	if !strings.Contains(out, "uv.lock") || strings.Contains(out, "[all/choose/none]") || !strings.Contains(out, "Removed legacy launcher sxf") {
+		t.Fatalf("expected unattended uv preview and launcher removal: %s", out)
+	}
+	for _, path := range []string{"sxf", ".sxf/bin/sxf"} {
+		if _, err := os.Lstat(filepath.Join(first, path)); !os.IsNotExist(err) {
+			t.Errorf("published installer left %s: %v", path, err)
+		}
+	}
+	assertFile(first, pin, "v1.0.0\n")
+	if _, err := os.Stat(filepath.Join(first, local)); !os.IsNotExist(err) {
+		t.Fatalf("unattended proposal recorded a choice: %v", err)
+	}
+	run(first, "v1.0.0", "--yes")
+	run(second, "v1.0.0")
+	assertFile(second, pin, "v1.0.0\n")
+	const scope = "[folders]\n~/.cache/uv\n[declined]\nnpm\n"
+	assertFile(first, local, "[folders]\n~/.cache/uv\n")
+	put(t, filepath.Join(first, local), scope, 0o644)
+	put(t, filepath.Join(first, "package-lock.json"), "{}", 0o644)
+	gitTest(t, first, "add", "package-lock.json")
+	put(t, filepath.Join(bin, "npm"), "#!/bin/sh\necho \"$HOME/.cache/npm\"\n", 0o755)
+	const settings = "## implement\nskill: sxf-implement-spec\nlead: opus-5.5:medium\nmerger: sonnet-5.5:high\n"
+	const access = "[variables]\nTEAM_TOKEN\n"
+	put(t, filepath.Join(first, workflow), settings, 0o644)
+	put(t, filepath.Join(first, shared), access, 0o644)
+	put(t, filepath.Join(first, ".agents", shipped), "local edits", 0o644)
+	put(t, filepath.Join(first, ".agents/skills/project/SKILL.md"), "project skill", 0o644)
+	wantShipped, err := os.ReadFile(filepath.Join("../../assets", shipped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if out := run(first, "v2.0.0"); strings.Contains(out, "uv.lock") || strings.Contains(out, "package-lock.json") || strings.Contains(out, "[all/choose/none]") {
+			t.Fatalf("the installer asked again about saved choices: %s", out)
+		}
+		assertFile(first, pin, "v2.0.0\n")
+		assertFile(second, pin, "v1.0.0\n")
+		assertFile(first, workflow, settings)
+		assertFile(first, local, scope)
+		assertFile(first, shared, access)
+		assertFile(first, ".agents/skills/project/SKILL.md", "project skill")
+		for _, harness := range []string{".agents", ".claude"} {
+			assertFile(first, filepath.Join(harness, shipped), string(wantShipped))
+		}
+	}
+	sharedCommand := filepath.Join(home, ".local/bin/sxf")
+	for _, tc := range []struct{ dir, want string }{
+		{home, "v2.0.0"},
+		{first, "v2.0.0"},
+		{second, "v1.0.0"},
+	} {
+		cmd := exec.CommandContext(t.Context(), sharedCommand, "--version")
+		cmd.Dir, cmd.Env = tc.dir, env
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != tc.want {
+			t.Fatalf("sxf --version in %s: %q %v", tc.dir, out, err)
+		}
+	}
+	repair := exec.CommandContext(t.Context(), sharedCommand, "install", "--no-input")
+	repair.Dir, repair.Env = second, env
+	if out, err := repair.CombinedOutput(); err != nil {
+		t.Fatalf("pinned repair: %s %v", out, err)
+	}
+	assertFile(second, pin, "v1.0.0\n")
 }
 
 func TestHelpOutsideCheckout(t *testing.T) {
@@ -180,25 +266,36 @@ cp "$REPO/$RELEASE" "$dir/sxf_linux_amd64"
 	run := func(version, mode string) (string, error) {
 		t.Helper()
 		cmd := exec.Command("sh", script, "--no-modify-path")
+		cmd.Dir = home
 		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+bin+":"+os.Getenv("PATH"), "REPO="+repo, "CALLS="+calls, "RELEASE="+version, "MODE="+mode)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
 	if out, err := run("v1", "valid"); err != nil {
-		t.Fatal(out, err)
+		t.Fatalf("expected a successful initial install: %s %v", out, err)
 	}
+	assertDefault := func() {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), filepath.Join(home, ".local/bin/sxf"), "--version")
+		cmd.Dir = home
+		out, err := cmd.Output()
+		if err != nil || string(out) != "one\n" {
+			t.Fatalf("expected the previous default to print one: %s %v", string(out), err)
+		}
+	}
+	if out, err := run("v2", "unavailable"); err == nil {
+		t.Fatalf("expected unavailable release to fail: %s %v", out, err)
+	}
+	assertDefault()
 	if out, err := run("v2", "corrupt"); err == nil || !strings.Contains(out, "checksum") {
-		t.Fatal(out, err)
+		t.Fatalf("expected checksum failure: %s %v", out, err)
 	}
-	if out, err := run("v1", "unavailable"); err != nil {
-		t.Fatal(out, err)
-	}
-	out, err := exec.Command(filepath.Join(home, ".local/bin/sxf"), "--version").Output()
-	if err != nil || string(out) != "one\n" {
-		t.Fatal(string(out), err)
+	assertDefault()
+	if out, err := run("v1", "unavailable"); err != nil || !strings.Contains(out, "already installed") {
+		t.Fatalf("expected installed release reuse: %s %v", out, err)
 	}
 	records, err := os.ReadFile(calls)
-	if err != nil || string(records) != "v1\nv2\n" {
+	if err != nil || string(records) != "v1\nv2\nv2\n" {
 		t.Fatalf("downloads: %q %v", records, err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".bashrc")); !os.IsNotExist(err) {
@@ -227,6 +324,7 @@ printf '#!/bin/sh\necho v1\n' > "$dir/sxf_linux_amd64"
 	run := func(answer string, flags ...string) string {
 		t.Helper()
 		cmd := exec.Command("script", "-q", "-e", "-c", `cat "$INSTALLER" | sh -s -- `+strings.Join(flags, " "), "/dev/null")
+		cmd.Dir = home
 		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+bin+":"+os.Getenv("PATH"), "SHELL=/bin/bash", "INSTALLER="+scriptPath)
 		cmd.Stdin = strings.NewReader(answer + "\n")
 		out, err := cmd.CombinedOutput()
@@ -247,7 +345,9 @@ printf '#!/bin/sh\necho v1\n' > "$dir/sxf_linux_amd64"
 		t.Fatalf("declined profile: %v", err)
 	}
 	run("y")
-	run("y")
+	if out := run("y"); strings.Contains(out, "[y/N]") || !strings.Contains(out, "use sxf in this shell") {
+		t.Fatalf("PATH setup was already saved: %s", out)
+	}
 	profile, err := os.ReadFile(filepath.Join(home, ".bashrc"))
 	if err != nil || strings.Count(string(profile), `export PATH="$HOME/.local/bin:$PATH"`) != 1 {
 		t.Fatalf("profile: %q %v", profile, err)
@@ -255,14 +355,16 @@ printf '#!/bin/sh\necho v1\n' > "$dir/sxf_linux_amd64"
 }
 
 type projectInstaller struct {
-	home, repo, program string
-	env                 []string
+	home, repo, program, shared string
+	env                         []string
 }
 
 func newProjectInstaller(t *testing.T) projectInstaller {
 	t.Helper()
 	home, repo, tools := t.TempDir(), t.TempDir(), t.TempDir()
 	gitTest(t, repo, "init", "-q")
+	gitTest(t, repo, "config", "user.name", "Test")
+	gitTest(t, repo, "config", "user.email", "test@example.org")
 	gitTest(t, repo, "remote", "add", "origin", "https://github.com/example/project")
 	for _, tool := range []string{"gh", "hc", "claude", "codex"} {
 		put(t, filepath.Join(tools, tool), "#!/bin/sh\nexit 0\n", 0o755)
@@ -274,23 +376,36 @@ func newProjectInstaller(t *testing.T) projectInstaller {
 	if err := os.Symlink(t.TempDir(), data); err != nil {
 		t.Fatal(err)
 	}
-	program := filepath.Join(releaseData(home), "sxf/releases/v1.0.0/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
-	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+	program := buildProjectRelease(t, home, "v1.0.0")
+	shared := filepath.Join(home, ".local/bin/sxf")
+	if err := os.MkdirAll(filepath.Dir(shared), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("go", "build", "-buildvcs=false", "-ldflags=-X main.version=v1.0.0", "-o", program, ".")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build: %s %v", out, err)
+	if err := os.Symlink(program, shared); err != nil {
+		t.Fatal(err)
 	}
 	return projectInstaller{
-		home: home, repo: repo, program: program,
+		home: home, repo: repo, program: program, shared: shared,
 		env: append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+tools+":"+os.Getenv("PATH")),
 	}
 }
 
-func (p projectInstaller) install(t *testing.T) string {
+func buildProjectRelease(t *testing.T, home, version string) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), p.program, "install")
+	program := filepath.Join(releaseData(home), "sxf/releases", version, "sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-ldflags=-X main.version="+version, "-o", program, ".")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build %s: %s %v", version, out, err)
+	}
+	return program
+}
+
+func (p projectInstaller) install(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), p.shared, append([]string{"install"}, args...)...)
 	cmd.Dir = p.repo
 	cmd.Env = p.env
 	out, err := cmd.CombinedOutput()
@@ -346,11 +461,7 @@ merger: haiku-5.5:high
 func TestProjectInstallMigratesAndRepairs(t *testing.T) {
 	installer := newProjectInstaller(t)
 	repo := installer.repo
-	launcher, err := os.ReadFile("../../assets/launcher")
-	if err != nil {
-		t.Fatal(err)
-	}
-	put(t, filepath.Join(repo, "sxf"), string(launcher), 0o755)
+	putLegacyLauncher(t, repo, "stock-launcher")
 	put(t, filepath.Join(repo, ".sxf/bin/sxf"), "legacy binary", 0o755)
 	put(t, filepath.Join(repo, ".sxf/config/spec.md"), "project settings", 0o644)
 	out := installer.install(t)
@@ -384,14 +495,7 @@ func TestProjectInstallMigratesAndRepairs(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(repo, ".sxf/version")); err != nil || string(got) != "v1.0.0\n" {
 		t.Fatalf("failed upgrade changed pin: %q %v", got, err)
 	}
-	newer := filepath.Join(releaseData(installer.home), "sxf/releases/v2.0.0/sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
-	if err := os.MkdirAll(filepath.Dir(newer), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cmd = exec.Command("go", "build", "-buildvcs=false", "-ldflags=-X main.version=v2.0.0", "-o", newer, ".")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build: %s %v", out, err)
-	}
+	newer := buildProjectRelease(t, installer.home, "v2.0.0")
 	put(t, filepath.Join(repo, ".agents/skills/sxf-pr/obsolete"), "stale", 0o644)
 	cmd = exec.Command(newer, "install", "--upgrade")
 	cmd.Dir = repo

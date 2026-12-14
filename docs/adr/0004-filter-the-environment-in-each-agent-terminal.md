@@ -6,7 +6,7 @@ Every lead agent and sub-agent starts through `sxf agent-env` in its own termina
 
 The launcher uses the terminal's unfiltered environment to label each agent's transcript (ADR 0013). For Claude Code, the transcript ID is known at launch. For Codex, the launcher starts a helper that writes the label when Codex opens its transcript. A label write failure leaves the agent running.
 
-The process that starts the run reads the variable names of the agent access scope once from its starting checkout, alongside the phase file. ADR 0008 describes the two files that hold the names. Each start command carries those names as arguments. The files hold names so each clone can share the same allow list in Git while values stay in the user's environment.
+The process that starts the run reads the variable names of the agent access scope once from its starting checkout, alongside the phase file. ADR 0016 describes the two files that hold the names. Each start command carries those names as arguments. The files hold names so each clone can share the same allow list in Git while values stay in the user's environment.
 
 ## Considered options
 

@@ -35,7 +35,11 @@ func newDevToolInstall(t *testing.T) devToolInstall {
 }
 
 func (f devToolInstall) command(args ...string) *exec.Cmd {
-	cmd := exec.Command(f.program, append([]string{"install"}, args...)...)
+	return f.cli("install", args...)
+}
+
+func (f devToolInstall) cli(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(f.program, append([]string{name}, args...)...)
 	cmd.Dir = f.repo
 	cmd.Env = append(os.Environ(), "HOME="+f.home, "XDG_DATA_HOME="+filepath.Join(f.home, "data"), "PATH="+f.tools+":"+os.Getenv("PATH"))
 	return cmd
@@ -43,13 +47,18 @@ func (f devToolInstall) command(args ...string) *exec.Cmd {
 
 func (f devToolInstall) run(t *testing.T, args ...string) string {
 	t.Helper()
-	cmd := f.command(args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	out, err := cmd.CombinedOutput()
+	out, err := f.unattended("install", args...)
 	if err != nil {
 		t.Fatalf("install: %s: %v", out, err)
 	}
-	return string(out)
+	return out
+}
+
+func (f devToolInstall) unattended(name string, args ...string) (string, error) {
+	cmd := f.cli(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 func TestInstallSharedCache(t *testing.T) {
@@ -66,7 +75,9 @@ echo "$HOME/shared"
 echo "$HOME/modules"
 echo "$HOME/go"
 `, 0o755)
-	f.run(t, "--yes")
+	if out := f.run(t, "--yes"); strings.Count(out, "~/shared (will create)") != 1 || !strings.Contains(out, "uv (uv.lock), go (go.mod): ~/shared") {
+		t.Fatalf("expected one proposal naming both tools: %s", out)
+	}
 	local := filepath.Join(f.repo, ".sxf/config/access.local")
 	data, err := os.ReadFile(local)
 	if err != nil || strings.Count(string(data), "~/shared\n") != 1 {
@@ -177,7 +188,7 @@ func TestInstallUVProposalsAndExistingEntries(t *testing.T) {
 	put(t, local, original, 0o644)
 	for _, args := range [][]string{nil, {"--no-input"}} {
 		out := f.run(t, args...)
-		if !strings.Contains(out, "uv.lock") || !strings.Contains(out, "sxf install --yes") {
+		if !strings.Contains(out, "uv.lock") || !strings.Contains(out, "sxf configure --yes") {
 			t.Fatal(out)
 		}
 		data, _ := os.ReadFile(local)
@@ -221,13 +232,30 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$ARGS"\n' > "$dir/sxf_linux_amd64"
 `, 0o755)
 	script, _ := filepath.Abs("../../install.sh")
 	argsFile := filepath.Join(home, "args")
-	cmd := exec.Command("sh", "-c", `cat "$INSTALLER" | sh -s -- --yes --upgrade`)
-	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+bin+":"+os.Getenv("PATH"), "INSTALLER="+script, "ARGS="+argsFile)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatal(string(out), err)
+	repo := t.TempDir()
+	gitTest(t, repo, "init", "-q")
+	subdir := filepath.Join(repo, "subdir")
+	if err := os.Mkdir(subdir, 0o755); err != nil {
+		t.Fatal(err)
 	}
+	run := func(dir string) {
+		t.Helper()
+		cmd := exec.Command("sh", "-c", `cat "$INSTALLER" | sh -s -- --yes --upgrade`)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "PATH="+bin+":"+os.Getenv("PATH"), "INSTALLER="+script, "ARGS="+argsFile)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(string(out), err)
+		}
+	}
+	for _, dir := range []string{home, subdir} {
+		run(dir)
+		if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
+			t.Fatalf("unexpected checkout setup from %s: %v", dir, err)
+		}
+	}
+	run(repo)
 	data, err := os.ReadFile(argsFile)
-	if err != nil || string(data) != "install\n--yes\n--upgrade\n" {
+	if err != nil || string(data) != "install\n--upgrade\n--yes\n" {
 		t.Fatalf("args: %q %v", data, err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".bashrc")); !os.IsNotExist(err) {
@@ -258,6 +286,116 @@ func TestInstallSkipsMissingUV(t *testing.T) {
 	}
 }
 
+func TestInstallKeepsSetupWhenOneToolQueryFails(t *testing.T) {
+	f := newDevToolInstall(t)
+	for _, marker := range []string{"uv.lock", "package-lock.json"} {
+		put(t, filepath.Join(f.repo, marker), "", 0o644)
+		gitTest(t, f.repo, "add", marker)
+	}
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\nexit 7\n", 0o755)
+	put(t, filepath.Join(f.tools, "npm"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/npm-cache\"\n", 0o755)
+	out := f.run(t, "--yes")
+	for _, want := range []string{"uv (uv.lock)", "uv cache dir", "exit status 7", "optional dev-tool configuration is incomplete", "sxf configure", "Added ~/npm-cache/_cacache", "git push"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("install output missing %q: %s", want, out)
+		}
+	}
+	for path, want := range map[string]string{
+		".sxf/version":             "v1\n",
+		".sxf/config/access.local": "[folders]\n~/npm-cache/_cacache\n~/npm-cache/_logs\n",
+	} {
+		data, err := os.ReadFile(filepath.Join(f.repo, path))
+		if err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v", path, data, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.repo, ".agents/skills/sxf-tdd/SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpgradeKeepsMigrationWhenCacheFoldersCannotBeCreated(t *testing.T) {
+	f := newDevToolInstall(t)
+	for _, marker := range []string{"uv.lock", "go.mod", "pnpm-lock.yaml", "yarn.lock"} {
+		put(t, filepath.Join(f.repo, marker), "", 0o644)
+		gitTest(t, f.repo, "add", marker)
+	}
+	launcher, err := os.ReadFile("testdata/install/v0.3.0/version-checking-launcher")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(f.repo, "sxf"), string(launcher), 0o755)
+	gitTest(t, f.repo, "add", "sxf")
+	put(t, filepath.Join(f.repo, ".sxf/bin/sxf"), "legacy binary", 0o755)
+	pin := filepath.Join(f.repo, ".sxf/version")
+	put(t, pin, "v0.3.0\n", 0o644)
+	skill := filepath.Join(f.repo, ".agents/skills/sxf-tdd/SKILL.md")
+	put(t, skill, "old skill", 0o644)
+	local := filepath.Join(f.repo, ".sxf/config/access.local")
+	const original = "# keep\n[folders]\n~/custom\n[declined]\nyarn\n"
+	put(t, local, original, 0o644)
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\necho relative-cache\n", 0o755)
+	put(t, filepath.Join(f.tools, "yarn"), "#!/bin/sh\nexit 7\n", 0o755)
+	put(t, filepath.Join(f.tools, "go"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/build\" \"$HOME/blocked/modules\" \"$HOME/go\"\n", 0o755)
+	put(t, filepath.Join(f.tools, "pnpm"), `#!/bin/sh
+case "$*" in
+  'store path') echo "$HOME/pnpm-store";;
+  'config get cache-dir') echo "$HOME/pnpm-cache";;
+  'config get state-dir') echo "$HOME/pnpm-state";;
+  '--version') echo 11.0.0;;
+  *) exit 1;;
+esac
+`, 0o755)
+	blocked := filepath.Join(f.home, "blocked")
+	if err := os.Symlink(filepath.Join(f.home, "missing-target"), blocked); err != nil {
+		t.Fatal(err)
+	}
+
+	out := f.run(t, "--upgrade", "--yes")
+	for _, want := range []string{"uv (uv.lock): invalid cache folder", "go (go.mod): cannot create", "pnpm-store", "git push", "sxf configure"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("upgrade output missing %q: %s", want, out)
+		}
+	}
+	if strings.Index(out, "git push") > strings.Index(out, "go (go.mod): ~/build") {
+		t.Errorf("expected the migration report before the folder proposals: %s", out)
+	}
+	for _, unwanted := range []string{"Added ~/build", "Added ~/blocked/modules", "yarn.lock", "[all/choose/none]"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("upgrade output contains %q: %s", unwanted, out)
+		}
+	}
+	wantChoices := "# keep\n[folders]\n~/custom\n~/pnpm-store\n~/pnpm-cache\n~/pnpm-state\n[declined]\nyarn\n"
+	if got, err := os.ReadFile(local); err != nil || string(got) != wantChoices {
+		t.Fatalf("access.local = %q, %v", got, err)
+	}
+	for _, path := range []string{"sxf", ".sxf/bin/sxf"} {
+		if _, err := os.Stat(filepath.Join(f.repo, path)); !os.IsNotExist(err) {
+			t.Fatalf("legacy %s remains: %v", path, err)
+		}
+	}
+	newSkill, err := os.ReadFile(skill)
+	if err != nil || string(newSkill) == "old skill" {
+		t.Fatalf("shipped skill was not refreshed: %v", err)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/uv-cache\"\n", 0o755)
+	put(t, filepath.Join(f.tools, "yarn"), "#!/bin/sh\ncase \"$*\" in\n  --version) echo 1.22.0;;\n  'cache dir') echo \"$HOME/yarn-cache/v6\";;\n  *) exit 1;;\nesac\n", 0o755)
+	for range 2 {
+		if out, err := f.unattended("configure", "--yes"); err != nil {
+			t.Fatalf("retry: %s %v", out, err)
+		}
+	}
+	wantChoices = "# keep\n[folders]\n~/custom\n~/pnpm-store\n~/pnpm-cache\n~/pnpm-state\n~/uv-cache\n~/build\n~/blocked/modules\n~/go/pkg/sumdb\n~/yarn-cache\n[declined]\n"
+	for path, want := range map[string]string{pin: "v1\n", skill: string(newSkill), local: wantChoices} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("%s = %q, %v", path, got, err)
+		}
+	}
+}
+
 func TestInstallSkipsDisabledGoCache(t *testing.T) {
 	f := newDevToolInstall(t)
 	put(t, filepath.Join(f.repo, "go.mod"), "", 0o644)
@@ -268,11 +406,89 @@ echo "$HOME/modules"
 echo "$HOME/go"
 `, 0o755)
 	out := f.run(t, "--no-input")
-	if !strings.Contains(out, "~/modules") || !strings.Contains(out, "sxf install --yes") {
+	if !strings.Contains(out, "~/modules") || !strings.Contains(out, "sxf configure --yes") {
 		t.Fatal(out)
 	}
 	if _, err := os.Stat(filepath.Join(f.repo, ".sxf/config/access.local")); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestConfigurePrintsProposalsWithoutRecordingUnconfirmedChoices(t *testing.T) {
+	f := newDevToolInstall(t)
+	if out, err := f.unattended("--help"); err != nil || !strings.Contains(out, "sxf configure [--yes | --no-input]") {
+		t.Fatalf("help: %s %v", out, err)
+	}
+	f.run(t, "--no-input")
+	put(t, filepath.Join(f.repo, "uv.lock"), "", 0o644)
+	gitTest(t, f.repo, "add", "uv.lock")
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/.cache/uv\"\n", 0o755)
+	put(t, filepath.Join(f.tools, "gh"), "#!/bin/sh\nexit 1\n", 0o755)
+	pin := filepath.Join(f.repo, ".sxf/version")
+	put(t, pin, "v-other\n", 0o644)
+	local := filepath.Join(f.repo, ".sxf/config/access.local")
+	original := "# choice from first setup\n[declined]\nuv\n"
+	put(t, local, original, 0o644)
+	gitTest(t, f.repo, "add", "-f", ".sxf/config/access.local")
+	for _, args := range [][]string{nil, {"--no-input"}} {
+		out, err := f.unattended("configure", args...)
+		if err != nil || !strings.Contains(out, "uv (uv.lock): ~/.cache/uv (will create)") || !strings.Contains(out, "sxf configure --yes") || strings.Contains(out, "[all/choose/none]") {
+			t.Fatalf("configure %v: %s %v", args, out, err)
+		}
+		if data, err := os.ReadFile(local); err != nil || string(data) != original {
+			t.Fatalf("access.local = %q, %v", data, err)
+		}
+		if _, err := os.Stat(filepath.Join(f.home, ".cache/uv")); !os.IsNotExist(err) {
+			t.Fatalf("unconfirmed folder: %v", err)
+		}
+	}
+	if out, err := f.unattended("configure", "--yes"); err == nil || !strings.Contains(out, "untracked and Git-ignored") {
+		t.Fatalf("tracked choices: %s %v", out, err)
+	}
+	gitTest(t, f.repo, "rm", "--cached", ".sxf/config/access.local")
+	out, err := f.unattended("configure", "--yes")
+	if err != nil || !strings.Contains(out, "Added ~/.cache/uv") {
+		t.Fatalf("apply proposals: %s %v", out, err)
+	}
+	if data, err := os.ReadFile(pin); err != nil || string(data) != "v-other\n" {
+		t.Fatalf("pin = %q, %v", data, err)
+	}
+}
+
+func TestConfigureRetriesWhenChoicesCannotBeSaved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires a user subject to filesystem permissions")
+	}
+	f := newDevToolInstall(t)
+	f.run(t, "--no-input")
+	put(t, filepath.Join(f.repo, "uv.lock"), "", 0o644)
+	gitTest(t, f.repo, "add", "uv.lock")
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\nprintf '%s\\n' \"$HOME/uv-cache\"\n", 0o755)
+	local := filepath.Join(f.repo, ".sxf/config/access.local")
+	const original = "# keep\n[folders]\n~/custom\n[declined]\nuv\n"
+	put(t, local, original, 0o644)
+	config := filepath.Dir(local)
+	if err := os.Chmod(config, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(config, 0o755) })
+
+	out, err := f.unattended("configure", "--yes")
+	if err == nil || !strings.Contains(out, "could not save new choices") || !strings.Contains(out, "Restore write access") ||
+		!strings.Contains(out, "run sxf configure") || strings.Contains(out, "Added ") || strings.Contains(out, "Saved choices") {
+		t.Errorf("failed save: %s %v", out, err)
+	}
+	if data, err := os.ReadFile(local); err != nil || string(data) != original {
+		t.Fatalf("choices after failed save: %q %v", data, err)
+	}
+	if err := os.Chmod(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.unattended("configure", "--yes"); err != nil || !strings.Contains(out, "Added ~/uv-cache") {
+		t.Fatalf("retry: %s %v", out, err)
+	}
+	if data, err := os.ReadFile(local); err != nil || string(data) != "# keep\n[folders]\n~/custom\n~/uv-cache\n[declined]\n" {
+		t.Fatalf("choices after retry: %q %v", data, err)
 	}
 }
 
@@ -333,5 +549,51 @@ func TestInstallRecreatesListedMissingFolder(t *testing.T) {
 	}
 	if out := f.run(t, "--yes"); strings.Contains(out, "~/.cache/uv") {
 		t.Fatal(out)
+	}
+}
+
+func TestConfigureRejectsCacheResolvingToHome(t *testing.T) {
+	f := newDevToolInstall(t)
+	f.run(t, "--no-input")
+	put(t, filepath.Join(f.repo, "uv.lock"), "", 0o644)
+	gitTest(t, f.repo, "add", "uv.lock")
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\necho \"$HOME/cache\"\n", 0o755)
+	if err := os.Symlink(f.home, filepath.Join(f.home, "cache")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.unattended("configure", "--yes")
+	if err == nil || !strings.Contains(out, "uv (uv.lock): invalid cache folder") || !strings.Contains(out, "sxf configure") {
+		t.Fatalf("invalid folder: %s %v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.repo, ".sxf/config/access.local")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected local choices: %v", err)
+	}
+}
+
+func TestConfigureReconsidersListedFoldersWithoutDuplicatingSharedAccess(t *testing.T) {
+	f := newDevToolInstall(t)
+	f.run(t, "--no-input")
+	put(t, filepath.Join(f.repo, "uv.lock"), "", 0o644)
+	gitTest(t, f.repo, "add", "uv.lock")
+	put(t, filepath.Join(f.tools, "uv"), "#!/bin/sh\necho \"$HOME/cache\"\n", 0o755)
+	if err := os.Mkdir(filepath.Join(f.home, "cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(f.repo, ".sxf/config/access")
+	local := shared + ".local"
+	put(t, shared, "[folders]\n~/cache\n", 0o644)
+	if out, err := f.unattended("configure", "--yes"); err != nil || strings.Contains(out, "uv.lock") {
+		t.Fatalf("already shared cache should need no choice: %s %v", out, err)
+	}
+	if _, err := os.Stat(local); !os.IsNotExist(err) {
+		t.Fatalf("unexpected machine entry for shared folder: %v", err)
+	}
+	put(t, shared, "[folders]\n", 0o644)
+	put(t, local, "[folders]\n~/cache\n[declined]\nuv\n", 0o644)
+	if out, err := f.unattended("configure", "--yes"); err != nil || !strings.Contains(out, "uv.lock") {
+		t.Fatalf("expected a chance to reconsider uv: %s %v", out, err)
+	}
+	if data, err := os.ReadFile(local); err != nil || string(data) != "[folders]\n~/cache\n[declined]\n" {
+		t.Fatalf("expected only the decline removed: %q %v", data, err)
 	}
 }

@@ -39,13 +39,17 @@ func readAccessScope(dir string, out *terminalOutput) (accessScope, error) {
 			return scope, err
 		}
 		if _, err := os.Stat(legacy); err == nil {
-			out.plainError(fmt.Errorf("warning: %s exists; access is used and env.md is not read", legacy))
+			out.plainError(ignoredLegacyEnv(legacy))
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return scope, err
 		}
 	}
 	err := scope.readFile(filepath.Join(dir, "access.local"), true, out)
 	return scope, err
+}
+
+func ignoredLegacyEnv(path string) error {
+	return fmt.Errorf("warning: %s exists; access is used and env.md is not read", path)
 }
 
 func accessHeader(line string) bool { return strings.HasPrefix(line, "[") }
@@ -124,6 +128,8 @@ func containsPath(parent, child string) bool {
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
+const missingAccessFolder = "folder does not exist"
+
 func resolveAccessFolder(entry string) (string, string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -179,7 +185,7 @@ func resolveAccessFolder(entry string) (string, string, error) {
 	}
 	info, err := os.Stat(folder)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", "folder does not exist", nil
+		return "", missingAccessFolder, nil
 	}
 	if err != nil {
 		return "", "", err

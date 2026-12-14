@@ -8,7 +8,8 @@ repo_options=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --no-modify-path) modify_path=no ;;
-    --yes|--no-input|--upgrade) repo_options="$repo_options $1" ;;
+    --yes|--no-input) repo_options="$repo_options $1" ;;
+    --upgrade) ;; # The installer always upgrades a checkout at its root.
     *) echo 'Usage: install.sh [--no-modify-path] [--upgrade] [--yes | --no-input]' >&2; exit 1 ;;
   esac
   shift
@@ -63,16 +64,20 @@ if [ ! -x "$program" ]; then
   rm -f -- "$staging"
 fi
 mkdir -p "$bin_dir"
-link=$(mktemp "$bin_dir/.sxf.XXXXXX")
-rm -f -- "$link"
-trap 'rm -f -- "$link" ${staging:+"$staging"}; if [ -n "${tmp-}" ]; then rm -rf -- "$tmp"; fi' EXIT
-ln -s "$program" "$link"
-mv -f "$link" "$bin_dir/sxf"
-echo "Installed $version at $bin_dir/sxf"
-if [ -n "$repo_options" ]; then
+if [ "$(readlink "$bin_dir/sxf" 2>/dev/null || :)" = "$program" ]; then
+  echo "$version is already installed at $bin_dir/sxf"
+else
+  link=$(mktemp "$bin_dir/.sxf.XXXXXX")
+  trap 'rm -f -- "$link" ${staging:+"$staging"}; if [ -n "${tmp-}" ]; then rm -rf -- "$tmp"; fi' EXIT
+  rm -f -- "$link"
+  ln -s "$program" "$link"
+  mv -f "$link" "$bin_dir/sxf"
+  echo "Installed $version at $bin_dir/sxf"
+fi
+if root=$(git rev-parse --show-toplevel 2>/dev/null) && [ "$root" = "$(pwd -P)" ]; then
   # Options are fixed strings accepted above and contain no shell metacharacters.
   # shellcheck disable=SC2086
-  "$program" install $repo_options
+  "$program" install --upgrade $repo_options
 fi
 case ":$PATH:" in
   *":$bin_dir:"*) exit 0 ;;
@@ -84,6 +89,10 @@ if [ "$modify_path" = ask ] && [ -t 2 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; t
     */bash) profile="$HOME/.bashrc" ;;
     *) profile="$HOME/.profile" ;;
   esac
+  if [ -f "$profile" ] && grep -Fqx "$instruction" "$profile"; then
+    printf 'To use sxf in this shell, run: %s\n' "$instruction"
+    exit 0
+  fi
   printf 'Add %s to %s? [y/N] ' "$instruction" "$profile" > /dev/tty
   answer=
   IFS= read -r answer < /dev/tty || :

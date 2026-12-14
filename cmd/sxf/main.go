@@ -3,12 +3,19 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"time"
 )
 
 var version = "dev"
+
+const (
+	installUsage   = "sxf install [--upgrade] [--yes | --no-input]"
+	configureUsage = "sxf configure [--yes | --no-input]"
+	cliUsage       = "usage: sxf ticket|spec <number> [--adopt] [--resume [<phase>]] | " + installUsage + " | " + configureUsage + " | sxf --version"
+)
 
 func main() {
 	out := newTerminalOutput(time.Now)
@@ -34,24 +41,38 @@ func main() {
 
 func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		out.plain("usage: sxf ticket|spec <number> [--adopt] [--resume [<phase>]] | sxf install [--upgrade] | sxf --version")
+		out.plain(cliUsage)
 		return nil
 	}
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
 		out.plain(version)
 		return nil
 	}
-	if len(args) > 0 && args[0] == "install" {
-		yes, noInput := false, false
+	if len(args) > 0 && (args[0] == "install" || args[0] == "configure") {
+		configuring := args[0] == "configure"
+		commandUsage := installUsage
+		if configuring {
+			commandUsage = configureUsage
+			if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+				out.plain("usage: " + configureUsage)
+				out.plain("Discover new dev-tool folders or revisit declines for future runs in this checkout.")
+				return nil
+			}
+		}
+		yes, noInput, upgrade := false, false, false
 		for _, arg := range args[1:] {
 			switch arg {
 			case "--upgrade":
+				if configuring {
+					return errors.New("usage: " + commandUsage)
+				}
+				upgrade = true
 			case "--yes":
 				yes = true
 			case "--no-input":
 				noInput = true
 			default:
-				return errors.New("usage: sxf install [--upgrade] [--yes | --no-input]")
+				return errors.New("usage: " + commandUsage)
 			}
 		}
 		if yes && noInput {
@@ -61,16 +82,24 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 		if err != nil {
 			return err
 		}
-		if err := install(ctx, dir); err != nil {
+		if configuring {
+			if err := checkCheckoutMigration(dir); err != nil {
+				return err
+			}
+			if err := checkConfigureCheckout(ctx, dir); err != nil {
+				return err
+			}
+		} else if err := installCheckout(ctx, dir, args, upgrade, out); err != nil {
 			return err
 		}
-		if err := installDevTools(ctx, dir, yes, noInput, out); err != nil {
-			return err
+		if err := configureDevTools(ctx, dir, yes, noInput, configuring, out); err != nil {
+			incomplete := fmt.Errorf("optional dev-tool configuration is incomplete\n%w\nAfter fixing the problems above, run sxf configure from the repository root", err)
+			if configuring {
+				return incomplete
+			}
+			out.plain("Repository installation succeeded.")
+			out.plainError(incomplete)
 		}
-		out.plain("git add .sxf/.gitignore .sxf/version .sxf/config .agents/skills/sxf-* .claude/skills/sxf-*\n" +
-			"Review git status and stage the removal of the old sxf launcher and .sxf/config/env.md if tracked.\n" +
-			"git commit -m 'Install saxby-flow'\n" +
-			"git push")
 		return nil
 	}
 	inv, err := parseArgs(args)
@@ -87,7 +116,7 @@ type invocation struct {
 }
 
 func parseArgs(args []string) (invocation, error) {
-	usage := errors.New("usage: sxf ticket|spec <number> [--adopt] [--resume [<phase>]] | sxf install [--upgrade] | sxf --version")
+	usage := errors.New(cliUsage)
 	if len(args) < 2 || (args[0] != "ticket" && args[0] != "spec") {
 		return invocation{}, usage
 	}

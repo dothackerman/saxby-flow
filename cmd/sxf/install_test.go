@@ -23,30 +23,38 @@ func put(t *testing.T, path, contents string, mode os.FileMode) {
 }
 
 func TestInstallPreflightWritesNothing(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PATH", t.TempDir())
-	err := install(t.Context(), dir)
+	installer := newProjectInstaller(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), installer.shared, "install", "--no-input")
+	cmd.Dir, cmd.Env = installer.repo, append(installer.env, "PATH="+bin)
+	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatal("expected failed checks")
 	}
-	for _, want := range []string{"git repo", "gh auth login", "remote", "hc", "claude", "codex"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("missing %q: %v", want, err)
+	for _, want := range []string{"gh auth login", "remote", "hc", "claude", "codex"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("missing %q: %s", want, out)
 		}
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 0 {
+	entries, err := os.ReadDir(installer.repo)
+	if err != nil || len(entries) != 1 || entries[0].Name() != ".git" {
 		t.Fatalf("install wrote files: %v %v", entries, err)
 	}
 }
 
 func TestInstallConvertsLegacyEnvironment(t *testing.T) {
-	dir := t.TempDir()
+	installer := newProjectInstaller(t)
+	dir := installer.repo
 	legacy := filepath.Join(dir, ".sxf/config/env.md")
 	put(t, legacy, "# Environment\n\n    A note about names.\nGOPRIVATE\nGOPRIVATE\n", 0o644)
-	if err := installFiles(dir, "v1"); err != nil {
-		t.Fatal(err)
-	}
+	installer.install(t, "--no-input")
 	access := filepath.Join(dir, ".sxf/config/access")
 	content, err := os.ReadFile(access)
 	if err != nil || !strings.Contains(string(content), "# A note about names.") {
@@ -61,15 +69,13 @@ func TestInstallConvertsLegacyEnvironment(t *testing.T) {
 }
 
 func TestInstallKeepsExistingAccessAndIgnoresLocalAccess(t *testing.T) {
-	dir := t.TempDir()
-	gitTest(t, dir, "init", "-q")
+	installer := newProjectInstaller(t)
+	dir := installer.repo
 	access := filepath.Join(dir, ".sxf/config/access")
 	legacy := filepath.Join(dir, ".sxf/config/env.md")
 	put(t, access, "[variables]\nKEPT\n", 0o644)
 	put(t, legacy, "LEGACY\n", 0o644)
-	if err := installFiles(dir, "v1"); err != nil {
-		t.Fatal(err)
-	}
+	installer.install(t, "--no-input")
 	for path, want := range map[string]string{access: "[variables]\nKEPT\n", legacy: "LEGACY\n"} {
 		got, err := os.ReadFile(path)
 		if err != nil || string(got) != want {
@@ -80,12 +86,11 @@ func TestInstallKeepsExistingAccessAndIgnoresLocalAccess(t *testing.T) {
 }
 
 func TestInstallAndReinstall(t *testing.T) {
-	dir := t.TempDir()
+	installer := newProjectInstaller(t)
+	dir := installer.repo
 	put(t, filepath.Join(dir, ".agents/skills/other/SKILL.md"), "user", 0o644)
 	for i := range 2 {
-		if err := installFiles(dir, "v1"); err != nil {
-			t.Fatal(err)
-		}
+		installer.install(t, "--no-input")
 		if i == 0 {
 			path := filepath.Join(dir, ".sxf/config/access")
 			want, err := assets.Files.ReadFile("config/access")
@@ -139,7 +144,8 @@ func TestInstallAndReinstall(t *testing.T) {
 }
 
 func TestFailedSkillUpdateRestoresEarlierSkillsAndPin(t *testing.T) {
-	dir := t.TempDir()
+	installer := newProjectInstaller(t)
+	dir := installer.repo
 	pin := filepath.Join(dir, ".sxf/version")
 	first := filepath.Join(dir, ".agents/skills/sxf-code-review/SKILL.md")
 	last := filepath.Join(dir, ".agents/skills/sxf-pr")
@@ -150,7 +156,9 @@ func TestFailedSkillUpdateRestoresEarlierSkillsAndPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(last, 0o755) })
-	if err := installFiles(dir, "v2"); err == nil {
+	cmd := exec.CommandContext(t.Context(), installer.shared, "install", "--upgrade", "--no-input")
+	cmd.Dir, cmd.Env = dir, installer.env
+	if err := cmd.Run(); err == nil {
 		t.Fatal("installed over a read-only skill")
 	}
 	for path, want := range map[string]string{pin: "v1", first: "original"} {
@@ -161,11 +169,14 @@ func TestFailedSkillUpdateRestoresEarlierSkillsAndPin(t *testing.T) {
 }
 
 func TestFailedConversionKeepsPin(t *testing.T) {
-	dir := t.TempDir()
+	installer := newProjectInstaller(t)
+	dir := installer.repo
 	pin := filepath.Join(dir, ".sxf/version")
 	put(t, pin, "v1\n", 0o644)
 	put(t, filepath.Join(dir, ".sxf/config/env.md"), "INVALID=VALUE\n", 0o644)
-	if err := installFiles(dir, "v2"); err == nil {
+	cmd := exec.CommandContext(t.Context(), installer.shared, "install", "--upgrade", "--no-input")
+	cmd.Dir, cmd.Env = dir, installer.env
+	if err := cmd.Run(); err == nil {
 		t.Fatal("converted invalid name")
 	}
 	if data, err := os.ReadFile(pin); err != nil || string(data) != "v1\n" {
@@ -174,7 +185,8 @@ func TestFailedConversionKeepsPin(t *testing.T) {
 }
 
 func TestFailedPinUpdateRestoresSkills(t *testing.T) {
-	dir := t.TempDir()
+	installer := newProjectInstaller(t)
+	dir := installer.repo
 	legacy := filepath.Join(dir, ".sxf/config/env.md")
 	put(t, legacy, "KEEP_ME\n", 0o644)
 	old := filepath.Join(dir, ".agents/skills/sxf-pr/SKILL.md")
@@ -182,7 +194,9 @@ func TestFailedPinUpdateRestoresSkills(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, ".sxf/version"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := installFiles(dir, "v2"); err == nil {
+	cmd := exec.CommandContext(t.Context(), installer.shared, "install", "--upgrade", "--no-input")
+	cmd.Dir, cmd.Env = dir, installer.env
+	if err := cmd.Run(); err == nil {
 		t.Fatal("installed over an invalid pin")
 	}
 	if data, err := os.ReadFile(legacy); err != nil || string(data) != "KEEP_ME\n" {

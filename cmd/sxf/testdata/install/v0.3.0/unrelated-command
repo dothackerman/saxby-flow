@@ -1,0 +1,4 @@
+#!/bin/sh
+program="$(dirname "$0")/.sxf/bin/sxf"
+program=/usr/bin/printf
+exec "$program" "$@"
