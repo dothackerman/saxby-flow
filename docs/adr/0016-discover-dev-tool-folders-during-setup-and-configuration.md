@@ -18,4 +18,4 @@ The installer skips declined tools and asks only about new or missing folders on
 
 If a tool query fails, the installer reports incomplete configuration and keeps the completed installation. A failed query makes `sxf configure` return an error.
 
-A new run combines shared and local settings from its starting checkout, warning about missing folders and skipping them. On resume, Saxby keeps the recorded agent access scope (ADR 0011). Setup can create missing folders with approval. Users remove obsolete entries themselves.
+A new run combines shared and local settings from its starting checkout, warning about missing folders and skipping them. On resume, Saxby keeps the recorded agent access scope (ADR 0018). Setup can create missing folders with approval. Users remove obsolete entries themselves.

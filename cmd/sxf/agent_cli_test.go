@@ -36,7 +36,7 @@ func TestLeadCanReportDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = lock.Close() }()
+	defer lock.close()
 	hc := newFakeHC(t)
 	hc.add(fakeTerm{address: "lead", labels: map[string]string{labelLead: "true", labelIssue: "7", labelPhase: "review", labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": root, "sxf-kind": "ticket"}})
 	t.Setenv("HC_TERMINAL_ID", "lead")

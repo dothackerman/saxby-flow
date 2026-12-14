@@ -19,7 +19,8 @@ const (
 
 func main() {
 	out := newTerminalOutput(time.Now)
-	if err := selectRelease(os.Args[1:]); err != nil {
+	selected, err := selectRelease(os.Args[1:])
+	if err != nil {
 		out.plainError(err)
 		os.Exit(1)
 	}
@@ -31,7 +32,7 @@ func main() {
 		return
 	}
 	ctx, stop := untilStopped(context.Background())
-	err := dispatch(ctx, os.Args[1:], out)
+	err = dispatch(ctx, os.Args[1:], out, selected)
 	stop()
 	if err != nil {
 		out.reportError(err)
@@ -39,7 +40,7 @@ func main() {
 	}
 }
 
-func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
+func dispatch(ctx context.Context, args []string, out *terminalOutput, selected string) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
 		out.plain(cliUsage)
 		return nil
@@ -106,7 +107,7 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
-	return runCommand(ctx, inv, newHCClient(), out, sleep)
+	return runCommand(ctx, inv, newHCClient(), out, sleep, selected)
 }
 
 type invocation struct {

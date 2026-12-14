@@ -1,6 +1,6 @@
 # Share releases and pin each checkout
 
-Linked worktrees need access to Saxby without a separate installation in each worktree, and an interrupted run may need an older release after an upgrade. Saxby verifies each download and stores releases side by side in the user's data directory. Each checkout pins the release for new runs in a tracked `.sxf/version` file, while an existing run keeps its recorded release on resume (ADR 0011).
+Linked worktrees need access to Saxby without a separate installation in each worktree, and an interrupted run may need an older release after an upgrade. Saxby verifies each download and stores releases side by side in the user's data directory. Each checkout pins the release for new runs in a tracked `.sxf/version` file, while an existing run keeps its recorded release on resume (ADR 0018).
 
 ## Considered options
 

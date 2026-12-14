@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -141,83 +141,80 @@ func ensureReleaseEntry(path string) error {
 	return nil
 }
 
-func selectRelease(args []string) error {
+func selectRelease(args []string) (string, error) {
 	if len(args) == 0 || args[0] == "agent" || args[0] == "agent-env" || args[0] == codexWatcherCommand || args[0] == "configure" || args[0] == "install" || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
-		return nil
+		return "", nil
 	}
 	dir, err := os.Getwd()
 	if err != nil {
-		return err
+		return "", err
 	}
 	root, pin, err := checkoutPin(dir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if root == "" {
 		if args[0] == "ticket" || args[0] == "spec" {
-			return errors.New("no sxf version pin found; run sxf install in the repository root")
+			return "", errors.New("no sxf version pin found; run sxf install in the repository root")
 		}
-		return nil
+		return "", nil
 	}
-	if inv, e := parseArgs(args); e == nil && inv.Resume {
+	inv, parseErr := parseArgs(args)
+	var records issueRunRecords
+	if parseErr == nil {
 		root, err = filepath.EvalSymlinks(root)
 		if err != nil {
-			return err
+			return "", err
 		}
-		inherited, e := inheritedRunLock(root, inv)
-		if e != nil {
-			return e
+		selectedRunLock, err = lockWorkItem(root, inv)
+		if err != nil {
+			return "", err
 		}
-		if !inherited {
-			lock, e := lockWorkItem(root, inv)
-			if e != nil {
-				return e
-			}
-			selectedRunLock = lock
+		records, err = loadIssueRunRecords(root, inv)
+		if err != nil {
+			return "", err
 		}
-		record, e := loadRunRecord(root, inv)
-		if e != nil {
-			return e
-		}
-		if record != nil && record.Version != pin {
-			if !inherited {
+		if record := records.requested; inv.Resume && record != nil && record.Version != pin {
+			if !selectedRunLock.inherited {
 				newTerminalOutput(time.Now).plainError(fmt.Errorf("run uses recorded sxf version %s; checkout pins %s", record.Version, pin))
 			}
 			if record.Version == "dev" {
-				return fmt.Errorf("run requires unpublished sxf version dev; restore the executable that started it")
+				return "", fmt.Errorf("run requires unpublished sxf version dev; restore the executable that started it")
 			}
 			pin = record.Version
 		}
 	}
 	path, err := ensureRelease(pin)
 	if err != nil {
-		return err
+		return "", err
 	}
 	current, err := os.Executable()
 	if err != nil {
-		return err
+		return "", err
+	}
+	current, err = filepath.EvalSymlinks(current)
+	if err != nil {
+		return "", err
 	}
 	selected, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if args[0] == "ticket" || args[0] == "spec" {
 		if err := os.Chdir(root); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if current == selected {
-		return nil
+		return selected, nil
 	}
 	if selectedRunLock != nil {
-		fd := int(selectedRunLock.Fd())
-		_, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, 0)
-		if e != 0 {
-			return e
+		if err := records.checkAgents(context.Background(), newHCClient(), root, inv); err != nil {
+			return "", err
 		}
-		if err := os.Setenv(inheritedLockEnv, strconv.Itoa(fd)); err != nil {
-			return err
+		if err := selectedRunLock.handoff(inv.Resume); err != nil {
+			return "", err
 		}
 	}
-	return syscall.Exec(selected, append([]string{selected}, args...), os.Environ())
+	return "", syscall.Exec(selected, append([]string{selected}, args...), os.Environ())
 }

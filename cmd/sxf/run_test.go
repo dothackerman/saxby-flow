@@ -29,6 +29,7 @@ func leadLaunches(calls []string) []string {
 func TestRunThroughCLI(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "")
 	tmp := realTempDir(t)
+	selected := filepath.Join(tmp, "releases", "vtest", "sxf")
 	root := filepath.Join(tmp, "repo")
 	gitTest(t, tmp, "init", "--bare", "-b", "main", "origin")
 	gitTest(t, tmp, "clone", "origin", "repo")
@@ -58,7 +59,7 @@ esac
 		if err != nil {
 			t.Fatal(err)
 		}
-		return runCommand(t.Context(), inv, hc.client(), out, hc.pause)
+		return runCommand(t.Context(), inv, hc.client(), out, hc.pause, selected)
 	}
 	runTicket := func(hc *fakeHC, args ...string) error {
 		t.Helper()
@@ -626,10 +627,6 @@ esac
 		}
 	})
 
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	envPath := filepath.Join(root, ".sxf/config/env.md")
 	for _, tc := range []struct {
 		name, source string
@@ -673,7 +670,7 @@ esac
 				t.Fatalf("launches: %q", launches)
 			}
 			for i, program := range []string{"claude", "codex"} {
-				want := slices.Concat([]string{executable, "agent-env"}, tc.names, []string{"--writable", filepath.Join(root, ".git"), "--writable", root + "-worktrees/7", "--", program})
+				want := slices.Concat([]string{selected, "agent-env"}, tc.names, []string{"--writable", filepath.Join(root, ".git"), "--writable", root + "-worktrees/7", "--", program})
 				got := hc.runCommands()[i]
 				if len(got) < len(want) || !slices.Equal(got[:len(want)], want) || !filepath.IsAbs(got[0]) {
 					t.Fatalf("lead argv: %q, want prefix %q", got, want)
@@ -702,7 +699,7 @@ func TestRunLockChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runCommand(t.Context(), inv, hc.client(), discardOutput(), hc.pause); err != nil {
+	if err := runCommand(t.Context(), inv, hc.client(), discardOutput(), hc.pause, filepath.Join(t.TempDir(), "sxf")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -884,7 +881,7 @@ func recordRunEvents(t *testing.T, inv invocation, worktree, wantErr string) []s
 	} else if wantErr == "" {
 		hc.expect(turnEnds("t1", "done").label("verdict", "done"))
 	}
-	err = runCommand(t.Context(), inv, hc.client(), newOutput(file, io.Discard, time.Now), hc.pause)
+	err = runCommand(t.Context(), inv, hc.client(), newOutput(file, io.Discard, time.Now), hc.pause, filepath.Join(t.TempDir(), "sxf"))
 	if wantErr == "" {
 		if err != nil {
 			t.Fatal(err)
@@ -909,6 +906,9 @@ func checkPreparationEvents(t *testing.T, events, want, programs []string, wantE
 			t.Fatalf("events before validation error: %q", events)
 		}
 		return
+	}
+	if len(events) > 0 && strings.HasPrefix(events[0], "hc ls --all --json ") {
+		events = events[1:]
 	}
 	n := 0
 	for i, event := range events {
@@ -941,12 +941,12 @@ func checkPreparationEvents(t *testing.T, events, want, programs []string, wantE
 func TestBadRunInput(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{{"spec", "bad"}, {"ticket", "0"}, {"ticket", "7", "--from", "pr"}, {"spec", "7", "--resume", "pr", "extra"}} {
-		if err := dispatch(t.Context(), args, discardOutput()); err == nil || !strings.Contains(err.Error(), "usage") {
+		if err := dispatch(t.Context(), args, discardOutput(), ""); err == nil || !strings.Contains(err.Error(), "usage") {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
 	put(t, ".sxf/config/spec.md", "## review\nlead: bad\n", 0o644)
-	if err := dispatch(t.Context(), []string{"spec", "7"}, discardOutput()); err == nil || !strings.Contains(err.Error(), "line 2:") {
+	if err := dispatch(t.Context(), []string{"spec", "7"}, discardOutput(), ""); err == nil || !strings.Contains(err.Error(), "line 2:") {
 		t.Fatal(err)
 	}
 }
@@ -967,6 +967,7 @@ func TestStoppedBeforeAgents(t *testing.T) {
 func TestRunStoppedBeforeAnyAgent(t *testing.T) {
 	bin := t.TempDir()
 	put(t, filepath.Join(bin, "git"), "#!/bin/sh\nkill -INT $$\n", 0o755)
+	t.Setenv("SXF_TEST_HC_SOCKET", newFakeHC(t).serveCLI(t, bin))
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	root := t.TempDir()
 	put(t, filepath.Join(root, ".sxf/config/ticket.md"), "## implement\nskill: sxf-implement\nlead: opus:high\n", 0o644)
@@ -974,7 +975,7 @@ func TestRunStoppedBeforeAnyAgent(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	time.AfterFunc(100*time.Millisecond, cancel)
-	err := dispatch(ctx, []string{"ticket", "7"}, discardOutput())
+	err := dispatch(ctx, []string{"ticket", "7"}, discardOutput(), "")
 	if err == nil || err.Error() != "run #7: stopped before an agent started" {
 		t.Fatal(err)
 	}

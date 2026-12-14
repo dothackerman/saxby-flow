@@ -13,6 +13,8 @@ import (
 
 func TestResumeSelectsRecordedReleaseBeforeReadingWorkflow(t *testing.T) {
 	home := realTempDir(t)
+	bin := t.TempDir()
+	socket := newFakeHC(t).serveCLI(t, bin)
 	root := filepath.Join(home, "project")
 	put(t, filepath.Join(root, ".sxf/version"), "v2.0.0\n", 0o644)
 	put(t, filepath.Join(root, ".sxf/config/ticket.md"), "invalid workflow\n", 0o644)
@@ -31,7 +33,8 @@ func TestResumeSelectsRecordedReleaseBeforeReadingWorkflow(t *testing.T) {
 		program := filepath.Join(releaseData(home), "sxf/releases/v2.0.0", "sxf_"+runtime.GOOS+"_"+runtime.GOARCH)
 		cmd := exec.Command(program, args...)
 		cmd.Dir = root
-		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"))
+		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"),
+			"PATH="+bin+":"+os.Getenv("PATH"), "SXF_TEST_HC_SOCKET="+socket)
 		out, err := cmd.CombinedOutput()
 		if err == nil || !strings.Contains(string(out), "v1.0.0") || !strings.Contains(string(out), "v2.0.0") || !strings.Contains(string(out), "ticket.md") {
 			t.Fatalf("%v: %s %v", args, out, err)
@@ -41,6 +44,8 @@ func TestResumeSelectsRecordedReleaseBeforeReadingWorkflow(t *testing.T) {
 
 func TestResumeKeepsSupervisorLockDuringReleaseHandoff(t *testing.T) {
 	home := realTempDir(t)
+	bin := t.TempDir()
+	socket := newFakeHC(t).serveCLI(t, bin)
 	root := filepath.Join(home, "project")
 	put(t, filepath.Join(root, ".sxf/version"), "v2.0.0\n", 0o644)
 	put(t, filepath.Join(root, ".sxf/runs/ticket-7.json"), fmt.Sprintf(`{"schema":1,"checkout":%q,"kind":"ticket","issue":"7","branch":"issue-7","run_id":"0123456789abcdef0123456789abcdef","version":"v1.0.0","env_names":[],"writable_folders":[%q],"phase":{"Name":"implement","Skill":"sxf-implement","Lead":{"Name":"opus","Effort":"high"},"Roles":[]},"attempt":"0123456789abcdef0123456789abcdef","completed":false}`, root, root+"-worktrees/7"), 0o600)
@@ -57,7 +62,8 @@ func TestResumeKeepsSupervisorLockDuringReleaseHandoff(t *testing.T) {
 	put(t, older, "#!/bin/sh\nunset SXF_SUPERVISOR_LOCK_FD\nexec \"$NEWER\" ticket 7 --resume\n", 0o755)
 	cmd := exec.Command(newer, "ticket", "7", "--resume")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"), "NEWER="+newer)
+	cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+filepath.Join(home, "data"),
+		"PATH="+bin+":"+os.Getenv("PATH"), "SXF_TEST_HC_SOCKET="+socket, "NEWER="+newer)
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "locked") {
 		t.Fatalf("competing supervisor during handoff: %s %v", out, err)

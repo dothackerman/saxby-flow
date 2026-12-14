@@ -68,6 +68,10 @@ func (r githubRepo) branch(ctx context.Context, issue, issueID string) (runBranc
 	return head, err
 }
 
+func issueWorktrees(root, issue string) string {
+	return filepath.Join(root+"-worktrees", issue)
+}
+
 type issueParent struct {
 	Number int
 	URL    string
@@ -205,7 +209,7 @@ func (target runTarget) prepareRun(ctx context.Context, inv invocation, out *ter
 	if err := fetchBranch(ctx, root, branch); err != nil {
 		return run, err
 	}
-	folder := filepath.Join(root+"-worktrees", issue)
+	folder := issueWorktrees(root, issue)
 	worktree := filepath.Join(folder, branch)
 	if _, err := os.Stat(worktree); errors.Is(err, os.ErrNotExist) {
 		_, err := command(ctx, root, "git", "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
