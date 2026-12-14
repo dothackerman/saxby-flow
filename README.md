@@ -96,7 +96,7 @@ For a fresh `ticket` or `spec` start, sxf checks that the issue is open and read
 - Use `sxf spec` for an issue with any sub-issues, even if all its sub-issues are closed or the issue itself has a parent.
 - Use `sxf ticket` for an issue with no sub-issues. If the ticket has a parent, sxf identifies the parent in a warning and runs the ticket individually without prompting.
 
-If the selected workflow does not match the issue, sxf stops and prints the command to use. If the relationship lookup fails, sxf stops and reports the error.
+If the selected workflow does not match the issue, sxf stops and prints the command to use, keeping any `--adopt` and `--resume <phase>` options you supplied. Check that the named phase exists in the suggested workflow. If the relationship lookup fails, sxf stops and reports the error.
 
 ## What it does on its own
 

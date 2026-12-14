@@ -68,7 +68,17 @@ func (r githubRepo) branch(ctx context.Context, issue, issueID string) (runBranc
 	return head, err
 }
 
-func (r githubRepo) checkWorkflow(ctx context.Context, inv invocation, issueID string, out *terminalOutput) error {
+type issueParent struct {
+	Number int
+	URL    string
+}
+
+type issueRelationships struct {
+	parent       *issueParent
+	hasSubIssues bool
+}
+
+func (r githubRepo) issueRelationships(ctx context.Context, issueNumber, issueID string) (issueRelationships, error) {
 	const query = `query($issueID: ID!) {
 		node(id: $issueID) {
 			... on Issue {
@@ -79,11 +89,11 @@ func (r githubRepo) checkWorkflow(ctx context.Context, inv invocation, issueID s
 	}`
 	project, err := url.Parse(r.URL)
 	if err != nil || project.Hostname() == "" {
-		return fmt.Errorf("cannot look up GitHub relationships for issue #%s: invalid repository URL %q", inv.Issue, r.URL)
+		return issueRelationships{}, fmt.Errorf("cannot look up GitHub relationships for issue #%s: invalid repository URL %q", issueNumber, r.URL)
 	}
 	result, err := command(ctx, r.Dir, "gh", "api", "graphql", "--hostname", project.Hostname(), "-f", "query="+query, "-f", "issueID="+issueID)
 	if err != nil {
-		return fmt.Errorf("cannot look up GitHub relationships for issue #%s: %w", inv.Issue, err)
+		return issueRelationships{}, fmt.Errorf("cannot look up GitHub relationships for issue #%s: %w", issueNumber, err)
 	}
 	var relationships struct {
 		Data struct {
@@ -94,87 +104,90 @@ func (r githubRepo) checkWorkflow(ctx context.Context, inv invocation, issueID s
 		}
 	}
 	if err := json.Unmarshal([]byte(result), &relationships); err != nil {
-		return fmt.Errorf("cannot read GitHub relationships for issue #%s: %w", inv.Issue, err)
+		return issueRelationships{}, fmt.Errorf("cannot read GitHub relationships for issue #%s: %w", issueNumber, err)
 	}
 	issue := relationships.Data.Node
 	if len(issue.Parent) == 0 || issue.SubIssues.TotalCount == nil || *issue.SubIssues.TotalCount < 0 {
-		return fmt.Errorf("GitHub returned incomplete relationships for issue #%s", inv.Issue)
+		return issueRelationships{}, fmt.Errorf("GitHub returned incomplete relationships for issue #%s", issueNumber)
 	}
-	var parent *struct {
-		Number int
-		URL    string
-	}
+	var parent *issueParent
 	if err := json.Unmarshal(issue.Parent, &parent); err != nil {
-		return fmt.Errorf("cannot read GitHub parent for issue #%s: %w", inv.Issue, err)
+		return issueRelationships{}, fmt.Errorf("cannot read GitHub parent for issue #%s: %w", issueNumber, err)
 	}
 	if parent != nil && (parent.Number <= 0 || parent.URL == "") {
-		return fmt.Errorf("GitHub returned an incomplete parent for issue #%s", inv.Issue)
+		return issueRelationships{}, fmt.Errorf("GitHub returned an incomplete parent for issue #%s", issueNumber)
 	}
-	hasSubIssues := *issue.SubIssues.TotalCount > 0
-	switch {
-	case inv.Kind == "ticket" && hasSubIssues:
-		return fmt.Errorf("issue #%s has sub-issues. Use sxf spec %s", inv.Issue, inv.Issue)
-	case inv.Kind == "spec" && !hasSubIssues:
-		return fmt.Errorf("issue #%s has no sub-issues. Use sxf ticket %s", inv.Issue, inv.Issue)
-	case inv.Kind == "ticket" && parent != nil:
-		out.plainError(fmt.Errorf("WARNING: issue #%s has parent issue #%d (%s). This ticket will run individually", inv.Issue, parent.Number, parent.URL))
-	}
-	return nil
+	return issueRelationships{parent: parent, hasSubIssues: *issue.SubIssues.TotalCount > 0}, nil
 }
 
-func prepareRun(ctx context.Context, root string, inv invocation, recordedResume bool, out *terminalOutput) (runInfo, error) {
-	var run runInfo
+type runTarget struct {
+	repo          githubRepo
+	issueID, base string
+}
+
+func readRunTarget(ctx context.Context, root string, inv invocation, recordedResume bool, out *terminalOutput) (runTarget, error) {
 	issue := inv.Issue
 	out.say("run #%s: reading %s #%s and the repo on GitHub", issue, inv.Kind, issue)
 	if err := checkRoot(ctx, root); err != nil {
-		return run, err
+		return runTarget{}, err
 	}
 	remote, err := originURL(ctx, root)
 	if err != nil {
-		return run, err
+		return runTarget{}, err
 	}
 	repo := githubRepo{Dir: root, Remote: remote}
 	response, err := repo.gh(ctx, "issue", "view", issue, "--json", "id,state")
 	if err != nil {
-		return run, err
+		return runTarget{}, err
 	}
 	var item struct{ ID, State string }
 	if err := json.Unmarshal([]byte(response), &item); err != nil {
-		return run, err
+		return runTarget{}, err
 	}
 	if item.ID == "" {
-		return run, fmt.Errorf("GitHub returned no ID for issue #%s", issue)
+		return runTarget{}, fmt.Errorf("GitHub returned no ID for issue #%s", issue)
 	}
 	if item.State != "OPEN" {
-		return run, fmt.Errorf("issue #%s is %s", issue, strings.ToLower(item.State))
+		return runTarget{}, fmt.Errorf("issue #%s is %s", issue, strings.ToLower(item.State))
 	}
 	response, err = command(ctx, root, "gh", "repo", "view", remote, "--json", "defaultBranchRef,url")
 	if err != nil {
-		return run, err
+		return runTarget{}, err
 	}
 	var project struct {
 		URL              string
 		DefaultBranchRef struct{ Name string }
 	}
 	if err := json.Unmarshal([]byte(response), &project); err != nil {
-		return run, err
+		return runTarget{}, err
 	}
 	base := project.DefaultBranchRef.Name
 	if base == "" {
-		return run, fmt.Errorf("%s has no default branch on GitHub. Push a first commit to it, then start the run again", remote)
+		return runTarget{}, fmt.Errorf("%s has no default branch on GitHub. Push a first commit to it, then start the run again", remote)
 	}
 	repo.URL = project.URL
 	if !recordedResume {
-		if err := repo.checkWorkflow(ctx, inv, item.ID, out); err != nil {
-			return run, err
+		relationships, err := repo.issueRelationships(ctx, issue, item.ID)
+		if err != nil {
+			return runTarget{}, err
+		}
+		if err := inv.checkIssueRelationships(relationships, out); err != nil {
+			return runTarget{}, err
 		}
 	}
+	return runTarget{repo: repo, issueID: item.ID, base: base}, nil
+}
+
+func (target runTarget) prepareRun(ctx context.Context, inv invocation, out *terminalOutput) (runInfo, error) {
+	var run runInfo
+	repo, base := target.repo, target.base
+	root, issue := repo.Dir, inv.Issue
 	out.say("run #%s: checking that %s is pushed", issue, base)
 	if err := checkPushed(ctx, root, base); err != nil {
 		return run, err
 	}
 	out.say("run #%s: finding or creating the run branch on GitHub", issue)
-	found, err := repo.branch(ctx, issue, item.ID)
+	found, err := repo.branch(ctx, issue, target.issueID)
 	if err != nil {
 		return run, err
 	}

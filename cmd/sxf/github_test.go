@@ -19,7 +19,18 @@ func gitTest(t *testing.T, dir string, args ...string) string {
 	return s
 }
 
+const standaloneTicketResponse = `{"data":{"node":{"parent":null,"subIssues":{"totalCount":0}}}}`
+
 var ticket42 = invocation{Kind: "ticket", Issue: "42"}
+
+func prepareFreshRun(t *testing.T, root string, inv invocation) (runInfo, error) {
+	t.Helper()
+	target, err := readRunTarget(t.Context(), root, inv, false, discardOutput())
+	if err != nil {
+		return runInfo{}, err
+	}
+	return target.prepareRun(t.Context(), inv, discardOutput())
+}
 
 func TestPrepareRun(t *testing.T) {
 	temp := realTempDir(t)
@@ -32,14 +43,14 @@ func TestPrepareRun(t *testing.T) {
 	put(t, filepath.Join(temp, "gh"), `#!/bin/sh
 case "$1 $2" in
  'issue view') printf '{"id":"I_target","state":"%s"}\n' "${ISSUE_STATE:-OPEN}" ;;
- 'api graphql') echo '{"data":{"node":{"parent":null,"subIssues":{"totalCount":0}}}}' ;;
+ 'api graphql') echo '`+standaloneTicketResponse+`' ;;
  'repo view') echo '{"defaultBranchRef":{"name":"main"},"url":"https://github.com/owner/repo"}' ;;
  'pr list') case " $* " in *' --limit 1000 '*) echo '[{"headRefName":"fork-branch","isCrossRepository":true,"closingIssuesReferences":[{"id":"I_target","number":42}]},{"headRefName":"wrong-repo","closingIssuesReferences":[{"id":"I_elsewhere","number":42}]},{"headRefName":"feature/42","closingIssuesReferences":[{"id":"I_target","number":42}]}]' ;; *) exit 1;; esac ;;
  *) exit 1 ;;
 esac
 `, 0o755)
 	t.Setenv("PATH", temp+":"+os.Getenv("PATH"))
-	run, err := prepareRun(t.Context(), root, ticket42, false, discardOutput())
+	run, err := prepareFreshRun(t, root, ticket42)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,15 +68,15 @@ esac
 	if err := checkSkills(run.Worktree, phases); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareRun(t.Context(), root, ticket42, false, discardOutput()); err != nil {
+	if _, err := prepareFreshRun(t, root, ticket42); err != nil {
 		t.Fatalf("reuse worktree: %v", err)
 	}
 	gitTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "local")
-	if _, err := prepareRun(t.Context(), root, ticket42, false, discardOutput()); err == nil || !strings.Contains(err.Error(), "git push origin main") {
+	if _, err := prepareFreshRun(t, root, ticket42); err == nil || !strings.Contains(err.Error(), "git push origin main") {
 		t.Fatal(err)
 	}
 	t.Setenv("ISSUE_STATE", "CLOSED")
-	if _, err := prepareRun(t.Context(), root, ticket42, false, discardOutput()); err == nil || !strings.Contains(err.Error(), "closed") {
+	if _, err := prepareFreshRun(t, root, ticket42); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatal(err)
 	}
 }
@@ -94,21 +105,21 @@ func TestPrepareRunSingleBranchClone(t *testing.T) {
 			put(t, filepath.Join(temp, "gh"), `#!/bin/sh
 case "$1 $2" in
  'issue view') echo '{"id":"I_target","state":"OPEN"}' ;;
- 'api graphql') echo '{"data":{"node":{"parent":null,"subIssues":{"totalCount":0}}}}' ;;
+ 'api graphql') echo '`+standaloneTicketResponse+`' ;;
  'repo view') echo '{"defaultBranchRef":{"name":"main"},"url":"https://github.com/owner/repo"}' ;;
  'pr list') echo '[{"headRefName":"feature/42","closingIssuesReferences":[{"id":"I_target","number":42}]}]' ;;
  *) exit 1 ;;
 esac
 `, 0o755)
 			t.Setenv("PATH", temp+":"+os.Getenv("PATH"))
-			run, err := prepareRun(t.Context(), root, ticket42, false, discardOutput())
+			run, err := prepareFreshRun(t, root, ticket42)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if run.Branch != "feature/42" || run.BaseRef != base {
 				t.Fatalf("%+v", run)
 			}
-			if _, err := prepareRun(t.Context(), root, ticket42, false, discardOutput()); err != nil {
+			if _, err := prepareFreshRun(t, root, ticket42); err != nil {
 				t.Fatalf("reuse worktree: %v", err)
 			}
 		})
@@ -134,7 +145,7 @@ func TestPrepareRunUsesOtherWorkOnlyWithAdopt(t *testing.T) {
 	put(t, filepath.Join(temp, "gh"), `#!/bin/sh
 case "$1 $2" in
  'issue view') echo '{"id":"I_target","state":"OPEN"}' ;;
- 'api graphql') echo '{"data":{"node":{"parent":null,"subIssues":{"totalCount":0}}}}' ;;
+ 'api graphql') echo '`+standaloneTicketResponse+`' ;;
  'repo view') echo '{"defaultBranchRef":{"name":"main"},"url":"https://github.com/owner/repo"}' ;;
  'pr list') echo '[{"number":9,"author":{"login":"mallory"},"headRefName":"feature/42","closingIssuesReferences":[{"id":"I_target"}]}]' ;;
  *) exit 1 ;;
@@ -143,7 +154,7 @@ esac
 	t.Setenv("PATH", temp+":"+os.Getenv("PATH"))
 	worktree := root + "-worktrees/42/feature/42"
 
-	_, err := prepareRun(t.Context(), root, ticket42, false, discardOutput())
+	_, err := prepareFreshRun(t, root, ticket42)
 	for _, want := range []string{"the branch of pull request #9 by mallory", "(commits: 1)", "git log origin/main..origin/feature/42", "sxf ticket 42 --adopt"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("want %q in: %v", want, err)
@@ -158,14 +169,14 @@ esac
 
 	adopt := ticket42
 	adopt.Adopt = true
-	run, err := prepareRun(t.Context(), root, adopt, false, discardOutput())
+	run, err := prepareFreshRun(t, root, adopt)
 	if err != nil || run.Worktree != worktree || gitTest(t, worktree, "rev-parse", "HEAD") != theirs {
 		t.Fatalf("%+v, %v", run, err)
 	}
 
 	commit(peer, "later")
 	gitTest(t, peer, "push", "origin", "HEAD:refs/heads/feature/42")
-	if _, err := prepareRun(t.Context(), root, ticket42, false, discardOutput()); err != nil {
+	if _, err := prepareFreshRun(t, root, ticket42); err != nil {
 		t.Fatalf("reuse the run worktree without --adopt: %v", err)
 	}
 	if got := gitTest(t, worktree, "rev-parse", "HEAD"); got != theirs {
@@ -226,7 +237,7 @@ esac
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = prepareRun(t.Context(), root, ticket42, false, newOutput(file, io.Discard, time.Now))
+		_, err = readRunTarget(t.Context(), root, ticket42, false, newOutput(file, io.Discard, time.Now))
 		if closeErr := file.Close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}
