@@ -1,0 +1,162 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const (
+	historicalResumeRelease = "v0.4.0"
+	upgradedResumeRelease   = "v0.5.0"
+)
+
+func buildUpgradeResumeReleases(t *testing.T) string {
+	t.Helper()
+	releases := realTempDir(t)
+	tag := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "--quiet", "refs/tags/"+historicalResumeRelease)
+	oldSource := "."
+	if err := tag.Run(); err == nil {
+		archive := exec.CommandContext(t.Context(), "git", "archive", "refs/tags/"+historicalResumeRelease, "go.mod", "assets", "cmd/sxf")
+		archive.Dir = "../.."
+		data, err := archive.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := t.TempDir()
+		extract := exec.CommandContext(t.Context(), "tar", "-xf", "-", "-C", source)
+		extract.Stdin = bytes.NewReader(data)
+		if out, err := extract.CombinedOutput(); err != nil {
+			t.Fatalf("extract %s: %v\n%s", historicalResumeRelease, err, out)
+		}
+		oldSource = filepath.Join(source, "cmd/sxf")
+	} else {
+		t.Logf("building a versioned executable for %s in this shallow or source-only checkout", historicalResumeRelease)
+	}
+	for _, release := range []struct{ tag, source string }{
+		{historicalResumeRelease, oldSource},
+		{upgradedResumeRelease, "."},
+	} {
+		cmd := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-ldflags=-X main.version="+release.tag, "-o", filepath.Join(releases, release.tag), ".")
+		cmd.Dir = release.source
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", release.tag, err, out)
+		}
+	}
+	return releases
+}
+
+func TestPublishedInstallerUpgradesV040AndResumesRecordedRun(t *testing.T) {
+	r := newResumeCLIWithReleases(t, buildUpgradeResumeReleases(t), historicalResumeRelease, upgradedResumeRelease)
+	shared := filepath.Join(r.home, ".local/bin/sxf")
+	if err := os.MkdirAll(filepath.Dir(shared), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(r.v1, shared); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"claude", "codex"} {
+		put(t, filepath.Join(r.bin, tool), "#!/bin/sh\nexit 1\n", 0o755)
+	}
+	r.extra = []string{"SXF_TEST_LATEST_RELEASE=" + upgradedResumeRelease}
+	r.git(filepath.Dir(r.root), "clone", "origin", "second")
+	second := filepath.Join(filepath.Dir(r.root), "second")
+
+	recordedFolder, currentFolder := realTempDir(t), realTempDir(t)
+	runWorktrees := filepath.Dir(r.worktree)
+	data, err := os.ReadFile("testdata/resume/v0.4.0-ticket-7.json")
+	if err != nil {
+		t.Fatalf("read historical v0.4.0 ticket record: %v", err)
+	}
+	record := strings.NewReplacer(
+		`"@checkout@"`, strconv.Quote(r.root),
+		`"@checkout@-worktrees/7"`, strconv.Quote(runWorktrees),
+		`"@recorded-folder@"`, strconv.Quote(recordedFolder),
+	).Replace(string(data))
+	put(t, filepath.Join(r.root, ".sxf/runs/ticket-7.json"), record, 0o600)
+	r.git(r.root, "worktree", "add", "-qb", "issue-7", r.worktree, "origin/issue-7")
+	const transcript = "0bb8a04e-322e-4686-8543-a12a645a2ab5"
+	r.hc.add(fakeTerm{
+		address: "t1", name: "run7-implement", cwd: r.worktree, state: "finished", reason: "stopped_by_restart",
+		argv: []string{
+			r.v1, "agent-env", "ORIGINAL_SCOPE", "--writable", filepath.Join(r.root, ".git"),
+			"--writable", runWorktrees, "--writable", recordedFolder, "--", "claude", "--permission-mode", "auto",
+			"--model", "claude-opus", "--effort", "high", "--disallowedTools", "Agent,Task,Workflow", "--session-id", transcript, "/sxf-implement",
+		},
+		labels: map[string]string{
+			"issue": "7", "lead": "true", "phase": "implement", "where": "#7 implement", "transcript": "claude:" + transcript,
+			"sxf-agent-id": "lead", "sxf-checkout": r.root, "sxf-kind": "ticket",
+			"sxf-run": "b21e64f6d764b715d9b763e67165de47", "sxf-attempt": "ec6afbb7695ade525ebb9b4ba640964c",
+		},
+	})
+	put(t, filepath.Join(r.root, ".sxf/config/ticket.md"), changedWorkflow, 0o644)
+	put(t, filepath.Join(r.root, ".sxf/config/access"), "[variables]\nCHANGED_SCOPE\n[folders]\n"+currentFolder+"\n", 0o644)
+
+	installer, err := filepath.Abs("../../install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := r.invoke(r.root, "sh", installer); err != nil {
+		t.Fatalf("upgrade with the published installer: %v\n%s", err, out)
+	}
+	for _, check := range []struct{ dir, version string }{
+		{r.home, upgradedResumeRelease},
+		{r.root, upgradedResumeRelease},
+		{second, historicalResumeRelease},
+	} {
+		if out, err := r.invoke(check.dir, shared, "--version"); err != nil || strings.TrimSpace(out) != check.version {
+			t.Fatalf("sxf --version in %s = %q, %v; want %s", check.dir, out, err, check.version)
+		}
+	}
+
+	run := func(args []string, expectedOutput ...string) [][]string {
+		t.Helper()
+		start := len(r.hc.runCommands())
+		out, err := r.invoke(r.root, shared, append([]string{"ticket", "7"}, args...)...)
+		if err != nil {
+			t.Fatalf("sxf ticket 7 %v: %v\n%s", args, err, out)
+		}
+		for _, want := range expectedOutput {
+			if !strings.Contains(out, want) {
+				t.Errorf("sxf ticket 7 %v missing %q in:\n%s", args, want, out)
+			}
+		}
+		commands := r.hc.runCommands()[start:]
+		if len(commands) != 2 {
+			t.Fatalf("sxf ticket 7 %v: expected two lead launches, got %q", args, commands)
+		}
+		return commands
+	}
+	checkScope := func(commands [][]string, release, variable, folder string) {
+		t.Helper()
+		want := []string{
+			release, "agent-env", variable, "--writable", filepath.Join(r.root, ".git"),
+			"--writable", runWorktrees, "--writable", folder, "--",
+		}
+		for _, command := range commands {
+			if len(command) < len(want) || !slices.Equal(command[:len(want)], want) {
+				t.Errorf("launch has incorrect release or access scope: %q; want prefix %q", command, want)
+			}
+		}
+	}
+	const versionNotice = "run uses recorded sxf version v0.4.0; checkout pins v0.5.0"
+	r.hc.expect(startsIdle("t2"), turnEnds("t2", "done").label("verdict", "done"), turnEnds("t3", "done").label("verdict", "done"))
+	continued := run([]string{"--resume"}, versionNotice, "lead=opus:high, reviewer=gpt-old:high")
+	checkScope(continued, r.v1, "ORIGINAL_SCOPE", recordedFolder)
+	if i := slices.Index(continued[0], "--resume"); i < 0 || i+1 == len(continued[0]) || continued[0][i+1] != transcript {
+		t.Errorf("plain resume did not revive the recorded lead transcript: %q", continued[0])
+	}
+
+	r.hc.expect(turnEnds("t4", "done").label("verdict", "done"), turnEnds("t5", "done").label("verdict", "done"))
+	restarted := run([]string{"--resume", "implement"}, versionNotice, "lead=opus:low, reviewer=gpt-new:low")
+	checkScope(restarted, r.v1, "ORIGINAL_SCOPE", recordedFolder)
+
+	r.hc.expect(turnEnds("t6", "done").label("verdict", "done"), turnEnds("t7", "done").label("verdict", "done"))
+	fresh := run(nil, "lead=opus:low, reviewer=gpt-new:low")
+	checkScope(fresh, r.v2, "CHANGED_SCOPE", currentFolder)
+}
