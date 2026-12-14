@@ -963,6 +963,7 @@ func TestStoppedBeforeAgents(t *testing.T) {
 func TestRunStoppedBeforeAnyAgent(t *testing.T) {
 	bin := t.TempDir()
 	put(t, filepath.Join(bin, "git"), "#!/bin/sh\nkill -INT $$\n", 0o755)
+	t.Setenv("SXF_TEST_HC_SOCKET", newFakeHC(t).serveCLI(t, bin))
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	root := t.TempDir()
 	put(t, filepath.Join(root, ".sxf/config/ticket.md"), "## implement\nskill: sxf-implement\nlead: opus:high\n", 0o644)

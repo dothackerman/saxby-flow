@@ -192,6 +192,10 @@ func selectRelease(args []string) error {
 	if err != nil {
 		return err
 	}
+	current, err = filepath.EvalSymlinks(current)
+	if err != nil {
+		return err
+	}
 	selected, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
