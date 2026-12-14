@@ -49,7 +49,7 @@ A name that identifies a **Sub-agent** within its **Phase**, even after a **Revi
 _Avoid_: Terminal address
 
 **Parent**:
-The **Agent** that directly delegated a task to a **Sub-agent**. A depth-1 sub-agent is the parent of any depth-2 sub-agent it starts.
+The **Agent** that directly delegated a task to a **Sub-agent**. A depth-1 sub-agent remains the parent of a depth-2 sub-agent even when the **Lead agent** contacts it directly.
 
 **Role**:
 A kind of work for which a **Phase** fixes the model and thinking effort.
@@ -60,7 +60,10 @@ A skill that comes with sxf. Every install puts it into the repository again and
 _Avoid_: Bundled skill, default skill, upstream skill
 
 **Report**:
-An **Agent**'s statement that its work is done or blocked, with a reason when blocked. A **Sub-agent** reports to its immediate parent and may include its findings.
+An **Agent**'s statement that its work is done or blocked, with a reason when blocked. A **Sub-agent** may include its findings in the report.
+
+**Follow-up assignment**:
+Further work a **Parent** gives an existing **Sub-agent**. A question or progress update leaves the current assignment unchanged.
 
 **Phase verdict**:
 The **Report** a **Lead agent** makes about how its **Phase** ended. A **Phase** with no phase verdict is not done.
@@ -83,6 +86,12 @@ A development tool that sxf can find in a repository and whose folders sxf can f
 _Avoid_: Preset, tool profile, supported tool
 
 ### Stopping and coming back
+
+**Stopped sub-agent**:
+A **Sub-agent** whose current assignment was deliberately cancelled, along with any work it delegated. Its **Parent** can give it a new assignment, but a **Resume** leaves the cancelled work stopped.
+
+**Removed sub-agent**:
+A failed **Sub-agent** that no longer participates in the **Phase**. Its history remains available under its original **Sub-agent name**.
 
 **Resume**:
 Taking up a stopped **Run** where it stopped, whether or not the machine restarted in between.
