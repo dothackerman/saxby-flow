@@ -18,16 +18,6 @@ const (
 	codexRootsKey          = "sandbox_workspace_write.writable_roots="
 )
 
-func (m model) command() []string {
-	switch m.Harness {
-	case "pi":
-		return []string{"pi", "--provider", m.Provider, "--model", m.Name, "--thinking", m.Effort, "--approve"}
-	case "codex":
-		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false"}
-	}
-	return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort, "--disallowedTools", "Agent,Task,Workflow"}
-}
-
 type codexRoots []string
 
 func (roots codexRoots) option() string {
@@ -42,22 +32,12 @@ func (roots codexRoots) resolvesTo(dir string) bool {
 	})
 }
 
-func (m model) skillPrompt(skill, request string) string {
-	switch m.Harness {
-	case "pi":
-		return "/skill:" + skill + " \n\n" + request
-	case "codex":
-		return "$" + skill + "\n\n" + request
-	}
-	return "/" + skill + "\n\n" + request
-}
-
 func (m model) withTranscript(command []string, labels map[string]string) []string {
 	if m.Harness == "codex" {
 		return command
 	}
-	id := newUUID()
-	labels[labelTranscript] = m.Harness + ":" + id
+	id, label := newTranscript(m.Harness + ":")
+	labels[labelTranscript] = label
 	return append(command, "--session-id", id)
 }
 
@@ -84,15 +64,20 @@ type option struct {
 }
 
 type harness struct {
-	program, transcriptPrefix string
-	options                   map[string]option
-	resume                    func(command []string, id string) (head, rest []string, ok bool)
+	skillDirs []string
+	skillCall string
+	command   func(model) []string
+	options   map[string]option
+	resume    func(command []string, id string) (head, rest []string, ok bool)
 }
 
-var harnesses = []harness{
-	{
-		program:          "claude",
-		transcriptPrefix: claudeTranscriptPrefix,
+var harnesses = map[string]harness{
+	"claude": {
+		skillDirs: []string{".claude"},
+		skillCall: "/%s",
+		command: func(m model) []string {
+			return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort, "--disallowedTools", "Agent,Task,Workflow"}
+		},
 		options: map[string]option{
 			"--permission-mode": {words: 2, keep: true},
 			"--model":           {words: 2, keep: true},
@@ -108,9 +93,12 @@ var harnesses = []harness{
 			return []string{command[0], "--resume", id}, command[1:], true
 		},
 	},
-	{
-		program:          "codex",
-		transcriptPrefix: codexTranscriptPrefix,
+	"codex": {
+		skillDirs: []string{".agents"},
+		skillCall: "$%s",
+		command: func(m model) []string {
+			return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false"}
+		},
 		options: map[string]option{
 			"--no-daemon":      {words: 1, keep: true},
 			"--approve-for-me": {words: 1, keep: true},
@@ -130,9 +118,12 @@ var harnesses = []harness{
 			return []string{command[0], "resume", id}, rest, true
 		},
 	},
-	{
-		program:          "pi",
-		transcriptPrefix: piTranscriptPrefix,
+	"pi": {
+		skillDirs: []string{".agents", ".pi"},
+		skillCall: "/skill:%s ",
+		command: func(m model) []string {
+			return []string{"pi", "--provider", m.Provider, "--model", m.Name, "--thinking", m.Effort, "--approve"}
+		},
 		options: map[string]option{
 			"--provider":   {words: 2, keep: true},
 			"--model":      {words: 2, keep: true},
@@ -162,22 +153,21 @@ func resumeCommand(recorded []string, transcript string) ([]string, error) {
 		return nil, unknown
 	}
 	command := recorded[separator+1:]
-	for _, h := range harnesses {
-		id, ours := strings.CutPrefix(transcript, h.transcriptPrefix)
-		if !ours || filepath.Base(command[0]) != h.program {
-			continue
-		}
-		head, rest, ok := h.resume(command, id)
-		if !ok {
-			return nil, unknown
-		}
-		kept, ok := keptOptions(rest, h.options)
-		if !ok {
-			return nil, unknown
-		}
-		return slices.Concat(recorded[:separator+1], head, kept), nil
+	program := filepath.Base(command[0])
+	h, known := harnesses[program]
+	id, ours := strings.CutPrefix(transcript, program+":")
+	if !known || !ours {
+		return nil, unknown
 	}
-	return nil, unknown
+	head, rest, ok := h.resume(command, id)
+	if !ok {
+		return nil, unknown
+	}
+	kept, ok := keptOptions(rest, h.options)
+	if !ok {
+		return nil, unknown
+	}
+	return slices.Concat(recorded[:separator+1], head, kept), nil
 }
 
 func keptOptions(args []string, options map[string]option) ([]string, bool) {
@@ -217,12 +207,13 @@ func namedSessionCommand(command []string, transcriptID, name string) []string {
 	return append(started, command[1:]...)
 }
 
-func newUUID() string {
+func newTranscript(prefix string) (id, label string) {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+	id = fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+	return id, prefix + id
 }
 
 func launchCommand(ctx context.Context, hc hcClient, out *terminalOutput, address string, command, env []string) []string {
@@ -257,12 +248,12 @@ func launchCommand(ctx context.Context, hc hcClient, out *terminalOutput, addres
 	if explicit {
 		return namedSessionCommand(command, "", term.Name)
 	}
-	if id, labelled := strings.CutPrefix(term.Labels[labelTranscript], prefix); labelled && id != "" {
+	if id, labelled := strings.CutPrefix(term.Labels[labelTranscript], prefix); labelled && (id != "" || prefix == claudeTranscriptPrefix) {
 		return namedSessionCommand(command, id, term.Name)
 	}
-	id := newUUID()
+	id, label := newTranscript(prefix)
 	if address != "" {
-		writeTranscriptLabel(ctx, hc, out, address, prefix+id)
+		writeTranscriptLabel(ctx, hc, out, address, label)
 	}
 	return namedSessionCommand(command, id, term.Name)
 }

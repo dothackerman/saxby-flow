@@ -117,110 +117,121 @@ func TestDelegationReadinessAndUncertainDelivery(t *testing.T) {
 	})
 }
 
-func TestBuiltCLIDelegatesAcrossHarnessesInTicketWorktree(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		lead, sub string
-		program   string
-	}{
-		{"codex-to-claude", "gpt-lead:high", "opus-5.5:medium", "claude"},
-		{"claude-to-codex", "opus-5.5:high", "gpt-review:medium", "codex"},
-		{"codex-to-pi", "gpt-lead:high", "pi:github-copilot:gemini-4-neon:medium", "pi"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := realTempDir(t)
-			root := filepath.Join(dir, "repository with spaces")
-			gitTest(t, dir, "init", "-q", root)
-			gitTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
-			worktrees := filepath.Join(root+"-worktrees", "7")
-			runDir, ticketDir := filepath.Join(worktrees, "run"), filepath.Join(worktrees, "ticket with spaces")
-			gitTest(t, root, "worktree", "add", "--detach", runDir)
-			gitTest(t, root, "worktree", "add", "--detach", ticketDir)
-			if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			cache := filepath.Join(dir, "tool-cache")
-			phases, err := parseConfig("## review\nskill: review\nlead: " + tc.lead + "\nreviewer: " + tc.sub + "\n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", EnvNames: []string{"ALLOWED"}, WritableFolders: []string{worktrees, cache}, Phase: phases[0], Attempt: "fedcba9876543210fedcba9876543210"}
-			if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
-				t.Fatal(err)
-			}
-			binary := filepath.Join(dir, "sxf")
-			buildSxf(t, binary)
-			hc, socket := serveAgentCLI(t, dir, record, runDir)
-			hc.expect(startsIdle("t1"))
-			put(t, filepath.Join(dir, tc.program), "#!/bin/sh\nprintf '%s\\0' \"$ALLOWED\" \"${SECRET-unset}\" \"$@\"\n", 0o755)
-			callArgs := []string{"agent", "start", "--role", "reviewer", "--cwd", ticketDir}
-			task := "review changes"
-			if tc.program == "codex" {
-				callArgs = append(callArgs, "--stdin")
-				task += "\nwith coverage"
-			} else {
-				callArgs = append(callArgs, task)
-			}
-			cmd := exec.CommandContext(t.Context(), binary, callArgs...)
-			if tc.program == "codex" {
-				cmd.Stdin = strings.NewReader(task)
-			}
-			cmd.Dir = runDir
-			cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "HOME=" + dir, "SXF_TEST_HC_SOCKET=" + socket, "GORACE=atexit_sleep_ms=0", "HC_TERMINAL_ID=lead"}
-			output, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("delegate: %s %v", output, err)
-			}
-			commands := hc.runCommands()
-			if len(commands) != 1 || len(commands[0]) == 0 {
-				t.Fatalf("launches = %q", commands)
-			}
-			launcher := commands[0]
-			if launcher[0] != binary {
-				t.Fatalf("run executable = %q", launcher[0])
-			}
-			separator := slices.Index(launcher, "--")
-			if separator < 0 || separator+1 >= len(launcher) || launcher[separator+1] != tc.program {
-				t.Fatalf("expected %s through the launcher, got %q", tc.program, launcher)
-			}
-			run := exec.CommandContext(t.Context(), launcher[0], launcher[1:]...)
-			run.Dir = ticketDir
-			run.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "ALLOWED=value", "SECRET=hidden"}
-			output, err = run.CombinedOutput()
-			if err != nil {
-				t.Fatalf("launcher: %s %v", output, err)
-			}
-			got := strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00")
-			if len(got) < 3 || got[0] != "value" || got[1] != "unset" {
-				t.Fatalf("harness environment = %q", got)
-			}
-			joined := strings.Join(got[2:], "\x00")
-			switch tc.program {
-			case "codex":
-				if !strings.Contains(joined, "features.multi_agent=false") || !strings.Contains(joined, "features.multi_agent_v2=false") || !strings.Contains(joined, "agents.enabled=false") {
-					t.Fatalf("native Codex delegation remains enabled: %q", got)
-				}
-				ticketGit := strings.TrimSpace(gitTest(t, ticketDir, "rev-parse", "--path-format=absolute", "--git-dir"))
-				roots, _ := json.Marshal([]string{filepath.Join(root, ".git"), cache, ticketGit})
-				if !strings.Contains(joined, "sandbox_workspace_write.writable_roots="+string(roots)) || !strings.Contains(joined, "gpt-review") {
-					t.Fatalf("codex args = %q", got)
-				}
-			case "claude":
-				if strings.Contains(joined, cache) || strings.Contains(joined, "writable_roots") || !strings.Contains(joined, "claude-opus-5-5") || !strings.Contains(joined, "medium") || !strings.Contains(joined, "--disallowedTools\x00Agent,Task,Workflow") {
-					t.Fatalf("claude args = %q", got)
-				}
-			case "pi":
-				id, labelled := strings.CutPrefix(hc.term("t1").labels["transcript"], "pi:")
-				want := []string{"--provider", "github-copilot", "--model", "gemini-4-neon", "--thinking", "medium", "--approve", "--session-id", id}
-				if !labelled || id == "" || !slices.Equal(got[2:], want) {
-					t.Fatalf("Pi args = %q, transcript = %q", got[2:], hc.term("t1").labels["transcript"])
-				}
-			}
-			if sent := hc.sent("t1"); len(sent) != 1 || !strings.HasPrefix(sent[0], task+"\n\n") {
-				t.Fatalf("task = %q", sent)
-			}
-		})
+type delegationResult struct {
+	args                                 []string
+	gitDir, cache, ticketGit, transcript string
+}
+
+func delegateInTicketWorktree(t *testing.T, lead, sub, program string) delegationResult {
+	t.Helper()
+	dir := realTempDir(t)
+	root := filepath.Join(dir, "repository with spaces")
+	gitTest(t, dir, "init", "-q", root)
+	gitTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
+	worktrees := filepath.Join(root+"-worktrees", "7")
+	runDir, ticketDir := filepath.Join(worktrees, "run"), filepath.Join(worktrees, "ticket with spaces")
+	gitTest(t, root, "worktree", "add", "--detach", runDir)
+	gitTest(t, root, "worktree", "add", "--detach", ticketDir)
+	if err := os.MkdirAll(filepath.Join(root, ".sxf", "runs"), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	cache := filepath.Join(dir, "tool-cache")
+	phases, err := parseConfig("## review\nskill: review\nlead: " + lead + "\nreviewer: " + sub + "\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", EnvNames: []string{"ALLOWED"}, WritableFolders: []string{worktrees, cache}, Phase: phases[0], Attempt: "fedcba9876543210fedcba9876543210"}
+	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(dir, "sxf")
+	buildSxf(t, binary)
+	hc, socket := serveAgentCLI(t, dir, record, runDir)
+	hc.add(fakeTerm{address: "other", name: "reviewer"})
+	hc.expect(startsIdle("t1"))
+	put(t, filepath.Join(dir, program), "#!/bin/sh\nprintf '%s\\0' \"$ALLOWED\" \"${SECRET-unset}\" \"$@\"\n", 0o755)
+	callArgs := []string{"agent", "start", "--role", "reviewer", "--cwd", ticketDir}
+	task := "review changes"
+	if program == "codex" {
+		callArgs = append(callArgs, "--stdin")
+		task += "\nwith coverage"
+	} else {
+		callArgs = append(callArgs, task)
+	}
+	cmd := exec.CommandContext(t.Context(), binary, callArgs...)
+	if program == "codex" {
+		cmd.Stdin = strings.NewReader(task)
+	}
+	cmd.Dir = runDir
+	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "HOME=" + dir, "SXF_TEST_HC_SOCKET=" + socket, "GORACE=atexit_sleep_ms=0", "HC_TERMINAL_ID=lead"}
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("delegate: %s %v", output, err)
+	}
+	commands := hc.runCommands()
+	if len(commands) != 1 || len(commands[0]) == 0 {
+		t.Fatalf("launches = %q", commands)
+	}
+	launcher := commands[0]
+	if launcher[0] != binary {
+		t.Fatalf("run executable = %q", launcher[0])
+	}
+	separator := slices.Index(launcher, "--")
+	if separator < 0 || separator+1 >= len(launcher) || launcher[separator+1] != program {
+		t.Fatalf("expected %s through the launcher, got %q", program, launcher)
+	}
+	run := exec.CommandContext(t.Context(), launcher[0], launcher[1:]...)
+	run.Dir = ticketDir
+	run.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "ALLOWED=value", "SECRET=hidden"}
+	output, err = run.CombinedOutput()
+	if err != nil {
+		t.Fatalf("launcher: %s %v", output, err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00")
+	if len(got) < 3 || got[0] != "value" || got[1] != "unset" {
+		t.Fatalf("harness environment = %q", got)
+	}
+	if sent := hc.sent("t1"); len(sent) != 1 || !strings.HasPrefix(sent[0], task+"\n\n") {
+		t.Fatalf("task = %q", sent)
+	}
+	return delegationResult{
+		args: got[2:], gitDir: filepath.Join(root, ".git"), cache: cache,
+		ticketGit:  strings.TrimSpace(gitTest(t, ticketDir, "rev-parse", "--path-format=absolute", "--git-dir")),
+		transcript: hc.term("t1").labels["transcript"],
+	}
+}
+
+func TestBuiltCLIDelegatesAcrossHarnessesInTicketWorktree(t *testing.T) {
+	t.Run("codex-to-claude", func(t *testing.T) {
+		result := delegateInTicketWorktree(t, "gpt-lead:high", "opus-5.5:medium", "claude")
+		joined := strings.Join(result.args, "\x00")
+
+		if strings.Contains(joined, result.cache) || strings.Contains(joined, "writable_roots") || !strings.Contains(joined, "claude-opus-5-5") || !strings.Contains(joined, "medium") || !strings.Contains(joined, "--disallowedTools\x00Agent,Task,Workflow") {
+			t.Fatalf("claude args = %q", result.args)
+		}
+	})
+	t.Run("claude-to-codex", func(t *testing.T) {
+		result := delegateInTicketWorktree(t, "opus-5.5:high", "gpt-review:medium", "codex")
+		joined := strings.Join(result.args, "\x00")
+
+		if !strings.Contains(joined, "features.multi_agent=false") || !strings.Contains(joined, "features.multi_agent_v2=false") || !strings.Contains(joined, "agents.enabled=false") {
+			t.Fatalf("native Codex delegation remains enabled: %q", result.args)
+		}
+
+		roots, _ := json.Marshal([]string{result.gitDir, result.cache, result.ticketGit})
+		if !strings.Contains(joined, "sandbox_workspace_write.writable_roots="+string(roots)) || !strings.Contains(joined, "gpt-review") {
+			t.Fatalf("codex args = %q", result.args)
+		}
+	})
+	t.Run("codex-to-pi", func(t *testing.T) {
+		result := delegateInTicketWorktree(t, "gpt-lead:high", "pi:github-copilot:gemini-4-neon:medium", "pi")
+
+		id, labelled := strings.CutPrefix(result.transcript, "pi:")
+		want := []string{"--provider", "github-copilot", "--model", "gemini-4-neon", "--thinking", "medium", "--approve", "--session-id", id, "-n", "reviewer-2"}
+		if !labelled || id == "" || !slices.Equal(result.args, want) {
+			t.Fatalf("Pi args = %q, transcript = %q", result.args, result.transcript)
+		}
+	})
 }
 
 func TestTwoReviewersReportTheirOwnFindings(t *testing.T) {

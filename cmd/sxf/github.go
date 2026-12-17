@@ -303,16 +303,18 @@ func checkPushed(ctx context.Context, root, base string) error {
 
 func checkSkills(worktree string, phases []phase) error {
 	var missing []string
+phasesLoop:
 	for _, p := range phases {
-		tool := ".claude"
-		if p.Lead.Harness != "claude" {
-			tool = ".agents"
+		var paths []string
+		for _, dir := range harnesses[p.Lead.Harness].skillDirs {
+			path := filepath.Join(dir, "skills", p.Skill, "SKILL.md")
+			info, err := os.Stat(filepath.Join(worktree, path))
+			if filepath.Base(p.Skill) == p.Skill && p.Skill != ".." && err == nil && info.Mode().IsRegular() {
+				continue phasesLoop
+			}
+			paths = append(paths, path)
 		}
-		path := filepath.Join(tool, "skills", p.Skill, "SKILL.md")
-		info, err := os.Stat(filepath.Join(worktree, path))
-		if filepath.Base(p.Skill) != p.Skill || p.Skill == ".." || err != nil || !info.Mode().IsRegular() {
-			missing = append(missing, fmt.Sprintf("phase %s: %s", p.Name, path))
-		}
+		missing = append(missing, fmt.Sprintf("phase %s: %s", p.Name, strings.Join(paths, " or ")))
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("missing skills in %s:\n%s\nCommit and push the installed files, or update a run branch that predates the install", worktree, strings.Join(missing, "\n"))

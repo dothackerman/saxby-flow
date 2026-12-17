@@ -2,6 +2,7 @@ package main
 
 import (
 	"embed"
+	"fmt"
 	"regexp"
 	"strings"
 	"text/template"
@@ -28,7 +29,7 @@ func (run runInfo) agentCommand(m model, roots []string) []string {
 		args = append(args, "--writable", root)
 	}
 	args = append(args, "--")
-	return append(args, m.command()...)
+	return append(args, harnesses[m.Harness].command(m)...)
 }
 
 func (run runInfo) roleCommand(m model) []string {
@@ -60,5 +61,5 @@ func buildPrompt(p phase, run runInfo) (string, error) {
 	if err := instructions.ExecuteTemplate(&b, "every-lead.md", data); err != nil {
 		return "", err
 	}
-	return p.Lead.skillPrompt(p.Skill, strings.TrimSpace(b.String())), nil
+	return fmt.Sprintf(harnesses[p.Lead.Harness].skillCall, p.Skill) + "\n\n" + strings.TrimSpace(b.String()), nil
 }

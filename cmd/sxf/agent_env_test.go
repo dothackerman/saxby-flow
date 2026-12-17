@@ -373,33 +373,59 @@ func TestLauncherLeavesAResumedTranscriptAlone(t *testing.T) {
 	}
 }
 
-func TestLauncherStartsPiWithTranscriptAndName(t *testing.T) {
-	for _, existing := range []string{"", "pi:0b9e2c1a-3f4d-4e5a-9b6c-7d8e9f0a1b2c"} {
+func sessionLauncher(t *testing.T, program string) func(string, []string) ([]string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "sxf")
+	buildSxf(t, binary)
+	put(t, filepath.Join(dir, program), "#!/bin/sh\nprintf '%s\\0' \"$@\"\n", 0o755)
+	return func(existing string, args []string) ([]string, string) {
+		t.Helper()
 		hc := newFakeHC(t)
 		hc.add(fakeTerm{address: "t2", name: "run7-reviewer", labels: map[string]string{"transcript": existing}})
-		command := []string{"/opt/pi", "--model", "qwen3:32b"}
+		bin := t.TempDir()
+		socket := hc.serveCLI(t, bin)
+		cmd := exec.CommandContext(t.Context(), binary, append([]string{"agent-env", "--", program}, args...)...)
+		cmd.Env = []string{"PATH=" + dir + ":" + bin + ":" + os.Getenv("PATH"), "HC_TERMINAL_ID=t2", "SXF_TEST_HC_SOCKET=" + socket, "GORACE=atexit_sleep_ms=0"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("launch Pi: %v, %s", err, out)
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), hc.term("t2").labels["transcript"]
+	}
+}
+
+func TestLauncherPreservesEmptyClaudeTranscript(t *testing.T) {
+	launch := sessionLauncher(t, "claude")
+	got, label := launch("claude:", []string{"prompt"})
+	if label != "claude:" || !slices.Equal(got, []string{"-n", "run7-reviewer", "prompt"}) {
+		t.Errorf("Claude command = %q, transcript = %q", got, label)
+	}
+}
+
+func TestLauncherStartsPiWithTranscriptAndName(t *testing.T) {
+	launch := sessionLauncher(t, "pi")
+	for _, existing := range []string{"", "pi:0b9e2c1a-3f4d-4e5a-9b6c-7d8e9f0a1b2c"} {
+		command := []string{"--model", "qwen3:32b"}
 		name := []string{"-n", "run7-reviewer"}
 		if existing != "" {
 			command = append(command, "--name=Custom")
 			name = nil
 		}
-		got := launchCommand(t.Context(), hc.client(), discardOutput(), "t2", command, nil)
-		label := hc.term("t2").labels["transcript"]
+		got, label := launch(existing, command)
 		id, labelled := strings.CutPrefix(label, "pi:")
 		if !labelled || id == "" || (existing != "" && label != existing) {
 			t.Fatalf("transcript label = %q, existing label = %q", label, existing)
 		}
-		want := slices.Concat([]string{"/opt/pi", "--session-id", id}, name, command[1:])
+		want := slices.Concat([]string{"--session-id", id}, name, command)
 		if !slices.Equal(got, want) {
 			t.Errorf("command = %q, want %q", got, want)
-		}
-		if calls := hc.calls(); existing != "" && !slices.Equal(calls, []string{"hc get t2 --json"}) {
-			t.Errorf("calls = %q, want no label write", calls)
 		}
 	}
 }
 
 func TestLauncherLeavesExplicitPiSessionsAlone(t *testing.T) {
+	launch := sessionLauncher(t, "pi")
 	for _, selection := range [][]string{
 		{"--session-id", "abc"},
 		{"--session=abc"},
@@ -410,12 +436,9 @@ func TestLauncherLeavesExplicitPiSessionsAlone(t *testing.T) {
 		{"--fork", "abc"},
 		{"--no-session"},
 	} {
-		hc := newFakeHC(t)
-		hc.add(fakeTerm{address: "t2", name: "run7-reviewer"})
-		command := append([]string{"pi"}, selection...)
-		got := launchCommand(t.Context(), hc.client(), discardOutput(), "t2", command, nil)
-		if !slices.Equal(got, command) || len(hc.calls()) != 0 {
-			t.Errorf("explicit session %q: command = %q, herdr calls = %q", selection, got, hc.calls())
+		got, label := launch("", selection)
+		if !slices.Equal(got, selection) || label != "" {
+			t.Errorf("explicit session %q: command = %q, transcript = %q", selection, got, label)
 		}
 	}
 }

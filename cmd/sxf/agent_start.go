@@ -178,12 +178,16 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	labels := map[string]string{"sxf-agent-id": id, "sxf-parent-id": parentID, "sxf-name": name, labelTask: taskPreparing, labelIssue: record.Issue, labelPhase: record.Phase.Name, labelWhere: "#" + record.Issue + " " + record.Phase.Name, labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": record.Checkout, "sxf-kind": record.Kind}
 	scope := record.accessScope()
 	run := runInfo{Executable: executable, EnvNames: scope.names, AccessFolders: scope.folders, GitDir: gitDir}
+	terminalName := nextName(name, all)
 	command := m.withTranscript(run.roleCommand(m), labels)
+	if m.Harness == "pi" {
+		command = append(command, "-n", terminalName)
+	}
 	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
 		return err
 	}
 	out.plain("Allocated sub-agent " + name)
-	address, err := hc.run(ctx, launch{name: nextName(name, all), cwd: cwd, parent: parent.Address, labels: labels, command: command})
+	address, err := hc.run(ctx, launch{name: terminalName, cwd: cwd, parent: parent.Address, labels: labels, command: command})
 	if err != nil {
 		return fmt.Errorf("sub-agent %s: assignment was not submitted. Terminal creation could not be confirmed: %w. Check sxf agent status before retrying", name, err)
 	}

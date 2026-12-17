@@ -57,12 +57,12 @@ esac
 	if run.Branch != "feature/42" || run.BaseRef != base || run.Worktrees != root+"-worktrees/42" || run.Worktree != root+"-worktrees/42/feature/42" {
 		t.Fatalf("%+v", run)
 	}
-	phases := []phase{{Name: "build", Skill: "impl", Lead: legacyModel("opus", "high")}, {Name: "review", Skill: "review", Lead: legacyModel("gpt-x", "low")}}
+	phases := []phase{{Name: "build", Skill: "impl", Lead: legacyModel("opus", "high")}, {Name: "review", Skill: "review", Lead: legacyModel("gpt-x", "low")}, {Name: "verify", Skill: "verify", Lead: model{Harness: "pi", Provider: "ollama", Name: "qwen3", Effort: "low"}}}
 	err = checkSkills(run.Worktree, phases)
-	if err == nil || !strings.Contains(err.Error(), ".claude/skills/impl") || !strings.Contains(err.Error(), ".agents/skills/review") {
+	if err == nil || !strings.Contains(err.Error(), ".claude/skills/impl") || !strings.Contains(err.Error(), ".agents/skills/review") || !strings.Contains(err.Error(), ".pi/skills/verify") {
 		t.Fatal(err)
 	}
-	for _, path := range []string{".claude/skills/impl/SKILL.md", ".agents/skills/review/SKILL.md"} {
+	for _, path := range []string{".claude/skills/impl/SKILL.md", ".agents/skills/review/SKILL.md", ".pi/skills/verify/SKILL.md"} {
 		put(t, filepath.Join(run.Worktree, path), "skill", 0o644)
 	}
 	if err := checkSkills(run.Worktree, phases); err != nil {

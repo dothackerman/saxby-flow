@@ -77,12 +77,14 @@ Use `sxf configure --no-input` to preview proposals or `sxf configure --yes` to 
 
 - `git`, and the GitHub CLI `gh`, logged in.
 - [herdr](https://herdr.dev) with its `hc` command. Agents run in herdr terminals, so you can watch them.
-- At least one of Claude Code (`claude`), Codex (`codex`), or Pi (`pi`) on `PATH`. Install each harness your phases use. Before the first run, open the repository once in each configured Claude Code or Codex harness to answer its trust question. For Pi, sxf passes `--approve` to load the repository’s Pi settings and extensions without prompting.
+- At least one of Claude Code (`claude`), Codex (`codex`), or Pi (`pi`) on `PATH`. Install each harness your phases use. Before the first run, open the repository once in each configured Claude Code or Codex harness to answer its trust question. For Pi, sxf passes `--approve` to load the repository’s Pi settings and extensions without prompting. Review those files before running Pi in a repository.
 - A repository on GitHub, with the work described in GitHub issues.
 
 saxby-flow runs on Linux amd64 and on macOS with Apple silicon or Intel.
 
 ## First run
+
+The shipped workflows use both Claude Code and Codex. If you have only Pi, change the leads and roles in `.sxf/config/ticket.md` and `.sxf/config/spec.md` to [Pi models](#choose-a-model) before your first run.
 
 Start a run from the checkout or a subfolder, in any terminal:
 
@@ -133,7 +135,7 @@ sxf adds no sandbox for Pi. If you use a devcontainer or a Pi sandbox extension,
 
 ## What a phase does
 
-Run `sxf agent --help` to see the commands available to your agent. Only the lead can see configured roles and use one to start a sub-agent, as in `sxf agent start --role reviewer "Review the changes"`. A lead can also start a sub-agent by supplying both `--model` and `--effort`. A first-level sub-agent must supply both flags to start a second-level sub-agent.
+Run `sxf agent --help` to see the commands available to your agent. Only the lead can see configured roles and use one to start a sub-agent, as in `sxf agent start --role reviewer "Review the changes"`. For Pi, configure a role and use `--role`. For Claude Code or Codex, a lead can also start a sub-agent by supplying both `--model` and `--effort`. A first-level sub-agent must supply both flags to start a second-level sub-agent.
 
 Tasks, reports, follow-ups and messages each accept up to 32,768 UTF-8 bytes. For a launch, `--name` and `--cwd` set the sub-agent's name and working folder. `--stdin` reads the text from standard input. Put `--` before a message that looks like an option, as in `sxf agent done -- --stdin`.
 
@@ -157,7 +159,7 @@ Use `sxf agent stop NAME` to cancel an assignment and its delegated work. The le
 
 Use `sxf agent remove NAME` to retire a confirmed failure after its delegated work is resolved. The lead can remove sub-agents at either depth, and first-level sub-agents can remove their own. If an investigator is still working, inspect it with `sxf agent read NAME` or cancel its assignment explicitly with `sxf agent stop NAME`. Use `status` and `wait` to see the removal and its evidence, and `read` to see the terminal history. Removed agents are excluded from assignments and resume. Their names stay reserved until a new phase attempt.
 
-The skill of a phase says what its lead agent does. sxf calls the skill with no argument and adds only the text that every lead agent gets: the issue, the run branch, the base ref, the worktrees folder, delegation through `sxf agent`, and the request for a phase verdict. For Pi, sxf calls the skill as `/skill:<name>`. To change what a phase does, edit its skill or name another one.
+The skill of a phase says what its lead agent does. sxf calls the skill with no argument and adds only the text that every lead agent gets: the issue, the run branch, the base ref, the worktrees folder, delegation through `sxf agent`, and the request for a phase verdict. For Pi, sxf looks for `<name>/SKILL.md` in `.agents/skills` or `.pi/skills` and calls the skill as `/skill:<name>`. To change what a phase does, edit its skill or name another one.
 
 A custom skill can delegate through `sxf agent` without configured roles by giving a model and effort. Remove instructions that build herdr commands, wait for readiness, pass terminal addresses, or teach reporting, because sxf does those steps. sxf disables native delegation for the Claude Code and Codex agents it starts or revives. Other sessions keep their settings.
 

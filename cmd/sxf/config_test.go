@@ -8,7 +8,14 @@ import (
 
 func TestPhaseOrderAndModels(t *testing.T) {
 	phases, err := parseConfig("Notes: here\n## first-1\nlead: opus:high\nskill: build\n    example: ignored\n\n## next\nskill: review\nlead: gpt-x:low\nreader: o3:medium\n")
-	want := []phase{{Name: "first-1", Skill: "build", Lead: legacyModel("opus", "high")}, {Name: "next", Skill: "review", Lead: legacyModel("gpt-x", "low"), Roles: []role{{"reader", legacyModel("o3", "medium")}}}}
+	want := []phase{
+		{Name: "first-1", Skill: "build", Lead: model{Name: "opus", Effort: "high", Harness: "claude"}},
+		{
+			Name: "next", Skill: "review",
+			Lead:  model{Name: "gpt-x", Effort: "low", Harness: "codex"},
+			Roles: []role{{Name: "reader", Model: model{Name: "o3", Effort: "medium", Harness: "codex"}}},
+		},
+	}
 	if err != nil || !reflect.DeepEqual(phases, want) {
 		t.Fatalf("got %+v, %v", phases, err)
 	}

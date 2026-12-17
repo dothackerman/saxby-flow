@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -205,10 +204,14 @@ func install(ctx context.Context, transaction checkoutTransaction, out *terminal
 	if _, err := exec.LookPath("hc"); err != nil {
 		checks = append(checks, errors.New("install hc and put it on PATH"))
 	}
-	if !slices.ContainsFunc([]string{"claude", "codex", "pi"}, func(harness string) bool {
-		_, err := exec.LookPath(harness)
-		return err == nil
-	}) {
+	foundHarness := false
+	for program := range harnesses {
+		if _, err := exec.LookPath(program); err == nil {
+			foundHarness = true
+			break
+		}
+	}
+	if !foundHarness {
 		checks = append(checks, errors.New("install at least one of claude, codex, or pi and put it on PATH"))
 	}
 	if err := errors.Join(checks...); err != nil {
