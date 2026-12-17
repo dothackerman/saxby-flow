@@ -60,5 +60,5 @@ func buildPrompt(p phase, run runInfo) (string, error) {
 	if err := instructions.ExecuteTemplate(&b, "every-lead.md", data); err != nil {
 		return "", err
 	}
-	return p.Lead.skillSigil() + p.Skill + "\n\n" + strings.TrimSpace(b.String()), nil
+	return p.Lead.skillPrompt(p.Skill, strings.TrimSpace(b.String())), nil
 }

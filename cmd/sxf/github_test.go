@@ -57,7 +57,7 @@ esac
 	if run.Branch != "feature/42" || run.BaseRef != base || run.Worktrees != root+"-worktrees/42" || run.Worktree != root+"-worktrees/42/feature/42" {
 		t.Fatalf("%+v", run)
 	}
-	phases := []phase{{Name: "build", Skill: "impl", Lead: model{"opus", "high"}}, {Name: "review", Skill: "review", Lead: model{"gpt-x", "low"}}}
+	phases := []phase{{Name: "build", Skill: "impl", Lead: legacyModel("opus", "high")}, {Name: "review", Skill: "review", Lead: legacyModel("gpt-x", "low")}}
 	err = checkSkills(run.Worktree, phases)
 	if err == nil || !strings.Contains(err.Error(), ".claude/skills/impl") || !strings.Contains(err.Error(), ".agents/skills/review") {
 		t.Fatal(err)

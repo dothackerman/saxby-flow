@@ -68,6 +68,49 @@ esac
 	finishes := func(address string) step {
 		return turnEnds(address, "done").label("verdict", "done")
 	}
+	t.Run("a Pi lead runs alongside a Codex phase", func(t *testing.T) {
+		config := filepath.Join(root, ".sxf/config/ticket.md")
+		original, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			put(t, config, string(original), 0o644)
+			_ = os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json"))
+		})
+		put(t, config, strings.Replace(string(original), "skill: sxf-implement\nlead: opus:high", "skill: sxf-code-review\nlead: pi:ollama:qwen3:32b:max", 1), 0o644)
+		hc := newFakeHC(t)
+		hc.expect(finishes("t1"), finishes("t2"))
+		var output bytes.Buffer
+		if err := runTicketTo(newOutput(&output, io.Discard, time.Now), hc); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(output.String(), "phase implement: skill=sxf-code-review, lead=pi:ollama:qwen3:32b:max") {
+			t.Errorf("phase settings = %s", &output)
+		}
+		commands := hc.runCommands()
+		if len(commands) != 2 {
+			t.Fatalf("launches = %q", commands)
+		}
+		id, labelled := strings.CutPrefix(hc.term("t1").labels["transcript"], "pi:")
+		if !labelled || id == "" {
+			t.Fatalf("transcript label = %q", hc.term("t1").labels["transcript"])
+		}
+		first := commands[0][slices.Index(commands[0], "--")+1:]
+		want := []string{"pi", "--provider", "ollama", "--model", "qwen3:32b", "--thinking", "max", "--approve", "--session-id", id}
+		if len(first) != len(want)+1 || !slices.Equal(first[:len(want)], want) {
+			t.Fatalf("Pi command = %q, want %q followed by the lead prompt", first, want)
+		}
+		for _, part := range []string{"/skill:sxf-code-review \n\n", "sxf agent start", "sxf agent done", "sxf agent blocked"} {
+			if !strings.Contains(first[len(want)], part) {
+				t.Errorf("lead prompt is missing %q", part)
+			}
+		}
+		second := commands[1][slices.Index(commands[1], "--")+1:]
+		if len(second) == 0 || second[0] != "codex" {
+			t.Errorf("second phase command = %q", second)
+		}
+	})
 	t.Run("a second supervisor cannot start the same work item", func(t *testing.T) {
 		hc := newFakeHC(t)
 		hc.expect(finishes("t1"), finishes("t2"))

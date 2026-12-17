@@ -4,6 +4,10 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- Use `pi:<provider>:<model>:<effort>` to run phase leads and sub-agents in Pi. `--resume` revives lost Pi agents from their transcripts. The installer requires `hc` and at least one of Claude Code, Codex, or Pi. ([#116](https://github.com/dothackerman/saxby-flow/issues/116))
+
 ## [0.4.1] - 2026-12-14
 
 ### Added

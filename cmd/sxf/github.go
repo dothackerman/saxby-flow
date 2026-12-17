@@ -305,7 +305,7 @@ func checkSkills(worktree string, phases []phase) error {
 	var missing []string
 	for _, p := range phases {
 		tool := ".claude"
-		if codexModel.MatchString(p.Lead.Name) {
+		if p.Lead.Harness != "claude" {
 			tool = ".agents"
 		}
 		path := filepath.Join(tool, "skills", p.Skill, "SKILL.md")

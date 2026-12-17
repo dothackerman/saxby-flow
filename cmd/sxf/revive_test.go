@@ -460,6 +460,42 @@ func TestResumeRevivesALostCodexLeadAgentAndItsSubAgent(t *testing.T) {
 	}
 }
 
+func TestResumeRevivesALostPiLeadAgentAndItsSubAgent(t *testing.T) {
+	l := newLostRun(t)
+	const leadID = "55555555-5555-4555-8555-555555555555"
+	const subID = "66666666-6666-4666-8666-666666666666"
+	launcher := []string{"/repo/sxf", "agent-env", "GOFLAGS", "--", "pi"}
+	leadFlags := []string{"--provider", "ollama", "--model", "qwen3:32b", "--thinking", "max", "--approve"}
+	subFlags := []string{"--provider=github-copilot", "--model", "gemini-4-neon", "--thinking", "medium", "--approve"}
+	l.hc.add(fakeTerm{
+		address: "lead", name: "run7-review", cwd: l.run.Worktree, createdMS: 20,
+		argv:   slices.Concat(launcher, leadFlags, []string{"--session-id", leadID, "/skill:sxf-code-review Review the changes"}),
+		labels: map[string]string{"issue": "7", "phase": "review", "lead": "true", "transcript": "pi:" + leadID},
+	})
+	l.hc.add(fakeTerm{
+		address: "sub", parent: "lead", name: "run7-reviewer", cwd: l.run.Worktree,
+		argv:   slices.Concat(launcher, []string{"--session-id=" + subID, "-n", "run7-reviewer"}, subFlags),
+		labels: map[string]string{"interrupted": "ready", "transcript": "pi:" + subID},
+	})
+	l.hc.stopHerdr("stopped_by_restart")
+	l.hc.expect(startsIdle("t4"), startsIdle("t5"), turnEnds("t4", "done").label("verdict", "done"))
+	if err := l.resume(t); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		slices.Concat(launcher, []string{"--session-id", leadID}, leadFlags),
+		slices.Concat(launcher, []string{"--session-id", subID}, subFlags),
+	}
+	if got := l.hc.runCommands(); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("started %q, want %q", got, want)
+	}
+	for _, address := range []string{"t4", "t5"} {
+		if got := l.hc.sent(address); !slices.Equal(got, []string{resumeMessage}) {
+			t.Errorf("messages to revived agent %s = %q", address, got)
+		}
+	}
+}
+
 func TestResumeRevivesCodexGrandchildUnderItsParent(t *testing.T) {
 	l := newLostRun(t)
 	const thirdTranscript = "codex:01a2560f-3c43-7a13-84ce-ffd5ac960933"

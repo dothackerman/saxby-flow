@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -201,10 +202,14 @@ func install(ctx context.Context, transaction checkoutTransaction, out *terminal
 	if err != nil {
 		checks = append(checks, errors.New("set origin to a GitHub remote that your gh account can reach"))
 	}
-	for _, tool := range []string{"hc", "claude", "codex"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			checks = append(checks, fmt.Errorf("install %s and put it on PATH", tool))
-		}
+	if _, err := exec.LookPath("hc"); err != nil {
+		checks = append(checks, errors.New("install hc and put it on PATH"))
+	}
+	if !slices.ContainsFunc([]string{"claude", "codex", "pi"}, func(harness string) bool {
+		_, err := exec.LookPath(harness)
+		return err == nil
+	}) {
+		checks = append(checks, errors.New("install at least one of claude, codex, or pi and put it on PATH"))
 	}
 	if err := errors.Join(checks...); err != nil {
 		return err

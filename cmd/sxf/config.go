@@ -9,8 +9,12 @@ import (
 )
 
 type (
-	model struct{ Name, Effort string }
-	role  struct {
+	model struct {
+		Name, Effort string
+		Harness      string `json:",omitempty"`
+		Provider     string `json:",omitempty"`
+	}
+	role struct {
 		Name  string
 		Model model
 	}
@@ -24,7 +28,43 @@ type (
 var (
 	validKey   = regexp.MustCompile(`^[a-z0-9-]+$`)
 	validModel = regexp.MustCompile(`^[^:\s]+:[^:\s]+$`)
+	codexModel = regexp.MustCompile(`^(gpt-|o[0-9])`)
 )
+
+func legacyModel(name, effort string) model {
+	program := "claude"
+	if codexModel.MatchString(name) {
+		program = "codex"
+	}
+	return model{Name: name, Effort: effort, Harness: program}
+}
+
+func parseModel(value string) (model, bool) {
+	if !strings.HasPrefix(value, "pi:") {
+		name, effort, _ := strings.Cut(value, ":")
+		return legacyModel(name, effort), validModel.MatchString(value)
+	}
+	parts := strings.Split(value, ":")
+	if len(parts) < 4 {
+		return model{}, false
+	}
+	for _, part := range parts {
+		if part == "" || strings.ContainsFunc(part, unicode.IsSpace) {
+			return model{}, false
+		}
+	}
+	return model{
+		Harness: "pi", Provider: parts[1],
+		Name: strings.Join(parts[2:len(parts)-1], ":"), Effort: parts[len(parts)-1],
+	}, true
+}
+
+func (m model) String() string {
+	if m.Harness == "pi" {
+		return "pi:" + m.Provider + ":" + m.Name + ":" + m.Effort
+	}
+	return m.Name + ":" + m.Effort
+}
 
 func parseConfig(source string) ([]phase, error) {
 	var phases []phase
@@ -88,12 +128,15 @@ func parseConfig(source string) ([]phase, error) {
 			current.Skill = value
 			continue
 		}
-		if !validModel.MatchString(value) {
-			report(i+1, "expected model:effort for "+key)
+		m, valid := parseModel(value)
+		if !valid {
+			expected := "model:effort"
+			if strings.HasPrefix(value, "pi:") {
+				expected = "pi:<provider>:<model>:<effort>"
+			}
+			report(i+1, "expected "+expected+" for "+key)
 			continue
 		}
-		name, effort, _ := strings.Cut(value, ":")
-		m := model{name, effort}
 		if key == "lead" {
 			current.Lead = m
 		} else {

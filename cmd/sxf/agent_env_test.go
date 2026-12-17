@@ -106,7 +106,7 @@ func TestDelegationLaunchesRecordedCommands(t *testing.T) {
 	put(t, filepath.Join(dir, "codex"), "#!/bin/sh\nprintf '%s\\0' \"$ALLOWED\" \"${SECRET-unset}\" \"$@\"\n", 0o755)
 	hc := newFakeHC(t)
 	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
-	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{"gpt-test", "high"}, Roles: []role{{"helper", model{"gpt-test", "high"}}}}
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: legacyModel("gpt-test", "high"), Roles: []role{{"helper", legacyModel("gpt-test", "high")}}}
 	if err := hc.supervisor(discardOutput()).runPhase(t.Context(), run, p, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestAgentLaunchInLinkedWorktrees(t *testing.T) {
 	gitTest(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
 	run.GitDir = filepath.Join(repo, ".git")
 	run.Worktrees = filepath.Join(repo+"-worktrees", "32")
-	m := model{"gpt-6.2-sol", "high"}
+	m := legacyModel("gpt-6.2-sol", "high")
 	lead := run.leadCommand(m, "prompt", nil)
 	revivedLead, err := resumeCommand(lead, codexLeadTranscript)
 	if err != nil {
@@ -214,7 +214,7 @@ func TestAgentLaunchInLinkedWorktrees(t *testing.T) {
 	ticketDir := filepath.Join(run.Worktrees, "ticket")
 	runGit := filepath.Join(run.GitDir, "worktrees", "run")
 	ticketGit := filepath.Join(run.GitDir, "worktrees", "ticket")
-	claude := launch(ticketDir, run.roleCommand(model{"opus-5.5", "high"}))
+	claude := launch(ticketDir, run.roleCommand(legacyModel("opus-5.5", "high")))
 	if len(claude) < 2 || claude[0] != "--session-id" || !slices.Equal(claude[2:], []string{"--permission-mode", "auto", "--model", "claude-opus-5-5", "--effort", "high", "--disallowedTools", "Agent,Task,Workflow"}) {
 		t.Fatalf("Claude role in ticket worktree: %q", claude)
 	}
@@ -369,6 +369,53 @@ func TestLauncherLeavesAResumedTranscriptAlone(t *testing.T) {
 		}
 		if label := hc.term("t2").labels["transcript"]; label != "" {
 			t.Errorf("%q: wrote transcript label %q", resume, label)
+		}
+	}
+}
+
+func TestLauncherStartsPiWithTranscriptAndName(t *testing.T) {
+	for _, existing := range []string{"", "pi:0b9e2c1a-3f4d-4e5a-9b6c-7d8e9f0a1b2c"} {
+		hc := newFakeHC(t)
+		hc.add(fakeTerm{address: "t2", name: "run7-reviewer", labels: map[string]string{"transcript": existing}})
+		command := []string{"/opt/pi", "--model", "qwen3:32b"}
+		name := []string{"-n", "run7-reviewer"}
+		if existing != "" {
+			command = append(command, "--name=Custom")
+			name = nil
+		}
+		got := launchCommand(t.Context(), hc.client(), discardOutput(), "t2", command, nil)
+		label := hc.term("t2").labels["transcript"]
+		id, labelled := strings.CutPrefix(label, "pi:")
+		if !labelled || id == "" || (existing != "" && label != existing) {
+			t.Fatalf("transcript label = %q, existing label = %q", label, existing)
+		}
+		want := slices.Concat([]string{"/opt/pi", "--session-id", id}, name, command[1:])
+		if !slices.Equal(got, want) {
+			t.Errorf("command = %q, want %q", got, want)
+		}
+		if calls := hc.calls(); existing != "" && !slices.Equal(calls, []string{"hc get t2 --json"}) {
+			t.Errorf("calls = %q, want no label write", calls)
+		}
+	}
+}
+
+func TestLauncherLeavesExplicitPiSessionsAlone(t *testing.T) {
+	for _, selection := range [][]string{
+		{"--session-id", "abc"},
+		{"--session=abc"},
+		{"--continue"},
+		{"-c"},
+		{"--resume"},
+		{"-r"},
+		{"--fork", "abc"},
+		{"--no-session"},
+	} {
+		hc := newFakeHC(t)
+		hc.add(fakeTerm{address: "t2", name: "run7-reviewer"})
+		command := append([]string{"pi"}, selection...)
+		got := launchCommand(t.Context(), hc.client(), discardOutput(), "t2", command, nil)
+		if !slices.Equal(got, command) || len(hc.calls()) != 0 {
+			t.Errorf("explicit session %q: command = %q, herdr calls = %q", selection, got, hc.calls())
 		}
 	}
 }

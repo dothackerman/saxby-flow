@@ -7,23 +7,22 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 )
 
-var codexModel = regexp.MustCompile(`^(gpt-|o[0-9])`)
-
 const (
 	claudeTranscriptPrefix = "claude:"
 	codexTranscriptPrefix  = "codex:"
+	piTranscriptPrefix     = "pi:"
 	codexRootsKey          = "sandbox_workspace_write.writable_roots="
 )
 
-func (m model) usesCodex() bool { return codexModel.MatchString(m.Name) }
-
 func (m model) command() []string {
-	if m.usesCodex() {
+	switch m.Harness {
+	case "pi":
+		return []string{"pi", "--provider", m.Provider, "--model", m.Name, "--thinking", m.Effort, "--approve"}
+	case "codex":
 		return []string{"codex", "--no-daemon", "--approve-for-me", "-m", m.Name, "-c", "model_reasoning_effort=" + m.Effort, "-c", "check_for_update_on_startup=false", "-c", "sandbox_workspace_write.network_access=true", "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "agents.enabled=false"}
 	}
 	return []string{"claude", "--permission-mode", "auto", "--model", "claude-" + strings.ReplaceAll(m.Name, ".", "-"), "--effort", m.Effort, "--disallowedTools", "Agent,Task,Workflow"}
@@ -43,30 +42,27 @@ func (roots codexRoots) resolvesTo(dir string) bool {
 	})
 }
 
-func (m model) skillSigil() string {
-	if m.usesCodex() {
-		return "$"
+func (m model) skillPrompt(skill, request string) string {
+	switch m.Harness {
+	case "pi":
+		return "/skill:" + skill + " \n\n" + request
+	case "codex":
+		return "$" + skill + "\n\n" + request
 	}
-	return "/"
+	return "/" + skill + "\n\n" + request
 }
 
-func (m model) newTranscript() string {
-	if m.usesCodex() {
-		return ""
+func (m model) withTranscript(command []string, labels map[string]string) []string {
+	if m.Harness == "codex" {
+		return command
 	}
-	return claudeTranscriptPrefix + newUUID()
+	id := newUUID()
+	labels[labelTranscript] = m.Harness + ":" + id
+	return append(command, "--session-id", id)
 }
 
 func isCodex(command []string) bool {
 	return filepath.Base(command[0]) == "codex"
-}
-
-func isClaude(command []string) bool {
-	return filepath.Base(command[0]) == "claude"
-}
-
-func claudeChoosesTranscript(command []string) bool {
-	return !hasOption(command, "--session-id", "--resume", "-r", "--continue", "-c")
 }
 
 func hasOption(command []string, options ...string) bool {
@@ -134,6 +130,22 @@ var harnesses = []harness{
 			return []string{command[0], "resume", id}, rest, true
 		},
 	},
+	{
+		program:          "pi",
+		transcriptPrefix: piTranscriptPrefix,
+		options: map[string]option{
+			"--provider":   {words: 2, keep: true},
+			"--model":      {words: 2, keep: true},
+			"--thinking":   {words: 2, keep: true},
+			"--approve":    {words: 1, keep: true},
+			"--session-id": {words: 2},
+			"--name":       {words: 2},
+			"-n":           {words: 2},
+		},
+		resume: func(command []string, id string) ([]string, []string, bool) {
+			return []string{command[0], "--session-id", id}, command[1:], true
+		},
+	},
 }
 
 func isResumedCodex(command []string) bool {
@@ -194,7 +206,7 @@ func keptOptions(args []string, options map[string]option) ([]string, bool) {
 	return kept, true
 }
 
-func claudeCommand(command []string, transcriptID, name string) []string {
+func namedSessionCommand(command []string, transcriptID, name string) []string {
 	started := []string{command[0]}
 	if transcriptID != "" {
 		started = append(started, "--session-id", transcriptID)
@@ -222,7 +234,17 @@ func launchCommand(ctx context.Context, hc hcClient, out *terminalOutput, addres
 		}
 		return command
 	}
-	if !isClaude(command) {
+	explicit := hasOption(command, "--session-id", "--resume", "-r", "--continue", "-c")
+	var prefix string
+	switch filepath.Base(command[0]) {
+	case "claude":
+		prefix = claudeTranscriptPrefix
+	case "pi":
+		if explicit || hasOption(command, "--session", "--fork", "--no-session") {
+			return command
+		}
+		prefix = piTranscriptPrefix
+	default:
 		return command
 	}
 	var term terminal
@@ -232,17 +254,17 @@ func launchCommand(ctx context.Context, hc hcClient, out *terminalOutput, addres
 			out.plainError(fmt.Errorf("warning: could not read terminal %s, so the agent gets no name: %w", address, err))
 		}
 	}
-	if !claudeChoosesTranscript(command) {
-		return claudeCommand(command, "", term.Name)
+	if explicit {
+		return namedSessionCommand(command, "", term.Name)
 	}
-	if id, labelled := strings.CutPrefix(term.Labels[labelTranscript], claudeTranscriptPrefix); labelled {
-		return claudeCommand(command, id, term.Name)
+	if id, labelled := strings.CutPrefix(term.Labels[labelTranscript], prefix); labelled && id != "" {
+		return namedSessionCommand(command, id, term.Name)
 	}
 	id := newUUID()
 	if address != "" {
-		writeTranscriptLabel(ctx, hc, out, address, claudeTranscriptPrefix+id)
+		writeTranscriptLabel(ctx, hc, out, address, prefix+id)
 	}
-	return claudeCommand(command, id, term.Name)
+	return namedSessionCommand(command, id, term.Name)
 }
 
 func (t terminal) resumedTranscript() bool {
@@ -252,11 +274,7 @@ func (t terminal) resumedTranscript() bool {
 
 func (run runInfo) leadCommand(m model, prompt string, labels map[string]string) []string {
 	command := run.agentCommand(m, []string{run.GitDir, run.Worktrees})
-	if transcript := m.newTranscript(); transcript != "" {
-		labels[labelTranscript] = transcript
-		command = append(command, "--session-id", strings.TrimPrefix(transcript, claudeTranscriptPrefix))
-	}
-	return append(command, prompt)
+	return append(m.withTranscript(command, labels), prompt)
 }
 
 func runAgentCommand(args []string, hc hcClient, out *terminalOutput) (bool, error) {

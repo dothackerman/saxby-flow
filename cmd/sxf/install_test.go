@@ -38,7 +38,7 @@ func TestInstallPreflightWritesNothing(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected failed checks")
 	}
-	for _, want := range []string{"gh auth login", "remote", "hc", "claude", "codex"} {
+	for _, want := range []string{"gh auth login", "remote", "hc", "claude", "codex", "pi"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("missing %q: %s", want, out)
 		}
@@ -46,6 +46,26 @@ func TestInstallPreflightWritesNothing(t *testing.T) {
 	entries, err := os.ReadDir(installer.repo)
 	if err != nil || len(entries) != 1 || entries[0].Name() != ".git" {
 		t.Fatalf("install wrote files: %v %v", entries, err)
+	}
+}
+
+func TestInstallWithPiAsTheOnlyHarness(t *testing.T) {
+	installer := newProjectInstaller(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"gh", "hc", "pi"} {
+		put(t, filepath.Join(bin, tool), "#!/bin/sh\nexit 0\n", 0o755)
+	}
+	installer.env = append(installer.env, "PATH="+bin)
+	installer.install(t, "--no-input")
+	if _, err := os.Stat(filepath.Join(installer.repo, ".sxf/version")); err != nil {
+		t.Fatal(err)
 	}
 }
 
