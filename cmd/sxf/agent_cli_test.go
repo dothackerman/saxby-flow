@@ -267,7 +267,7 @@ func TestLeadCanReportDone(t *testing.T) {
 	}
 	gitTest(t, root, "init")
 	inv := invocation{Kind: "ticket", Issue: "7"}
-	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}}, Attempt: "fedcba9876543210fedcba9876543210"}
+	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: legacyModel("gpt-test", "high")}, Attempt: "fedcba9876543210fedcba9876543210"}
 	if err := saveRunRecord(root, inv, record); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestLeadReportRejectsStaleAndUnrelatedCallers(t *testing.T) {
 			t.Fatal(err)
 		}
 		gitTest(t, root, "init")
-		record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: runID, Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}}, Attempt: "fedcba9876543210fedcba9876543210"}
+		record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: runID, Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: legacyModel("gpt-test", "high")}, Attempt: "fedcba9876543210fedcba9876543210"}
 		if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
 			t.Fatal(err)
 		}
@@ -396,7 +396,7 @@ func TestBuiltAgentReportsThroughRecordedHerdrReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitTest(t, root, "init")
-	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: model{"gpt-test", "high"}}, Attempt: "fedcba9876543210fedcba9876543210"}
+	record := &runRecord{Schema: 1, Checkout: root, Kind: "ticket", Issue: "7", Branch: "run-7", RunID: "0123456789abcdef0123456789abcdef", Version: "dev", WritableFolders: []string{filepath.Join(root+"-worktrees", "7")}, Phase: phase{Name: "review", Skill: "review", Lead: legacyModel("gpt-test", "high")}, Attempt: "fedcba9876543210fedcba9876543210"}
 	if err := saveRunRecord(root, invocation{Kind: "ticket", Issue: "7"}, record); err != nil {
 		t.Fatal(err)
 	}

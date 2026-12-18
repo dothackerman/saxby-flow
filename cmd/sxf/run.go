@@ -128,9 +128,9 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	}
 	out.say("run #%s: writable folders %s", inv.Issue, strings.Join(append([]string{run.GitDir, run.Worktrees}, run.AccessFolders...), ", "))
 	for _, p := range phases {
-		settings := []string{"skill=" + p.Skill, labelLead + "=" + p.Lead.Name + ":" + p.Lead.Effort}
+		settings := []string{"skill=" + p.Skill, labelLead + "=" + p.Lead.String()}
 		for _, r := range p.Roles {
-			settings = append(settings, r.Name+"="+r.Model.Name+":"+r.Model.Effort)
+			settings = append(settings, r.Name+"="+r.Model.String())
 		}
 		out.say("phase %s: %s", p.Name, strings.Join(settings, ", "))
 	}

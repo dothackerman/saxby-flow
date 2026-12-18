@@ -10,7 +10,7 @@ Run the published installer from the root of a Git repository to install or upgr
 gh release download -R dothackerman/saxby-flow -p install.sh -O - | sh
 ```
 
-The installer downloads and verifies the latest release or reuses it from the shared release store. It sets up `~/.local/bin/sxf`, pins the current checkout, installs the shipped skills for both harnesses, and runs repository configuration. Outside a repository the installer sets up only the shared command. Earlier releases stay in the store. On Linux, releases live in `$XDG_DATA_HOME/sxf/releases`, by default `~/.local/share/sxf/releases`. On macOS, they live in `~/Library/Application Support/sxf/releases`. `sxf --version` shows the checkout's pin inside a configured checkout and the shared default outside one.
+The installer downloads and verifies the latest release or reuses it from the shared release store. It sets up `~/.local/bin/sxf`, pins the current checkout, installs the shipped skills, and runs repository configuration. Outside a repository the installer sets up only the shared command. Earlier releases stay in the store. On Linux, releases live in `$XDG_DATA_HOME/sxf/releases`, by default `~/.local/share/sxf/releases`. On macOS, they live in `~/Library/Application Support/sxf/releases`. `sxf --version` shows the checkout's pin inside a configured checkout and the shared default outside one.
 
 If `~/.local/bin` is not on `PATH`, the installer offers to add it to your shell profile. Without a terminal, it prints the line to add. To decline, answer no or run `sh install.sh --no-modify-path`. To read the installer first, download `install.sh` from the latest release.
 
@@ -77,12 +77,14 @@ Use `sxf configure --no-input` to preview proposals or `sxf configure --yes` to 
 
 - `git`, and the GitHub CLI `gh`, logged in.
 - [herdr](https://herdr.dev) with its `hc` command. Agents run in herdr terminals, so you can watch them.
-- Both Claude Code and Codex. Open the repository once in each before the first run, to answer its "trust this folder" question.
+- At least one of Claude Code (`claude`), Codex (`codex`), or Pi (`pi`) on `PATH`. Install each harness your phases use. Before the first run, open the repository once in each configured Claude Code or Codex harness to answer its trust question. For Pi, sxf passes `--approve` to load the repository’s Pi settings and extensions without prompting. Review those files before running Pi in a repository.
 - A repository on GitHub, with the work described in GitHub issues.
 
 saxby-flow runs on Linux amd64 and on macOS with Apple silicon or Intel.
 
 ## First run
+
+The shipped workflows use both Claude Code and Codex. If you have only Pi, change the leads and roles in `.sxf/config/ticket.md` and `.sxf/config/spec.md` to [Pi models](#choose-a-model) before your first run.
 
 Start a run from the checkout or a subfolder, in any terminal:
 
@@ -114,9 +116,26 @@ During a run, saxby-flow and its agents:
 
 Each phase names a skill and the models to use. Edit the two files to change models, or to add a phase with a skill from your repository.
 
+## Choose a model
+
+Use `model:effort` for Claude Code and Codex. Model names starting with `gpt-` or `o` followed by a digit select Codex. Other names select Claude Code.
+
+Use `pi:<provider>:<model>:<effort>` for a Pi lead or sub-agent role. You can mix harnesses in the same phase. Pi receives the provider and model unchanged and uses the effort as its thinking level. Run `pi --list-models` and copy the exact model ID to avoid Pi matching a different model from a partial name. The model ID can contain colons, as in `qwen3:32b`. A Pi value must include the provider, model ID, and effort, with no whitespace. Pi’s thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`.
+
+```text
+lead: pi:github-copilot:claude-opus-5.5:medium
+reviewer: pi:github-copilot:gpt-6.2-astra:medium
+implementer: pi:github-copilot:gemini-4-neon:medium
+merger: pi:github-copilot:mai-code-2:medium
+```
+
+Other examples for the lead are `pi:openai-codex:gpt-6.2-astra:medium` for a Codex subscription and `pi:claude-bridge:claude-opus-5-5:medium` with the claude-bridge extension. The run summary shows the full `pi:<provider>:<model>:<effort>` value.
+
+sxf adds no sandbox for Pi. If you use a devcontainer or a Pi sandbox extension, give Pi access to the repository’s Git directory and the herdr socket. In a linked worktree, the Git directory is outside the checkout.
+
 ## What a phase does
 
-Run `sxf agent --help` to see the commands available to your agent. Only the lead can see configured roles and use one to start a sub-agent, as in `sxf agent start --role reviewer "Review the changes"`. A lead can also start a sub-agent by supplying both `--model` and `--effort`. A first-level sub-agent must supply both flags to start a second-level sub-agent.
+Run `sxf agent --help` to see the commands available to your agent. Only the lead can see configured roles and use one to start a sub-agent, as in `sxf agent start --role reviewer "Review the changes"`. For Pi, configure a role and use `--role`. For Claude Code or Codex, a lead can also start a sub-agent by supplying both `--model` and `--effort`. A first-level sub-agent must supply both flags to start a second-level sub-agent.
 
 Tasks, reports, follow-ups and messages each accept up to 32,768 UTF-8 bytes. For a launch, `--name` and `--cwd` set the sub-agent's name and working folder. `--stdin` reads the text from standard input. Put `--` before a message that looks like an option, as in `sxf agent done -- --stdin`.
 
@@ -140,9 +159,9 @@ Use `sxf agent stop NAME` to cancel an assignment and its delegated work. The le
 
 Use `sxf agent remove NAME` to retire a confirmed failure after its delegated work is resolved. The lead can remove sub-agents at either depth, and first-level sub-agents can remove their own. If an investigator is still working, inspect it with `sxf agent read NAME` or cancel its assignment explicitly with `sxf agent stop NAME`. Use `status` and `wait` to see the removal and its evidence, and `read` to see the terminal history. Removed agents are excluded from assignments and resume. Their names stay reserved until a new phase attempt.
 
-The skill of a phase says what its lead agent does. sxf calls the skill with no argument and adds only the text that every lead agent gets: the issue, the run branch, the base ref, the worktrees folder, delegation through `sxf agent`, and the request for a phase verdict. To change what a phase does, edit its skill or name another one.
+The skill of a phase says what its lead agent does. sxf calls the skill with no argument and adds only the text that every lead agent gets: the issue, the run branch, the base ref, the worktrees folder, delegation through `sxf agent`, and the request for a phase verdict. For Pi, sxf looks for `<name>/SKILL.md` in `.agents/skills` or `.pi/skills` and calls the skill as `/skill:<name>`. To change what a phase does, edit its skill or name another one.
 
-A custom skill can delegate through `sxf agent` without configured roles by giving a model and effort. Remove instructions that build herdr commands, wait for readiness, pass terminal addresses, or teach reporting, because sxf does those steps. sxf disables native harness delegation for agents it starts or revives. Other harness sessions keep their settings.
+A custom skill can delegate through `sxf agent` without configured roles by giving a model and effort. Remove instructions that build herdr commands, wait for readiness, pass terminal addresses, or teach reporting, because sxf does those steps. sxf disables native delegation for the Claude Code and Codex agents it starts or revives. Other sessions keep their settings.
 
 The shipped skills follow your repository's verification instructions, such as when to run tests or type checks. sxf adds no verification rule, so without such instructions no tests run. Put the instructions where agents read them, such as `AGENTS.md`.
 
@@ -185,7 +204,7 @@ List one folder per line under `[folders]` to give every Codex agent write acces
 
 At the start of a new run, sxf reads both files from the starting checkout and prints the union of variable names and folders after the run summary. Both forms of resume keep that scope, also for agents delegated later. Each new terminal supplies its own values. A new run picks up edits. If `access` is missing, sxf reads the legacy `env.md` with `access.local`.
 
-Claude Code and Codex use their normal login files. sxf filters out login variables such as `ANTHROPIC_API_KEY` unless you list them. Review `access` before a run in a cloned repository, and review changes to it in pull requests. A listed name can bring back behavior that the allow list avoids. For example, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` stops Claude Code from reporting status to herdr. sxf checks only the syntax of a name.
+Claude Code, Codex, and Pi use their normal login files. Pi stores its login under its configuration directory in `HOME` by default. To pass a provider API key or `PI_CODING_AGENT_DIR` to Pi, list the variable name under `[variables]` as described above. sxf filters out login variables such as `ANTHROPIC_API_KEY` unless you list them. Review `access` before a run in a cloned repository, and review changes to it in pull requests. A listed name can bring back behavior that the allow list avoids. For example, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` stops Claude Code from reporting status to herdr. sxf checks only the syntax of a name.
 
 A missing variable can first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name and start a new run. Edits do not change the access of an existing run.
 
@@ -234,7 +253,7 @@ Open the terminal with `hc attach <address>`. If the sub-agent is working or nee
 
 A restart of the machine or of herdr ends every agent terminal. Press Ctrl-C before you restart, then run `--resume` as usual. sxf calls an agent *lost* when herdr gives `stopped_by_restart` or `server_stop` as the reason its terminal ended.
 
-`--resume` revives lost Claude Code and Codex agents from their transcripts, each in a new herdr terminal in the same folder. It revives the lead of an unfinished phase, each sub-agent marked `interrupted=ready`, each lost sub-agent with a submitted task and no report or mark, and an idle parent that a descendant needs. It restores parent links from the lead down, then continues interrupted agents from the deepest level up. A continuation confirmed for the old lead terminal does not replace the continuation needed by a newly revived lead. Agents keep their names and reach their parent through `sxf agent`. The old terminals stay readable in herdr.
+`--resume` revives lost Claude Code, Codex, and Pi agents from their transcripts, each in a new herdr terminal in the same folder. It revives the lead of an unfinished phase, each sub-agent marked `interrupted=ready`, each lost sub-agent with a submitted task and no report or mark, and an idle parent that a descendant needs. It restores parent links from the lead down, then continues interrupted agents from the deepest level up. A continuation confirmed for the old lead terminal does not replace the continuation needed by a newly revived lead. Agents keep their names and reach their parent through `sxf agent`. The old terminals stay readable in herdr.
 
 sxf does not revive these agents:
 
@@ -243,6 +262,8 @@ sxf does not revive these agents:
 - Agents from a phase where the lead already reported `done`.
 
 sxf holds each parent's continue message until its descendants are handled, and pauses the lead while any recovery is unresolved. A missing parent needs a person to recover it.
+
+A Pi agent gets its `transcript=pi:<id>` label at launch. On revival, Pi uses the same session ID, provider, model, and thinking level.
 
 A Codex agent gets its `transcript` label after its first prompt, when Codex creates the transcript. If none appears within 10 minutes, the terminal shows a warning and the agent gets no label. On macOS, sxf finds the transcript with `lsof`.
 

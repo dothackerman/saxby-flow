@@ -46,7 +46,7 @@ func runVerdictPhase(t *testing.T, hc *fakeHC) error {
 	t.Setenv("HC_TERMINAL_ID", "")
 	worktree := t.TempDir()
 	gitTest(t, worktree, "init")
-	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: legacyModel("opus", "high")}
 	return hc.supervisor(discardOutput()).runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, "")
 }
 
@@ -353,7 +353,7 @@ func TestRunPhaseKeepsLeadInOriginSpaceWhenParentLabelWriteFails(t *testing.T) {
 	const label = "hc label parent issue=7 phase=implement where=#7 implement"
 	hc.breaks(label, errors.New("label failed"))
 	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
-	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: legacyModel("opus", "high")}
 	if err := hc.supervisor(discardOutput()).runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func runLeadFromParent(t *testing.T, parent fakeTerm, adoptAtGet int) *fakeHC {
 		}
 	})
 	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
-	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: legacyModel("opus", "high")}
 	if err := hc.supervisor(discardOutput()).runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +475,7 @@ func TestRunPhaseSpinnerIsGoneWhenThePhaseIsDone(t *testing.T) {
 	hc := newFakeHC(t)
 	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
 	s := newSpinnerTest(t, true)
-	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: legacyModel("opus", "high")}
 	if err := hc.supervisor(s.out).runPhase(t.Context(), runInfo{Issue: "7", Worktree: worktree}, p, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +526,7 @@ func TestLeadCommandPreservesExecutableArgument(t *testing.T) {
 	worktree := t.TempDir()
 	gitTest(t, worktree, "init")
 	run := runInfo{Issue: "7", Worktree: worktree, GitDir: "/repo/.git", Worktrees: "/repo-worktrees/7", Executable: "/repo with 'quote/.sxf/bin/sxf", EnvNames: []string{"JAVA_HOME"}}
-	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{"opus-5.5", "medium"}}
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: legacyModel("opus-5.5", "medium")}
 	hc := newFakeHC(t)
 	hc.expect(turnEnds("t1", "done").label("verdict", "done"))
 	if err := hc.supervisor(discardOutput()).runPhase(t.Context(), run, p, ""); err != nil {
@@ -545,8 +545,8 @@ func TestLeadAgentStartsWithItsTranscriptLabel(t *testing.T) {
 		lead  model
 		label *regexp.Regexp
 	}{
-		{"claude", model{"opus-5.5", "medium"}, claudeTranscript},
-		{"codex", model{"gpt-6.2-sol", "high"}, regexp.MustCompile(`^$`)},
+		{"claude", legacyModel("opus-5.5", "medium"), claudeTranscript},
+		{"codex", legacyModel("gpt-6.2-sol", "high"), regexp.MustCompile(`^$`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hc := newFakeHC(t)
@@ -601,7 +601,7 @@ func TestLeadCompletesPhaseWithUnresolvedDelegation(t *testing.T) {
 		return nil
 	}
 	run := runInfo{Issue: "7", Worktree: worktree}
-	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: legacyModel("opus", "high")}
 	if err := s.runPhase(t.Context(), run, p, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +668,7 @@ func TestBlockedVerdictStopsWhileLeadWaitIsStillOpen(t *testing.T) {
 	hc := newFakeHC(t)
 	s := hc.supervisor(discardOutput())
 	run := runInfo{Kind: "ticket", Issue: "7", Worktree: t.TempDir()}
-	p := phase{Name: "implement", Skill: "sxf-implement", Lead: model{Name: "opus", Effort: "high"}}
+	p := phase{Name: "implement", Skill: "sxf-implement", Lead: legacyModel("opus", "high")}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	hc.onContextCall(func(ctx context.Context, call string) {

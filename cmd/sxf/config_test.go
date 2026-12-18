@@ -8,7 +8,14 @@ import (
 
 func TestPhaseOrderAndModels(t *testing.T) {
 	phases, err := parseConfig("Notes: here\n## first-1\nlead: opus:high\nskill: build\n    example: ignored\n\n## next\nskill: review\nlead: gpt-x:low\nreader: o3:medium\n")
-	want := []phase{{Name: "first-1", Skill: "build", Lead: model{"opus", "high"}}, {Name: "next", Skill: "review", Lead: model{"gpt-x", "low"}, Roles: []role{{"reader", model{"o3", "medium"}}}}}
+	want := []phase{
+		{Name: "first-1", Skill: "build", Lead: model{Name: "opus", Effort: "high", Harness: "claude"}},
+		{
+			Name: "next", Skill: "review",
+			Lead:  model{Name: "gpt-x", Effort: "low", Harness: "codex"},
+			Roles: []role{{Name: "reader", Model: model{Name: "o3", Effort: "medium", Harness: "codex"}}},
+		},
+	}
 	if err != nil || !reflect.DeepEqual(phases, want) {
 		t.Fatalf("got %+v, %v", phases, err)
 	}
@@ -38,5 +45,22 @@ func TestConfigReportsAllErrors(t *testing.T) {
 	}
 	if _, err := parseConfig("# Notes\n"); err == nil || !strings.Contains(err.Error(), "line 1: no phase") {
 		t.Fatal(err)
+	}
+}
+
+func TestPiModelsInPhaseConfig(t *testing.T) {
+	_, err := parseConfig("## build\nskill: implement\nlead: pi:ollama:qwen3:32b:max\nreviewer: pi:github-copilot:claude-opus-5.5:medium\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{
+		"pi:high", "pi:ollama:high", "pi::qwen3:high", "pi:ollama::high", "pi:ollama:qwen3::32b:high",
+		"pi:ollama:qwen3:", "pi:my provider:qwen3:high", "pi:ollama:qwen 3:high", "pi:ollama:qwen3:very high",
+		"pi:ollama:qwen\u00a03:high",
+	} {
+		_, err := parseConfig("## build\nskill: implement\nlead: opus:high\nreviewer: " + value + "\n")
+		if err == nil || !strings.Contains(err.Error(), "line 4: expected pi:<provider>:<model>:<effort>") {
+			t.Errorf("config with %q returned %v", value, err)
+		}
 	}
 }

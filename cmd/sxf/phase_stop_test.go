@@ -149,7 +149,7 @@ func TestPhaseStopGuidance(t *testing.T) {
 			t.Setenv("HC_TERMINAL_ID", "")
 			hc := newFakeHC(t)
 			run := runInfo{Kind: "spec", Issue: "42", Worktree: t.TempDir()}
-			p := phase{Name: "review", Skill: "sxf-code-review", Lead: model{Name: "opus", Effort: "high"}}
+			p := phase{Name: "review", Skill: "sxf-code-review", Lead: legacyModel("opus", "high")}
 			var address string
 			if tc.setup != nil {
 				address = tc.setup(t, hc, run.Worktree)

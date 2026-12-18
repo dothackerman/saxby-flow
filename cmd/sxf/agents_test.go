@@ -68,10 +68,10 @@ func TestUnshippedSkillPrompt(t *testing.T) {
 		lead    model
 		roles   []role
 	}{
-		{"sxf-implement", model{"opus-5.5", "medium"}, nil},
-		{"sxf-implement-spec", model{"opus-5.5", "medium"}, []role{{"implementer", model{"sonnet-5.5", "medium"}}}},
-		{"sxf-code-review", model{"gpt-6.2-astra", "medium"}, []role{{"reviewer", model{"gpt-6.2-sol", "medium"}}}},
-		{"sxf-pr", model{"sonnet-5.5", "medium"}, nil},
+		{"sxf-implement", legacyModel("opus-5.5", "medium"), nil},
+		{"sxf-implement-spec", legacyModel("opus-5.5", "medium"), []role{{"implementer", legacyModel("sonnet-5.5", "medium")}}},
+		{"sxf-code-review", legacyModel("gpt-6.2-astra", "medium"), []role{{"reviewer", legacyModel("gpt-6.2-sol", "medium")}}},
+		{"sxf-pr", legacyModel("sonnet-5.5", "medium"), nil},
 	} {
 		t.Run(tc.shipped, func(t *testing.T) {
 			shipped, err := buildPrompt(phase{Name: "build", Skill: tc.shipped, Lead: tc.lead, Roles: tc.roles}, run)

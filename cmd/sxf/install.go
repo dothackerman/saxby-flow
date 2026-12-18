@@ -201,10 +201,18 @@ func install(ctx context.Context, transaction checkoutTransaction, out *terminal
 	if err != nil {
 		checks = append(checks, errors.New("set origin to a GitHub remote that your gh account can reach"))
 	}
-	for _, tool := range []string{"hc", "claude", "codex"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			checks = append(checks, fmt.Errorf("install %s and put it on PATH", tool))
+	if _, err := exec.LookPath("hc"); err != nil {
+		checks = append(checks, errors.New("install hc and put it on PATH"))
+	}
+	foundHarness := false
+	for program := range harnesses {
+		if _, err := exec.LookPath(program); err == nil {
+			foundHarness = true
+			break
 		}
+	}
+	if !foundHarness {
+		checks = append(checks, errors.New("install at least one of claude, codex, or pi and put it on PATH"))
 	}
 	if err := errors.Join(checks...); err != nil {
 		return err

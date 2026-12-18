@@ -74,6 +74,10 @@ func loadRunRecord(root string, inv invocation) (*runRecord, error) {
 			return nil, fmt.Errorf("incomplete phase in run record %s: missing %s", path, name)
 		}
 	}
+	record.Phase.Lead.restoreLegacyHarness()
+	for i := range record.Phase.Roles {
+		record.Phase.Roles[i].Model.restoreLegacyHarness()
+	}
 	if record.Schema != 1 || record.Checkout != root || record.Kind != inv.Kind || record.Issue != inv.Issue || !filepath.IsLocal(record.Branch) || !validIdentity(record.RunID) || (record.Version != "dev" && !validRelease(record.Version)) || !validIdentity(record.Attempt) || !validRecordedPhase(record.Phase) {
 		return nil, fmt.Errorf("unsupported or inconsistent run record %s", path)
 	}
@@ -139,17 +143,31 @@ func validIdentity(value string) bool {
 }
 
 func validRecordedPhase(p phase) bool {
-	if !validKey.MatchString(p.Name) || len(p.Name) > 16 || p.Skill == "" || p.Skill == "." || p.Skill == ".." || strings.ContainsAny(p.Skill, "/\\") || strings.ContainsFunc(p.Skill, unicode.IsSpace) || !validModel.MatchString(p.Lead.Name+":"+p.Lead.Effort) {
+	if !validKey.MatchString(p.Name) || len(p.Name) > 16 || p.Skill == "" || p.Skill == "." || p.Skill == ".." || strings.ContainsAny(p.Skill, "/\\") || strings.ContainsFunc(p.Skill, unicode.IsSpace) || !p.Lead.validRecorded() {
 		return false
 	}
 	seen := map[string]bool{"lead": true, "skill": true}
 	for _, r := range p.Roles {
-		if !validKey.MatchString(r.Name) || seen[r.Name] || !validModel.MatchString(r.Model.Name+":"+r.Model.Effort) {
+		if !validKey.MatchString(r.Name) || seen[r.Name] || !r.Model.validRecorded() {
 			return false
 		}
 		seen[r.Name] = true
 	}
 	return true
+}
+
+func (m *model) restoreLegacyHarness() {
+	if m.Harness == "" {
+		m.Harness = legacyModel(m.Name, m.Effort).Harness
+	}
+}
+
+func (m model) validRecorded() bool {
+	if m.Harness == "pi" {
+		parsed, valid := parseModel(m.String())
+		return valid && m == parsed
+	}
+	return validModel.MatchString(m.String()) && m == legacyModel(m.Name, m.Effort)
 }
 
 func saveRunRecord(root string, inv invocation, record *runRecord) error {

@@ -85,21 +85,25 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	if err != nil {
 		return err
 	}
+	var m model
 	if roleName != "" {
 		if modelName != "" || effort != "" {
 			return errors.New("a role cannot be combined with model or effort")
 		}
 		for _, role := range record.Phase.Roles {
 			if role.Name == roleName {
-				modelName, effort = role.Model.Name, role.Model.Effort
+				m = role.Model
 				break
 			}
 		}
-		if modelName == "" {
+		if m.Name == "" {
 			return fmt.Errorf("unknown role %q", roleName)
 		}
-	} else if !validModel.MatchString(modelName + ":" + effort) {
-		return errors.New("supply both --model and --effort")
+	} else {
+		if !validModel.MatchString(modelName + ":" + effort) {
+			return errors.New("supply both --model and --effort")
+		}
+		m = legacyModel(modelName, effort)
 	}
 	if name != "" && !agentNamePattern.MatchString(name) {
 		return errors.New("name must contain 1–32 lowercase letters, digits, hyphens or underscores")
@@ -174,17 +178,16 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	labels := map[string]string{"sxf-agent-id": id, "sxf-parent-id": parentID, "sxf-name": name, labelTask: taskPreparing, labelIssue: record.Issue, labelPhase: record.Phase.Name, labelWhere: "#" + record.Issue + " " + record.Phase.Name, labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": record.Checkout, "sxf-kind": record.Kind}
 	scope := record.accessScope()
 	run := runInfo{Executable: executable, EnvNames: scope.names, AccessFolders: scope.folders, GitDir: gitDir}
-	m := model{modelName, effort}
-	command := run.roleCommand(m)
-	if transcript := m.newTranscript(); transcript != "" {
-		labels[labelTranscript] = transcript
-		command = append(command, "--session-id", strings.TrimPrefix(transcript, claudeTranscriptPrefix))
+	terminalName := nextName(name, all)
+	command := m.withTranscript(run.roleCommand(m), labels)
+	if m.Harness == "pi" {
+		command = append(command, "-n", terminalName)
 	}
 	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
 		return err
 	}
 	out.plain("Allocated sub-agent " + name)
-	address, err := hc.run(ctx, launch{name: nextName(name, all), cwd: cwd, parent: parent.Address, labels: labels, command: command})
+	address, err := hc.run(ctx, launch{name: terminalName, cwd: cwd, parent: parent.Address, labels: labels, command: command})
 	if err != nil {
 		return fmt.Errorf("sub-agent %s: assignment was not submitted. Terminal creation could not be confirmed: %w. Check sxf agent status before retrying", name, err)
 	}
