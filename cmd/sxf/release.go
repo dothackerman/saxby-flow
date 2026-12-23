@@ -175,12 +175,13 @@ func selectRelease(args []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		dedicated, err = dedicatedCoreConfigured(root)
-		if err != nil {
-			return "", err
-		}
 		if inv.Resume && records.requested != nil {
 			dedicated = records.requested.HerdrCore != nil
+		} else {
+			dedicated, err = dedicatedCoreConfigured(root)
+			if err != nil {
+				return "", err
+			}
 		}
 		if record := records.requested; inv.Resume && record != nil && record.Version != pin {
 			if !selectedRunLock.inherited {
@@ -228,9 +229,15 @@ func selectRelease(args []string) (string, error) {
 		}
 	}
 	if selectedRunLock != nil {
-		if !dedicated {
-			if err := records.checkAgents(context.Background(), newHCClient(), root, inv); err != nil {
+		if record := records.requested; !dedicated && (record == nil || !inv.Resume || record.SharedCore == nil) {
+			ctx, hc := context.Background(), newHCClient()
+			if err := records.checkAgents(ctx, hc, root, inv); err != nil {
 				return "", err
+			}
+			if record != nil && inv.Resume {
+				if err := record.verifyLegacyCore(ctx, hc, inv); err != nil {
+					return "", err
+				}
 			}
 		}
 		if err := selectedRunLock.handoff(inv.Resume); err != nil {

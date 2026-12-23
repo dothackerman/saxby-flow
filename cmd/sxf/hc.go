@@ -44,10 +44,26 @@ func leadVerdictCommands() verdictCommands {
 
 type hcClient struct {
 	exec func(context.Context, string, string, ...string) (string, error)
+	core *checkoutCore
 }
 
 func newHCClient() hcClient {
 	return hcClient{exec: herdrCommand}
+}
+
+func newAgentHCClient() hcClient {
+	env := agentCoreEnvironment(os.Environ())
+	return hcClient{exec: func(ctx context.Context, dir, program string, args ...string) (string, error) {
+		return herdrCommandEnv(ctx, dir, env, program, args...)
+	}}
+}
+
+func agentCoreEnvironment(env []string) []string {
+	if socket := os.Getenv("HC_TERMINAL_SOCKET"); socket != "" && os.Getenv("HC_TERMINAL_ID") != "" {
+		env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "HC_SOCKET=") })
+		env = append(env, "HC_SOCKET="+socket)
+	}
+	return env
 }
 
 func labelArgs(flag string, labels map[string]string) []string {

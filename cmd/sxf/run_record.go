@@ -28,6 +28,7 @@ type runRecord struct {
 	Attempt         string        `json:"attempt"`
 	Completed       bool          `json:"completed"`
 	HerdrCore       *checkoutCore `json:"herdr_core,omitempty"`
+	SharedCore      *checkoutCore `json:"shared_herdr_core,omitempty"`
 }
 
 func recordPath(root string, inv invocation) string {
@@ -84,6 +85,9 @@ func loadRunRecord(root string, inv invocation) (*runRecord, error) {
 	}
 	if core := record.HerdrCore; string(fields["herdr_core"]) == "null" || core != nil && (!core.validFor(root) || !validIdentity(core.ID)) {
 		return nil, fmt.Errorf("invalid dedicated Herdr core in run record %s", path)
+	}
+	if core := record.SharedCore; string(fields["shared_herdr_core"]) == "null" || core != nil && (record.HerdrCore != nil || !core.validRoute() || !validIdentity(core.ID)) {
+		return nil, fmt.Errorf("invalid shared Herdr core in run record %s", path)
 	}
 	for _, name := range record.EnvNames {
 		if !envName.MatchString(name) {

@@ -319,7 +319,7 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
-	env := agentEnvironment(os.Environ(), names)
+	env := agentCoreEnvironment(agentEnvironment(os.Environ(), names))
 	executable, err := os.Executable()
 	if err != nil {
 		return err

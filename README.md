@@ -239,7 +239,7 @@ While herdr runs, these signals leave the same interruption marks as Ctrl-C. A r
 
 A phase can also stop by itself. sxf reports what it saw, whether agents may still run, and what to do next.
 
-sxf keeps a local, Git-ignored record in `.sxf/runs/` of the checkout that started the run. It holds the run and phase settings, including roles and environment variable names, but no values or transcripts. Keep it to resume on this machine. Each starting checkout allows one supervisor per issue number across both `sxf ticket` and `sxf spec`. The lock stays with the supervisor through release selection, worktree preparation and supervision. Independent clones have their own locks.
+sxf keeps a local, Git-ignored record in `.sxf/runs/` of the checkout that started the run. It holds the run and phase settings, including the Herdr core, roles and environment variable names, but no values or transcripts. Keep it to resume on this machine. Each starting checkout allows one supervisor per issue number across both `sxf ticket` and `sxf spec`. The lock stays with the supervisor through release selection, worktree preparation and supervision. Independent clones have their own locks.
 
 With a local run record, both `--resume` and `--resume <phase>` keep the recorded workflow even if the issue's GitHub relationships have changed. Both forms also use the run's recorded sxf release, even after the checkout is upgraded. sxf reports a differing checkout pin, and downloads and verifies the recorded release if needed. A plain `--resume` keeps the saved phase settings and access scope. Later phases use the workflow as read at resume, including role changes. A named phase restart uses the current workflow settings and, by default, the saved access scope. A completed record still allows a named restart. After completion, a start without `--resume` begins a new run with current settings.
 
@@ -256,6 +256,8 @@ sxf ticket 42 --resume review
 
 The same resume options work with `sxf spec`.
 
+Both commands use the recorded Herdr core, even from a shell with different Herdr settings. If an older record lacks a core identity, select the original core in your shell. sxf checks that the core has a terminal from the recorded phase attempt before continuing. If sxf cannot verify the core, inspect the run record and the Herdr paths in its message before retrying.
+
 Plain `--resume` uses a recorded `done` verdict, including after a restart. It checks the run worktree and advances without reviving agents or sending continue messages to collect reports. An outstanding-work notice is shown once per phase attempt.
 
 For an unfinished phase, continue messages remind the lead to report the phase outcome and sub-agents to report to their parent. sxf continues each interrupted sub-agent that it safely can, including investigators whose parent has exited. If a continuation needs inspection, sxf reports the terminal address and holds continue messages to the affected parent and the lead until you resolve it. Independent sub-agents can still resume.
@@ -266,7 +268,7 @@ sxf records an interruption attempt before it sends `hc interrupt` to a sub-agen
 
 Before a send, sxf marks the attempt `interrupted=resuming`. After herdr confirms it, sxf records `interrupted=submitted`. For a sub-agent, sxf then clears the label. If only the clear fails, the next `--resume` repairs the label without sending again. If the send response or the record is lost, inspect the terminal before you retry.
 
-Open the terminal with `hc attach <address>`. If the sub-agent is working or needs no continue message, clear the label with `hc label <address> interrupted=`. If it needs a continue message in an unfinished phase, run `hc label <address> interrupted=ready` and `--resume` again. For an uncertain continue message to the lead, use `hc label <address> interrupted=submitted` if the work is underway or no continuation is needed. If the lead still needs the message, use `hc label <address> interrupted=ready` and retry `--resume`. Recovery depends on herdr keeping the labels and on one supervisor resuming a phase at a time.
+Use the `hc attach` and `hc label` commands printed by sxf to target the original core. If the sub-agent is working or needs no continue message, clear its `interrupted` label. If it needs a continue message in an unfinished phase, set `interrupted=ready` and run `--resume` again. For an uncertain continue message to the lead, set `interrupted=submitted` if the work is underway or no continuation is needed. If the lead still needs the message, set `interrupted=ready` and retry `--resume`. Recovery depends on herdr keeping the labels and on one supervisor resuming a phase at a time.
 
 ### Refresh agent access
 
@@ -279,7 +281,7 @@ sxf spec 43 --resume implement --refresh-access
 
 sxf rereads `.sxf/config/access` and `.sxf/config/access.local`. It applies additions and removals to the saved variable names and external writable folders and keeps required worktree access. It prints the effective names and folders, then saves the new scope with the fresh attempt before launching the lead. Later phases and delegated agents use the updated scope. A regular file listed under `[folders]` makes the refresh fail. Missing folders still produce a warning and are skipped. If the settings are invalid or the save fails, the previous record stays usable and sxf stops before launch.
 
-For a shared-core run, select the same herdr core that started the run. Check your shell’s `HC_SESSION` and `HC_SOCKET` settings before restarting. A recorded dedicated run uses its checkout core. The restart keeps the run ID and recorded sxf release. That release must support `--refresh-access`, even if the checkout pin is newer. sxf filters the environment herdr gives each agent terminal by the allowed names. The allowed names can only pass values already present in that terminal environment.
+The restart keeps the recorded Herdr core, run ID and sxf release. That release must support `--refresh-access`, even if the checkout pin is newer. sxf filters the environment herdr gives each agent terminal by the allowed names. The allowed names can only pass values already present in that terminal environment.
 
 ### After a restart
 

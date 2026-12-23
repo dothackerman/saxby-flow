@@ -24,7 +24,7 @@ func main() {
 		out.plainError(err)
 		os.Exit(1)
 	}
-	if handled, err := runAgentCommand(os.Args[1:], newHCClient(), out); handled {
+	if handled, err := runAgentCommand(os.Args[1:], newAgentHCClient(), out); handled {
 		if err != nil {
 			out.plainError(err)
 			os.Exit(1)

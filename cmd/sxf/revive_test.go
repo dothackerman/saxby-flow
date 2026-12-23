@@ -282,7 +282,7 @@ func TestResumeLeavesUnclearLostSubAgentsToTheUser(t *testing.T) {
 			checkResumeReport(t, err,
 				"Sub-agent t2: Lost with an unclear interruption label ("+mark+"). Did not revive it",
 				command,
-				"hc label <new address> interrupted=ready",
+				"hc label '<new address>' interrupted=ready",
 				"Lead agent t4: Continue message skipped while sub-agent recovery is incomplete")
 			if got := l.hc.sent("t4"); len(got) != 0 || len(l.hc.runCommands()) != 1 {
 				t.Errorf("sent %q to the lead, started %q", got, l.hc.runCommands())

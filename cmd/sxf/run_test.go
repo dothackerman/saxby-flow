@@ -28,6 +28,8 @@ func leadLaunches(calls []string) []string {
 
 func TestRunThroughCLI(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "")
+	t.Setenv("HC_SOCKET", "")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	tmp := realTempDir(t)
 	selected := filepath.Join(tmp, "releases", "vtest", "sxf")
 	root := filepath.Join(tmp, "repo")
@@ -729,6 +731,8 @@ func TestRunLockChild(t *testing.T) {
 	if ready == "" {
 		return
 	}
+	t.Setenv("HC_SOCKET", "")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	hc := newFakeHC(t)
 	hc.onCall(func(call string) {
 		if strings.HasPrefix(call, "hc wait t1 ") {
@@ -815,6 +819,8 @@ esac
 `, 0o755)
 	t.Setenv("REAL_GIT", realGit)
 	t.Setenv("HC_TERMINAL_ID", "")
+	t.Setenv("HC_SOCKET", "")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 
 	for _, tc := range []struct {
 		name, kind    string

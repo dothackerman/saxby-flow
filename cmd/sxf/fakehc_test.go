@@ -425,6 +425,7 @@ func TestRecordHC(t *testing.T) {
 	r := startRealHC(t)
 	rc := &recorder{t: t, hc: r, work: filepath.Join(r.dir, "work"), samples: map[string][]sample{}}
 	rc.do("server", "start", "--json")
+	rc.do("server", "status", "--json")
 	if err := os.MkdirAll(rc.work, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -846,6 +847,7 @@ type fakeHC struct {
 	answered   []rawAnswer
 	clock      int64
 	requests   []hcBridgeRequest
+	otherCores map[string]*fakeHC
 }
 
 func newFakeHC(t testing.TB) *fakeHC {
@@ -873,24 +875,59 @@ func newFakeHC(t testing.TB) *fakeHC {
 
 func (f *fakeHC) executeCLI(request hcBridgeRequest) (string, error) {
 	f.mu.Lock()
+	if other := f.otherCores[request.Socket]; other != nil {
+		f.mu.Unlock()
+		return other.executeCLI(request)
+	}
 	f.requests = append(f.requests, request)
 	f.mu.Unlock()
 	out, err := f.exec(context.Background(), "", "hc", request.Args...)
-	if err != nil || !slices.Equal(request.Args, []string{"server", "start", "--json"}) {
+	if err != nil || request.StateHome == "" {
 		return out, err
 	}
+	session := request.Session
+	if session == "" {
+		session = "default"
+	}
+	dir := filepath.Join(request.StateHome, "herdr-core", session)
+	socket := request.Socket
+	if socket == "" {
+		socket = filepath.Join(dir, session+".sock")
+	}
+	var startup string
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case slices.Equal(request.Args, []string{"server", "start", "--json"}):
+		startup = out
+	case request.Args[0] == "ls":
+		if _, err := os.Stat(filepath.Join(dir, "core.json")); !errors.Is(err, os.ErrNotExist) {
+			return out, nil
+		}
+		startup = string(f.recordings["server"].samples[0].Stdout)
+	default:
+		return out, nil
+	}
 	var result struct{ Core json.RawMessage }
-	if err := json.Unmarshal([]byte(out), &result); err != nil {
+	if err := json.Unmarshal([]byte(startup), &result); err != nil {
 		return "", err
 	}
-	dir := filepath.Join(request.StateHome, "herdr-core", request.Session)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "core.json"), result.Core, 0o600); err != nil {
 		return "", err
 	}
-	return out, os.WriteFile(filepath.Join(dir, "core.lock"), []byte(request.Socket), 0o600)
+	return out, os.WriteFile(filepath.Join(dir, "core.lock"), []byte(socket), 0o600)
+}
+
+func (f *fakeHC) routeSocket(socket string, other *fakeHC) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.otherCores == nil {
+		f.otherCores = make(map[string]*fakeHC)
+	}
+	f.otherCores[socket] = other
 }
 
 func (f *fakeHC) cliRequests() []hcBridgeRequest {
@@ -1114,8 +1151,12 @@ func (f *fakeHC) lookup(ref string) *fakeEntry {
 
 func (f *fakeHC) answer(args []string) (string, error) {
 	command := args[0]
-	if slices.Equal(args, []string{"server", "start", "--json"}) {
-		return string(f.recordings["server"].samples[0].Stdout), nil
+	if command == "server" {
+		for _, sample := range f.recordings["server"].samples {
+			if slices.Equal(args, sample.Args) {
+				return string(sample.Stdout), nil
+			}
+		}
 	}
 	if command == "run" {
 		return f.runTerminal(args)

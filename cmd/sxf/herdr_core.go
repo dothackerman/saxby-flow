@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 type checkoutCore struct {
@@ -30,7 +31,16 @@ func checkoutSession(root string) string {
 
 func (c checkoutCore) validFor(root string) bool {
 	return c.Session == checkoutSession(root) && filepath.Base(c.Socket) == c.Session+".sock" &&
-		cleanAbsolutePath(c.Socket) && cleanAbsolutePath(c.StateHome)
+		c.validRoute()
+}
+
+func (c checkoutCore) validRoute() bool {
+	return validHerdrSession(c.Session) && cleanAbsolutePath(c.Socket) && cleanAbsolutePath(c.StateHome)
+}
+
+func validHerdrSession(session string) bool {
+	return filepath.IsLocal(session) && filepath.Base(session) == session && session != "." && strings.TrimSpace(session) == session &&
+		!strings.ContainsAny(session, `\:*?"<>|`) && !strings.ContainsFunc(session, unicode.IsControl)
 }
 
 func cleanAbsolutePath(path string) bool {
@@ -49,7 +59,7 @@ func (c *checkoutCore) command(args ...string) string {
 	if c == nil {
 		return shellCommand(append([]string{"hc"}, args...))
 	}
-	return shellCommand(slices.Concat([]string{"env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET"}, c.routingEnv(), []string{"hc"}, args))
+	return shellCommand(slices.Concat([]string{"env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET", "-u", "HC_SCOPE"}, c.routingEnv(), []string{"hc"}, args))
 }
 
 func (c checkoutCore) client(names []string) hcClient {
@@ -62,10 +72,111 @@ func (c checkoutCore) client(names []string) hcClient {
 		}
 		return strings.HasPrefix(name, "HC_") || strings.HasPrefix(name, "HERDR")
 	})
+	return c.routedClient(env)
+}
+
+func (c checkoutCore) routedClient(env []string) hcClient {
 	env = append(env, c.routingEnv()...)
-	return hcClient{exec: func(ctx context.Context, dir, program string, args ...string) (string, error) {
+	return hcClient{core: &c, exec: func(ctx context.Context, dir, program string, args ...string) (string, error) {
 		return herdrCommandEnv(ctx, dir, env, program, args...)
 	}}
+}
+
+func (c checkoutCore) sharedClient() (hcClient, string) {
+	terminal := os.Getenv("HC_TERMINAL_ID")
+	if os.Getenv("HC_TERMINAL_SOCKET") != c.Socket {
+		terminal = ""
+	}
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE":
+			return terminal == ""
+		default:
+			return false
+		}
+	})
+	return c.routedClient(env), terminal
+}
+
+func herdrStateHome() (string, error) {
+	if state := os.Getenv("XDG_STATE_HOME"); state != "" {
+		return resolvedPath(state), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return resolvedPath(filepath.Join(home, ".local", "state")), nil
+}
+
+func sharedRunCore(ctx context.Context, hc hcClient) (*checkoutCore, error) {
+	stateHome, err := herdrStateHome()
+	if err != nil {
+		return nil, err
+	}
+	core := checkoutCore{StateHome: stateHome, Session: strings.TrimSpace(os.Getenv("HC_SESSION")), Socket: os.Getenv("HC_SOCKET")}
+	if core.Session == "" {
+		core.Session = "default"
+	}
+	if !validHerdrSession(core.Session) {
+		return nil, errors.New("cannot identify the shared Herdr session. Inspect it with hc ls --all")
+	}
+	explicitSocket := core.Socket != ""
+	if !explicitSocket {
+		endpoint, err := os.ReadFile(filepath.Join(core.stateDir(), "core.lock"))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		core.Socket = string(endpoint)
+	}
+	if !core.validRoute() {
+		return nil, errors.New("cannot identify the shared Herdr route. Inspect it with hc ls --all")
+	}
+	core.ID, err = answeringCoreID(ctx, hc, "status")
+	if err != nil {
+		return nil, core.recoveryError("could not identify the core answering on the socket")
+	}
+	if !explicitSocket {
+		if id, err := core.stateID(); err != nil || id != core.ID {
+			return nil, core.recoveryError("the answering core differs from the Herdr state for this session")
+		}
+	}
+	return &core, nil
+}
+
+func (c checkoutCore) verifyShared(ctx context.Context, hc hcClient) error {
+	stateID, err := c.stateID()
+	if err != nil || stateID != c.ID {
+		conn, err := net.DialTimeout("unix", c.Socket, time.Second)
+		if err != nil {
+			return c.recoveryError("the recorded Herdr state or socket is unavailable")
+		}
+		_ = conn.Close()
+	}
+	if id, err := answeringCoreID(ctx, hc, "status"); err != nil || id != c.ID {
+		return c.recoveryError("the recorded socket could not be verified as the original core")
+	}
+	return nil
+}
+
+func (c checkoutCore) recoveryError(reason string) error {
+	return fmt.Errorf("cannot verify original Herdr core %s: %s. Inspect %s and %s before retrying", c.Session, reason, c.Socket, c.stateDir())
+}
+
+func answeringCoreID(ctx context.Context, hc hcClient, operation string) (string, error) {
+	answer, err := hc.call(ctx, "server", operation, "--json")
+	if err != nil {
+		return "", err
+	}
+	var result struct{ Core struct{ ID string } }
+	if json.Unmarshal([]byte(answer), &result) != nil || !validIdentity(result.Core.ID) {
+		return "", errors.New("hc server " + operation + " returned no valid core identity")
+	}
+	return result.Core.ID, nil
 }
 
 func lockCheckoutCore(ctx context.Context, root string) (*os.File, error) {
@@ -127,21 +238,17 @@ func startCheckoutCore(ctx context.Context, root string, recorded *checkoutCore,
 
 	starting, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	answer, err := core.client(names).call(starting, "server", "start", "--json")
+	id, err := answeringCoreID(starting, core.client(names), "start")
 	if err != nil {
 		if starting.Err() != nil {
 			return nil, core.ownershipError(fmt.Errorf("explicit Herdr start did not finish: %w", starting.Err()))
 		}
 		return nil, core.ownershipError(errors.New("hc server start failed; check that hc supports explicit startup and inspect the core's state"))
 	}
-	var result struct{ Core struct{ ID string } }
-	if json.Unmarshal([]byte(answer), &result) != nil || !validIdentity(result.Core.ID) {
-		return nil, core.ownershipError(errors.New("hc server start returned no valid core identity"))
-	}
 	if stateID == "" {
 		stateID, err = core.stateID()
 	}
-	if err != nil || stateID != result.Core.ID {
+	if err != nil || stateID != id {
 		return nil, core.ownershipError(errors.New("the core answering on the socket differs from the checkout's Herdr state"))
 	}
 	if core.ID == "" {
@@ -173,15 +280,10 @@ func loadCheckoutCore(path, root string, recorded *checkoutCore) (*checkoutCore,
 	}
 
 	core.Session = checkoutSession(root)
-	core.StateHome = os.Getenv("XDG_STATE_HOME")
-	if core.StateHome == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		core.StateHome = filepath.Join(home, ".local", "state")
+	core.StateHome, err = herdrStateHome()
+	if err != nil {
+		return nil, err
 	}
-	core.StateHome = resolvedPath(core.StateHome)
 	if !cleanAbsolutePath(core.StateHome) {
 		return nil, errors.New("dedicated Herdr cores require an absolute XDG_STATE_HOME")
 	}
@@ -235,6 +337,9 @@ func verifyCoreSocket(socket string) error {
 		return errors.New("the socket path is occupied by another file")
 	}
 	conn, err := net.DialTimeout("unix", socket, time.Second)
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return nil
+	}
 	if err != nil {
 		return errors.New("the socket exists but does not accept connections")
 	}

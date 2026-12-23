@@ -56,9 +56,20 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		return err
 	}
 	record := records.requested
-	dedicated, err := dedicatedCoreConfigured(root)
-	if err != nil {
-		return err
+	recordedResume := inv.Resume && record != nil
+	if recordedResume && record.Version != version {
+		return fmt.Errorf("run requires sxf version %s; this executable is %s", record.Version, version)
+	}
+	var dedicated bool
+	var recordedCore, sharedCore *checkoutCore
+	if recordedResume {
+		recordedCore, sharedCore = record.HerdrCore, record.SharedCore
+		dedicated = recordedCore != nil
+	} else {
+		dedicated, err = dedicatedCoreConfigured(root)
+		if err != nil {
+			return err
+		}
 	}
 	if inv.RefreshAccess && record == nil {
 		return fmt.Errorf("--refresh-access requires a local run record for %s #%s", inv.Kind, inv.Issue)
@@ -68,15 +79,6 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 			return missingRunRecord(inv)
 		}
 		return records.checkAgents(ctx, hc, root, inv)
-	}
-	recordedResume := inv.Resume && record != nil
-	if recordedResume && record.Version != version {
-		return fmt.Errorf("run requires sxf version %s; this executable is %s", record.Version, version)
-	}
-	var recordedCore *checkoutCore
-	if recordedResume {
-		recordedCore = record.HerdrCore
-		dedicated = recordedCore != nil
 	}
 	config := filepath.Join(root, ".sxf/config", inv.Kind+".md")
 	source, err := os.ReadFile(config)
@@ -112,17 +114,41 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		}
 	}
 	var core *checkoutCore
+	parentTerminal := os.Getenv("HC_TERMINAL_ID")
 	releaseCore := func() {}
 	if dedicated {
 		core, releaseCore, err = selectCheckoutCore(ctx, root, recordedCore, scope.names)
 		if err != nil {
+			if recordedResume {
+				err = fmt.Errorf("%w\nInspect the run record %s", err, recordPath(root, inv))
+			}
 			return stoppedBeforeAgents(ctx, inv.Issue, err)
 		}
 		defer releaseCore()
 		hc = core.client(scope.names)
+		parentTerminal = ""
+	} else if sharedCore != nil {
+		hc, parentTerminal = sharedCore.sharedClient()
+		if err := sharedCore.verifyShared(ctx, hc); err != nil {
+			return stoppedBeforeAgents(ctx, inv.Issue, fmt.Errorf("%w\nInspect the run record %s", err, recordPath(root, inv)))
+		}
 	}
 	if err := records.checkAgents(ctx, hc, root, inv); err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
+	}
+	if !dedicated && sharedCore == nil {
+		if recordedResume {
+			if err := record.verifyLegacyCore(ctx, hc, inv); err != nil {
+				return stoppedBeforeAgents(ctx, inv.Issue, err)
+			}
+		}
+		sharedCore, err = sharedRunCore(ctx, hc)
+		if err != nil {
+			return stoppedBeforeAgents(ctx, inv.Issue, err)
+		}
+		if sharedCore != nil {
+			hc, parentTerminal = sharedCore.sharedClient()
+		}
 	}
 	run, err := target.prepareRun(ctx, inv, out)
 	releaseCore()
@@ -134,7 +160,8 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	run.Executable = selected
 	run.EnvNames = scope.names
 	run.AccessFolders = scope.folders
-	run.HerdrCore = core
+	run.HerdrCore = hc.core
+	run.DedicatedCore = dedicated
 
 	if recordedResume {
 		if run.Branch != record.Branch {
@@ -171,9 +198,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		out.say("phase %s: %s", p.Name, strings.Join(settings, ", "))
 	}
 	supervisor := newPhaseSupervisor(hc, out, pause)
-	if core != nil {
-		supervisor.parentTerminal = ""
-	}
+	supervisor.parentTerminal = parentTerminal
 	var previousRunID, previousAttempt string
 	if record != nil {
 		previousRunID, previousAttempt = record.RunID, record.Attempt
@@ -185,6 +210,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		}
 		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, HerdrCore: core}
 	}
+	record.SharedCore = sharedCore
 	run.RunID, run.Attempt, run.RecordedPhase = record.RunID, record.Attempt, record.Phase.Name
 	supervisor.beforeLaunch = func(p phase, labels map[string]string) error {
 		attempt, err := newIdentity()
