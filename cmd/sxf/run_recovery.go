@@ -75,12 +75,39 @@ func (rr issueRunRecords) checkAgents(ctx context.Context, hc hcClient, root str
 		if kind == "ticket" || kind == "spec" {
 			subject = kind + " #" + inv.Issue
 		}
-		return fmt.Errorf("matching local run record is missing for an agent for %s in %s. Inspect it with hc get %s --json and preserve existing records before restoring the matching record", subject, term.Cwd, term.Address)
+		return fmt.Errorf("matching local run record is missing for an agent for %s in %s. Inspect it with %s and preserve existing records before restoring the matching record", subject, term.Cwd, hc.core.command("get", term.Address, "--json"))
+	}
+	if err := verifyActiveRun(root, inv, rr.requested); err != nil {
+		return err
+	}
+	if err := verifyActiveRun(root, invocation{Kind: otherKind(inv.Kind), Issue: inv.Issue}, rr.other); err != nil {
+		return err
 	}
 	if rr.requested == nil && inv.Resume && inv.Phase == "" {
-		return fmt.Errorf("no local run record for %s #%s; choose a phase with --resume <phase> on another machine", inv.Kind, inv.Issue)
+		return missingRunRecord(inv)
 	}
 	return nil
+}
+
+func missingRunRecord(inv invocation) error {
+	return fmt.Errorf("no local run record for %s #%s; choose a phase with --resume <phase> on another machine", inv.Kind, inv.Issue)
+}
+
+func (r *runRecord) verifyLegacyCore(ctx context.Context, hc hcClient, inv invocation) error {
+	terms, err := hc.listAll(ctx, map[string]string{labelRunID: r.RunID, labelAttempt: r.Attempt})
+	if err != nil {
+		return err
+	}
+	for _, item := range terms {
+		term, err := hc.get(ctx, item.Address)
+		if err != nil {
+			return err
+		}
+		if term.matchesAttempt(r) {
+			return nil
+		}
+	}
+	return fmt.Errorf("cannot identify the original Herdr core for %s #%s. Inspect %s, select the original core in your shell, then check its terminals with hc ls --all before retrying", r.Kind, r.Issue, recordPath(r.Checkout, inv))
 }
 
 func (rr issueRunRecords) accountsFor(agent terminal) bool {

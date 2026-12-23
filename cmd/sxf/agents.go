@@ -9,11 +9,12 @@ import (
 )
 
 type runInfo struct {
-	RefreshAccess                                                         bool
+	RefreshAccess, DedicatedCore                                          bool
 	Repo                                                                  githubRepo
 	Kind, Issue, Branch, BaseRef, Worktree, Worktrees, GitDir, Executable string
 	EnvNames, AccessFolders                                               []string
 	RunID, Attempt, RecordedPhase                                         string
+	HerdrCore                                                             *checkoutCore
 }
 
 var shellWord = regexp.MustCompile(`^[a-zA-Z0-9_./:=+-]+$`)

@@ -15,18 +15,20 @@ import (
 )
 
 type runRecord struct {
-	Schema          int      `json:"schema"`
-	Checkout        string   `json:"checkout"`
-	Kind            string   `json:"kind"`
-	Issue           string   `json:"issue"`
-	Branch          string   `json:"branch"`
-	RunID           string   `json:"run_id"`
-	Version         string   `json:"version"`
-	EnvNames        []string `json:"env_names"`
-	WritableFolders []string `json:"writable_folders"`
-	Phase           phase    `json:"phase"`
-	Attempt         string   `json:"attempt"`
-	Completed       bool     `json:"completed"`
+	Schema          int           `json:"schema"`
+	Checkout        string        `json:"checkout"`
+	Kind            string        `json:"kind"`
+	Issue           string        `json:"issue"`
+	Branch          string        `json:"branch"`
+	RunID           string        `json:"run_id"`
+	Version         string        `json:"version"`
+	EnvNames        []string      `json:"env_names"`
+	WritableFolders []string      `json:"writable_folders"`
+	Phase           phase         `json:"phase"`
+	Attempt         string        `json:"attempt"`
+	Completed       bool          `json:"completed"`
+	HerdrCore       *checkoutCore `json:"herdr_core,omitempty"`
+	SharedCore      *checkoutCore `json:"shared_herdr_core,omitempty"`
 }
 
 func recordPath(root string, inv invocation) string {
@@ -80,6 +82,12 @@ func loadRunRecord(root string, inv invocation) (*runRecord, error) {
 	}
 	if record.Schema != 1 || record.Checkout != root || record.Kind != inv.Kind || record.Issue != inv.Issue || !filepath.IsLocal(record.Branch) || !validIdentity(record.RunID) || (record.Version != "dev" && !validRelease(record.Version)) || !validIdentity(record.Attempt) || !validRecordedPhase(record.Phase) {
 		return nil, fmt.Errorf("unsupported or inconsistent run record %s", path)
+	}
+	if core := record.HerdrCore; string(fields["herdr_core"]) == "null" || core != nil && (!core.validFor(root) || !validIdentity(core.ID)) {
+		return nil, fmt.Errorf("invalid dedicated Herdr core in run record %s", path)
+	}
+	if core := record.SharedCore; string(fields["shared_herdr_core"]) == "null" || core != nil && (record.HerdrCore != nil || !core.validRoute() || !validIdentity(core.ID)) {
+		return nil, fmt.Errorf("invalid shared Herdr core in run record %s", path)
 	}
 	for _, name := range record.EnvNames {
 		if !envName.MatchString(name) {
@@ -171,11 +179,46 @@ func (m model) validRecorded() bool {
 }
 
 func saveRunRecord(root string, inv invocation, record *runRecord) error {
-	data, err := json.MarshalIndent(record, "", "  ")
+	return saveLocalJSON(recordPath(root, inv), record)
+}
+
+func saveRunAttempt(root string, inv invocation, record *runRecord, previousRunID string) error {
+	marker := recordPath(root, inv) + ".active"
+	if record.RunID == previousRunID {
+		_, previousMarkerErr := os.Lstat(marker)
+		if err := saveLocalJSON(marker, record.RunID); err != nil {
+			return err
+		}
+		err := saveRunRecord(root, inv, record)
+		if err != nil && errors.Is(previousMarkerErr, os.ErrNotExist) {
+			return errors.Join(err, os.Remove(marker))
+		}
+		return err
+	}
+	if err := saveRunRecord(root, inv, record); err != nil {
+		return err
+	}
+	return saveLocalJSON(marker, record.RunID)
+}
+
+func verifyActiveRun(root string, inv invocation, record *runRecord) error {
+	path := recordPath(root, inv)
+	data, err := os.ReadFile(path + ".active")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var id string
+	if err != nil || record == nil || json.Unmarshal(data, &id) != nil || id != record.RunID {
+		return fmt.Errorf("matching local run record is missing or inconsistent for %s #%s. Inspect %s.active and restore %s before launching another agent", inv.Kind, inv.Issue, path, path)
+	}
+	return nil
+}
+
+func saveLocalJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	path := recordPath(root, inv)
 	f, err := os.CreateTemp(filepath.Dir(path), ".record-*")
 	if err != nil {
 		return err

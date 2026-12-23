@@ -56,15 +56,22 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		return err
 	}
 	record := records.requested
+	recordedResume := inv.Resume && record != nil
+	if recordedResume && record.Version != version {
+		return fmt.Errorf("run requires sxf version %s; this executable is %s", record.Version, version)
+	}
+	selection, err := selectRunCore(root, inv, records)
+	if err != nil {
+		return err
+	}
 	if inv.RefreshAccess && record == nil {
 		return fmt.Errorf("--refresh-access requires a local run record for %s #%s", inv.Kind, inv.Issue)
 	}
 	if record == nil && inv.Resume && inv.Phase == "" {
-		return records.checkAgents(ctx, hc, root, inv)
-	}
-	recordedResume := inv.Resume && record != nil
-	if recordedResume && record.Version != version {
-		return fmt.Errorf("run requires sxf version %s; this executable is %s", record.Version, version)
+		if err := selection.checkShellCore(ctx, hc); err != nil {
+			return err
+		}
+		return missingRunRecord(inv)
 	}
 	config := filepath.Join(root, ".sxf/config", inv.Kind+".md")
 	source, err := os.ReadFile(config)
@@ -99,18 +106,27 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 			return unnamedPhase(err, config)
 		}
 	}
-	if err := records.checkAgents(ctx, hc, root, inv); err != nil {
+	connection, err := selection.connect(ctx, hc, scope.names, out)
+	if err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
+	defer connection.release()
+	core := connection.dedicated
+	hc = connection.client
 	run, err := target.prepareRun(ctx, inv, out)
 	if err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
+	}
+	if recordedResume && record.unfinished() && !inv.RefreshAccess {
+		connection.release()
 	}
 	run.Kind = inv.Kind
 	run.RefreshAccess = inv.RefreshAccess
 	run.Executable = selected
 	run.EnvNames = scope.names
 	run.AccessFolders = scope.folders
+	run.HerdrCore = hc.core
+	run.DedicatedCore = core != nil
 
 	if recordedResume {
 		if run.Branch != record.Branch {
@@ -128,7 +144,16 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err := checkSkills(run.Worktree, phases); err != nil {
 		return err
 	}
+	if inv.RefreshAccess && core != nil {
+		if err := core.refreshForRestart(ctx, hc, root, scope.names, record.RunID); err != nil {
+			return stoppedBeforeAgents(ctx, inv.Issue, err)
+		}
+	}
 	out.say("run #%s: branch %s, worktree %s, base ref %s", inv.Issue, run.Branch, run.Worktree, run.BaseRef)
+	if core != nil {
+		out.say("run #%s: dedicated Herdr core %s (%s)", inv.Issue, core.Session, core.Socket)
+		out.say("run #%s: inspect with %s", inv.Issue, core.command("ls", "--all"))
+	}
 	if len(run.EnvNames) > 0 {
 		out.say("run #%s: environment passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
 	} else if inv.RefreshAccess {
@@ -143,6 +168,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		out.say("phase %s: %s", p.Name, strings.Join(settings, ", "))
 	}
 	supervisor := newPhaseSupervisor(hc, out, pause)
+	supervisor.parentTerminal = connection.parentTerminal
 	var previousRunID, previousAttempt string
 	if record != nil {
 		previousRunID, previousAttempt = record.RunID, record.Attempt
@@ -152,8 +178,9 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err != nil {
 			return err
 		}
-		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version}
+		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, HerdrCore: core}
 	}
+	record.SharedCore = connection.shared
 	run.RunID, run.Attempt, run.RecordedPhase = record.RunID, record.Attempt, record.Phase.Name
 	supervisor.beforeLaunch = func(p phase, labels map[string]string) error {
 		attempt, err := newIdentity()
@@ -170,9 +197,10 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		record.Phase, record.Attempt, record.Completed = p, attempt, false
 		record.EnvNames = run.EnvNames
 		record.WritableFolders = append([]string{run.Worktrees}, run.AccessFolders...)
-		if err := saveRunRecord(root, inv, record); err != nil {
+		if err := saveRunAttempt(root, inv, record, previousRunID); err != nil {
 			return err
 		}
+		connection.release()
 		previousRunID, previousAttempt = record.RunID, attempt
 		labels[labelRunID], labels[labelAttempt] = record.RunID, attempt
 		labels["sxf-checkout"], labels["sxf-kind"] = root, inv.Kind
@@ -201,6 +229,10 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err := saveRunRecord(root, inv, record); err != nil {
 		return err
 	}
+	if err := os.Remove(recordPath(root, inv) + ".active"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	connection.release()
 	url, err := run.Repo.gh(ctx, "pr", "view", run.Branch, "--json", "url", "-q", ".url")
 	if ctx.Err() != nil {
 		return fmt.Errorf("run #%s: all phases are done. Stopped before looking up the pull request", inv.Issue)

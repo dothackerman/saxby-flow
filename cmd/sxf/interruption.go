@@ -45,8 +45,8 @@ func decideResume(sub terminal) resumeDecision {
 	}
 }
 
-func markSubAgentReady(address string) string {
-	return "hc label " + address + " interrupted=" + continuationReady
+func (s phaseSupervisor) continuationReadyCommand(address string) string {
+	return s.hc.core.command("label", address, "interrupted="+continuationReady)
 }
 
 type interruptionRecord struct {

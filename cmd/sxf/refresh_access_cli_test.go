@@ -208,3 +208,59 @@ func TestBuiltCLISpecRefreshRejectsInvalidSettingsAndPreservesRecord(t *testing.
 		}
 	}
 }
+
+func TestBuiltCLIFailedRefreshSavePreservesCompletedRun(t *testing.T) {
+	releases := t.TempDir()
+	buildCLIRelease(t, releases, "v1.0.0")
+	for _, file := range []string{"ticket-7.json.active", "ticket-7.json"} {
+		t.Run(file, func(t *testing.T) {
+			r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
+			r.hc.expect(turnEnds("t1", "done").label("verdict", "done"), turnEnds("t2", "done").label("verdict", "done"))
+			if out, err := r.run(); err != nil {
+				t.Fatalf("start run: %v\n%s", err, out)
+			}
+			path := filepath.Join(r.root, ".sxf/runs/ticket-7.json")
+			before := readAccessRecord(t, path)
+			put(t, filepath.Join(r.root, ".sxf/config/access"), "[variables]\nNEW_SCOPE\n", 0o644)
+
+			marker := path + ".active"
+			blocked := filepath.Join(filepath.Dir(path), file)
+			r.hc.onCall(func(call string) {
+				if call != "hc ls --json" {
+					return
+				}
+				if blocked == path {
+					if err := os.Rename(path, path+".bak"); err != nil {
+						t.Error(err)
+					}
+				}
+				if err := os.Mkdir(blocked, 0o700); err != nil {
+					t.Error(err)
+				}
+			})
+			out, err := r.run("--resume", "implement", "--refresh-access")
+			r.hc.onCall(nil)
+			if err == nil || !strings.Contains(out, blocked) {
+				t.Fatalf("expected failure saving %s: %v\n%s", blocked, err, out)
+			}
+			if err := os.Remove(blocked); err != nil {
+				t.Fatal(err)
+			}
+			if blocked == path {
+				if err := os.Rename(path+".bak", path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Errorf("failed restart left an active marker: %v", err)
+			}
+			requireUnchangedAccess(t, path, before)
+			if out, err := r.run("--resume"); err != nil || !strings.Contains(out, "environment passes ORIGINAL_SCOPE") {
+				t.Errorf("resume previous run: %v\n%s", err, out)
+			}
+			if got := len(r.hc.runCommands()); got != 2 {
+				t.Errorf("launches after failed restart and resume = %d, want two", got)
+			}
+		})
+	}
+}

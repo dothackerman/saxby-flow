@@ -54,7 +54,7 @@ func newResumeCLIWithReleases(t *testing.T, releases, oldRelease, newRelease str
 case "$1 $2" in
  'auth status') exit 0 ;;
  'release view') printf '%s\n' "$SXF_TEST_LATEST_RELEASE" ;;
- 'issue view') printf '{"id":"I_7","state":"%s"}\n' "${SXF_TEST_ISSUE_STATE:-OPEN}" ;;
+ 'issue view') printf '{"id":"I_%s","state":"%s"}\n' "$3" "${SXF_TEST_ISSUE_STATE:-OPEN}" ;;
  'repo view') echo '{"defaultBranchRef":{"name":"main"},"url":"https://github.com/owner/repo"}' ;;
  'api graphql')
    case "$(printf '%s' "$*" | tr -d '[:space:]')" in
@@ -73,7 +73,7 @@ case "$1 $2" in
    fi ;;
  'pr list')
    if [ -n "$SXF_TEST_BRANCH_LOOKUP" ]; then touch "$SXF_TEST_BRANCH_LOOKUP"; fi
-   echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]}]' ;;
+   echo '[{"headRefName":"issue-7","closingIssuesReferences":[{"id":"I_7"}]},{"headRefName":"issue-8","closingIssuesReferences":[{"id":"I_8"}]}]' ;;
  'pr view') echo https://example.test/pull/7 ;;
  *) exit 1 ;;
 esac
