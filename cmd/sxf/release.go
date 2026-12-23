@@ -208,6 +208,17 @@ func selectRelease(args []string) (string, error) {
 	if current == selected {
 		return selected, nil
 	}
+	if inv.RefreshAccess {
+		ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
+		defer cancel()
+		help, err := command(ctx, root, selected, "--help")
+		if err != nil {
+			return "", fmt.Errorf("could not check --refresh-access support in sxf %s: %w", pin, err)
+		}
+		if !strings.Contains(help, "--refresh-access") {
+			return "", fmt.Errorf("sxf %s does not support --refresh-access; resuming uses the run's recorded release", pin)
+		}
+	}
 	if selectedRunLock != nil {
 		if err := records.checkAgents(context.Background(), newHCClient(), root, inv); err != nil {
 			return "", err

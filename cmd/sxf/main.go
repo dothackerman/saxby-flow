@@ -14,7 +14,7 @@ var version = "dev"
 const (
 	installUsage   = "sxf install [--upgrade] [--yes | --no-input]"
 	configureUsage = "sxf configure [--yes | --no-input]"
-	cliUsage       = "usage: sxf ticket|spec <number> [--adopt] [--resume [<phase>]] | " + installUsage + " | " + configureUsage + " | sxf --version"
+	cliUsage       = "usage: sxf ticket|spec <number> [--adopt] [--resume [<phase> [--refresh-access]]] | " + installUsage + " | " + configureUsage + " | sxf --version"
 )
 
 func main() {
@@ -111,9 +111,9 @@ func dispatch(ctx context.Context, args []string, out *terminalOutput, selected 
 }
 
 type invocation struct {
-	Kind, Issue   string
-	Adopt, Resume bool
-	Phase         string
+	Kind, Issue                  string
+	Adopt, Resume, RefreshAccess bool
+	Phase                        string
 }
 
 func parseArgs(args []string) (invocation, error) {
@@ -130,12 +130,18 @@ func parseArgs(args []string) (invocation, error) {
 	if len(rest) > 0 && rest[0] == "--adopt" {
 		inv.Adopt, rest = true, rest[1:]
 	}
+	if len(rest) > 0 && rest[len(rest)-1] == "--refresh-access" {
+		inv.RefreshAccess, rest = true, rest[:len(rest)-1]
+	}
 	if len(rest) > 2 || (len(rest) > 0 && rest[0] != "--resume") || (len(rest) == 2 && rest[1] == "") {
 		return invocation{}, usage
 	}
 	inv.Resume = len(rest) > 0
 	if len(rest) == 2 {
 		inv.Phase = rest[1]
+	}
+	if inv.RefreshAccess && (inv.Phase == "" || inv.Phase == "--refresh-access") {
+		return invocation{}, errors.New("--refresh-access requires --resume <phase>")
 	}
 	return inv, nil
 }

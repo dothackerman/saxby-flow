@@ -189,6 +189,13 @@ func TestPublishedInstallerUpgradesV040AndResumesRecordedRun(t *testing.T) {
 		}
 	}
 	const versionNotice = "run uses recorded sxf version v0.4.0; checkout pins v0.5.0"
+	out, err := r.invoke(r.root, shared, "ticket", "7", "--resume", "implement", "--refresh-access")
+	if err == nil || !strings.Contains(out, versionNotice) || !strings.Contains(out, "sxf v0.4.0 does not support --refresh-access") || len(r.hc.runCommands()) != 0 {
+		t.Fatalf("refresh of a run pinned to an older release: %v\n%s", err, out)
+	}
+	if data, err := os.ReadFile(filepath.Join(r.root, ".sxf/runs/ticket-7.json")); err != nil || string(data) != record {
+		t.Fatalf("unsupported refresh changed the run record: %v\n%s", err, data)
+	}
 	r.hc.expect(startsIdle("t2"), turnEnds("t2", "done").label("verdict", "done"), turnEnds("t3", "done").label("verdict", "done"))
 	continued := run([]string{"--resume"}, versionNotice, "lead=opus:high, reviewer=gpt-old:high")
 	checkScope(continued, r.older, "ORIGINAL_SCOPE", recordedFolder)

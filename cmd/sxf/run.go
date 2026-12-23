@@ -56,6 +56,9 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		return err
 	}
 	record := records.requested
+	if inv.RefreshAccess && record == nil {
+		return fmt.Errorf("--refresh-access requires a local run record for %s #%s", inv.Kind, inv.Issue)
+	}
 	if record == nil && inv.Resume && inv.Phase == "" {
 		return records.checkAgents(ctx, hc, root, inv)
 	}
@@ -73,7 +76,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		return fmt.Errorf("%s:\n%w", config, err)
 	}
 	var scope accessScope
-	if recordedResume {
+	if recordedResume && !inv.RefreshAccess {
 		scope = record.accessScope()
 	} else {
 		scope, err = readAccessScope(filepath.Dir(config), out)
@@ -109,7 +112,6 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if run.Branch != record.Branch {
 			return fmt.Errorf("run branch %s differs from recorded branch %s", run.Branch, record.Branch)
 		}
-		run.EnvNames = record.EnvNames
 		run.Worktrees = record.WritableFolders[0]
 		if inv.Phase == "" && !record.Completed {
 			i, err := phaseIndex(phases, record.Phase.Name)
@@ -125,6 +127,8 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	out.say("run #%s: branch %s, worktree %s, base ref %s", inv.Issue, run.Branch, run.Worktree, run.BaseRef)
 	if len(run.EnvNames) > 0 {
 		out.say("run #%s: environment passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
+	} else if inv.RefreshAccess {
+		out.say("run #%s: no additional environment variable names", inv.Issue)
 	}
 	out.say("run #%s: writable folders %s", inv.Issue, strings.Join(append([]string{run.GitDir, run.Worktrees}, run.AccessFolders...), ", "))
 	for _, p := range phases {
@@ -144,7 +148,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err != nil {
 			return err
 		}
-		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, EnvNames: scope.names, WritableFolders: append([]string{run.Worktrees}, scope.folders...)}
+		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version}
 	}
 	run.RunID, run.Attempt, run.RecordedPhase = record.RunID, record.Attempt, record.Phase.Name
 	supervisor.beforeLaunch = func(p phase, labels map[string]string) error {
@@ -160,6 +164,8 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 			defer func() { _ = lock.Close() }()
 		}
 		record.Phase, record.Attempt, record.Completed = p, attempt, false
+		record.EnvNames = run.EnvNames
+		record.WritableFolders = append([]string{run.Worktrees}, run.AccessFolders...)
 		if err := saveRunRecord(root, inv, record); err != nil {
 			return err
 		}
