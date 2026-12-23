@@ -84,7 +84,7 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 			return err
 		}
 	}
-	s.output.say("phase %s: lead agent %s. Open it with hc attach %s", p.Name, address, address)
+	s.output.say("phase %s: lead agent %s. Open it with %s", p.Name, address, run.HerdrCore.command("attach", address))
 	if fresh {
 		s.announce(ctx, run, p, address)
 	} else if err := s.continueAgents(ctx, run, p.Name, address); err != nil {
@@ -143,7 +143,7 @@ func (s phaseSupervisor) start(ctx context.Context, p phase, run runInfo) (strin
 			return "", &phaseStop{reason: leadPreparationFailed, cause: err}
 		}
 	}
-	address, err := s.startTerminal(ctx, launch{name: name, cwd: run.Worktree, labels: labels, command: command})
+	address, err := s.startTerminal(ctx, launch{name: name, cwd: run.Worktree, labels: labels, command: command, noParent: run.DedicatedCore})
 	if err != nil {
 		return "", &phaseStop{reason: leadLaunchFailed, cause: err}
 	}
@@ -518,24 +518,24 @@ func (s phaseSupervisor) interruptSubAgent(ctx context.Context, sub terminal) er
 	address := sub.Address
 	interruption := interruptionOf(s.hc, sub)
 	if err := interruption.recordAttempt(ctx); err != nil {
-		guidance := "Inspect the sub-agent with hc attach " + address + ". If you stop it manually and confirm it needs a continue message, use " +
-			markSubAgentReady(address) + " before retrying --resume."
+		guidance := "Inspect the sub-agent with " + s.hc.core.command("attach", address) + ". If you stop it manually and confirm it needs a continue message, use " +
+			s.continuationReadyCommand(address) + " before retrying --resume."
 		return fmt.Errorf("sub-agent %s: skipped interruption because sxf could not record the attempt: %w\n%s", address, err, guidance)
 	}
 	outcome, err := s.hc.interrupt(ctx, address)
 	if err != nil {
-		return fmt.Errorf("sub-agent %s: could not confirm interruption: %w\n%s", address, err, inspectContinuation("sub-agent", address))
+		return fmt.Errorf("sub-agent %s: could not confirm interruption: %w\n%s", address, err, s.inspectContinuation("sub-agent", address))
 	}
 	switch outcome {
 	case "exited":
 		return nil
 	case "stopped":
 		if err := interruption.recordStopped(ctx); err != nil {
-			return fmt.Errorf("sub-agent %s: could not record the confirmed interruption: %w\n%s", address, err, inspectContinuation("sub-agent", address))
+			return fmt.Errorf("sub-agent %s: could not record the confirmed interruption: %w\n%s", address, err, s.inspectContinuation("sub-agent", address))
 		}
 		return nil
 	default:
-		return fmt.Errorf("sub-agent %s: herdr did not confirm interruption (outcome %q)\n%s", address, outcome, inspectContinuation("sub-agent", address))
+		return fmt.Errorf("sub-agent %s: herdr did not confirm interruption (outcome %q)\n%s", address, outcome, s.inspectContinuation("sub-agent", address))
 	}
 }
 
@@ -549,7 +549,7 @@ func stoppedError(run runInfo, phase, address string, interruptErr error) error 
 	if interruptErr != nil {
 		lines = []string{fmt.Sprintf("run #%s: stopped in phase %s, but interrupting the agents failed. Some may still be working.", run.Issue, phase), interruptErr.Error()}
 	}
-	lines = append(lines, "Open the lead agent: hc attach "+address, fmt.Sprintf("Continue the run: sxf %s %s --resume", run.Kind, run.Issue))
+	lines = append(lines, "Open the lead agent: "+run.HerdrCore.command("attach", address), fmt.Sprintf("Continue the run: sxf %s %s --resume", run.Kind, run.Issue))
 	return errors.New(strings.Join(lines, "\n"))
 }
 

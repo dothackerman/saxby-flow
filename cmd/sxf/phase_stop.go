@@ -39,7 +39,7 @@ func (s phaseStop) report(run runInfo, phase, address string) error {
 	var commands []string
 	switch s.reason {
 	case leadExited:
-		commands = []string{"Read the screen of the lead agent: hc read " + address, restart}
+		commands = []string{"Read the screen of the lead agent: " + run.HerdrCore.command("read", address), restart}
 	case leadPreparationFailed, leadStartupFailed:
 		if run.RefreshAccess {
 			restart += " --refresh-access"
@@ -51,7 +51,7 @@ func (s phaseStop) report(run runInfo, phase, address string) error {
 	default:
 		lines = append(lines, "sxf did not interrupt the lead agent or its sub-agents.")
 		if address != "" {
-			commands = append(commands, "Open the lead agent: hc attach "+address)
+			commands = append(commands, "Open the lead agent: "+run.HerdrCore.command("attach", address))
 		}
 		commands = append(commands, continueRun)
 	}

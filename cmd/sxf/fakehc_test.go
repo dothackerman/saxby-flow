@@ -30,6 +30,11 @@ const recordingsDir = "testdata/hc"
 //go:embed testdata/hc
 var recordedFiles embed.FS
 
+type hcBridgeRequest struct {
+	Args                                 []string
+	Session, Socket, StateHome, Terminal string
+}
+
 type hcBridgeReply struct {
 	Output string
 	Error  string
@@ -37,14 +42,28 @@ type hcBridgeReply struct {
 }
 
 func TestMain(m *testing.M) {
-	if socket := os.Getenv("SXF_TEST_HC_SOCKET"); socket != "" && filepath.Base(os.Args[0]) == "hc" {
+	if filepath.Base(os.Args[0]) == "hc" {
+		path, err := exec.LookPath(os.Args[0])
+		if err != nil {
+			newTerminalOutput(time.Now).plainError(err)
+			os.Exit(1)
+		}
+		socket, err := os.Readlink(filepath.Join(filepath.Dir(path), ".hc-bridge"))
+		if err != nil {
+			newTerminalOutput(time.Now).plainError(err)
+			os.Exit(1)
+		}
 		out := newTerminalOutput(time.Now)
 		conn, err := net.Dial("unix", socket)
 		if err != nil {
 			out.plainError(err)
 			os.Exit(1)
 		}
-		if err := json.NewEncoder(conn).Encode(os.Args[1:]); err != nil {
+		request := hcBridgeRequest{
+			Args: os.Args[1:], Session: os.Getenv("HC_SESSION"), Socket: os.Getenv("HC_SOCKET"),
+			StateHome: os.Getenv("XDG_STATE_HOME"), Terminal: os.Getenv("HC_TERMINAL_ID"),
+		}
+		if err := json.NewEncoder(conn).Encode(request); err != nil {
 			out.plainError(err)
 			os.Exit(1)
 		}
@@ -82,6 +101,9 @@ func (f *fakeHC) serveCLI(t *testing.T, binDir string) string {
 	if err := os.Symlink(program, filepath.Join(binDir, "hc")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(socket, filepath.Join(binDir, ".hc-bridge")); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -94,11 +116,11 @@ func (f *fakeHC) serveCLI(t *testing.T, binDir string) string {
 			}
 			requests.Go(func() {
 				defer func() { _ = conn.Close() }()
-				var args []string
-				if err := json.NewDecoder(conn).Decode(&args); err != nil {
+				var request hcBridgeRequest
+				if err := json.NewDecoder(conn).Decode(&request); err != nil {
 					return
 				}
-				out, callErr := f.exec(context.Background(), "", "hc", args...)
+				out, callErr := f.executeCLI(request)
 				reply := hcBridgeReply{Output: out}
 				if callErr != nil {
 					reply.Exit, reply.Error = 1, callErr.Error()
@@ -139,8 +161,12 @@ type realHC struct {
 }
 
 func hcEnvironment(session, dir string) []string {
+	return isolatedHCEnvironment(os.Environ(), session, dir)
+}
+
+func isolatedHCEnvironment(base []string, session, dir string) []string {
 	var env []string
-	for _, kv := range os.Environ() {
+	for _, kv := range base {
 		name, _, _ := strings.Cut(kv, "=")
 		if strings.HasPrefix(name, "CLAUDE") || strings.HasPrefix(name, "HC_") || strings.HasPrefix(name, "HERDR") || strings.HasPrefix(name, "XDG_") && strings.HasSuffix(name, "_HOME") {
 			continue
@@ -149,6 +175,7 @@ func hcEnvironment(session, dir string) []string {
 	}
 	return append(env,
 		"HC_SESSION="+session,
+		"XDG_RUNTIME_DIR="+dir,
 		"XDG_DATA_HOME="+filepath.Join(dir, "data"),
 		"XDG_CONFIG_HOME="+filepath.Join(dir, "config"),
 		"XDG_STATE_HOME="+filepath.Join(dir, "state"),
@@ -157,26 +184,27 @@ func hcEnvironment(session, dir string) []string {
 
 func startRealHC(t testing.TB) *realHC {
 	t.Helper()
+	return startRealHCWithEnv(t, os.Environ())
+}
+
+func startRealHCWithEnv(t testing.TB, base []string) *realHC {
+	t.Helper()
 	if _, err := exec.LookPath("hc"); err != nil {
 		t.Fatal("hc is not on PATH: ", err)
 	}
-	dir, err := os.MkdirTemp("", "sxfhc")
+	dir, err := os.MkdirTemp("/tmp", "sxfhc")
 	if err != nil {
 		t.Fatal(err)
 	}
 	session := "sxfprobe-" + strconv.Itoa(os.Getpid())
-	r := &realHC{t: t, dir: dir, session: session, env: hcEnvironment(session, dir)}
+	r := &realHC{t: t, dir: dir, session: session, env: isolatedHCEnvironment(base, session, dir)}
 	verified := false
 	t.Cleanup(func() {
 		defer func() { _ = os.RemoveAll(dir) }()
 		if !verified {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
-		defer cancel()
-		if _, _, _, err := r.call(ctx, "server", "stop"); err != nil {
-			t.Errorf("hc server stop: %v", err)
-		}
+		r.cleanUp()
 	})
 	ctx := t.Context()
 	list, _, code, err := r.call(ctx, "ls", "--all", "--json")
@@ -223,6 +251,14 @@ func (r *realHC) call(ctx context.Context, args ...string) (stdout, stderr strin
 	return strings.TrimSpace(out.String()), strings.TrimSpace(errs.String()), code, err
 }
 
+func (r *realHC) cleanUp() {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.t.Context()), 10*time.Second)
+	defer cancel()
+	if _, stderr, code, err := r.call(ctx, "server", "stop"); err != nil || code != 0 {
+		r.t.Errorf("hc server stop: exit %d, %v: %s", code, err, stderr)
+	}
+}
+
 func (r *realHC) stopServer() {
 	r.t.Helper()
 	if _, stderr, code, err := r.call(r.t.Context(), "server", "stop"); err != nil || code != 0 {
@@ -256,7 +292,7 @@ func (r *realHC) killCore() {
 }
 
 func (r *realHC) client() hcClient {
-	return hcClient{exec: func(ctx context.Context, _, program string, args ...string) (string, error) {
+	return hcClient{exec: func(ctx context.Context, _ string, _ []string, program string, args ...string) (string, error) {
 		if program != "hc" {
 			return "", exec.ErrNotFound
 		}
@@ -287,6 +323,9 @@ func (rc *recorder) normalise(text string) string {
 func (rc *recorder) normalValue(v any, key string) any {
 	switch v := v.(type) {
 	case map[string]any:
+		if key == "core" {
+			v["id"], v["name"] = "8403300b26e5b49fd2cb19830d5f04b0", "probe-host"
+		}
 		for k, child := range v {
 			v[k] = rc.normalValue(child, k)
 		}
@@ -383,8 +422,11 @@ func TestRecordHC(t *testing.T) {
 	if os.Getenv("SXF_RECORD_HC") != "1" {
 		t.Skip("set SXF_RECORD_HC=1 to record answers of the real hc")
 	}
-	r := startRealHC(t)
+	r := startRealHCWithEnv(t, []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()})
 	rc := &recorder{t: t, hc: r, work: filepath.Join(r.dir, "work"), samples: map[string][]sample{}}
+	rc.do("server", "start", "--json")
+	rc.do("server", "status", "--json")
+	rc.do("server", "restart", "--fresh", "--json")
 	if err := os.MkdirAll(rc.work, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -631,7 +673,7 @@ func clone(v any) any {
 func loadRecordings(t testing.TB) map[string]*recording {
 	t.Helper()
 	all := map[string]*recording{}
-	for _, name := range []string{"ls", "get", "run", "wait", "read", "label", "send", "interrupt", "keep", "kill", "errors"} {
+	for _, name := range []string{"ls", "get", "run", "wait", "read", "label", "send", "interrupt", "keep", "kill", "server", "errors"} {
 		path := recordingsDir + "/" + name + ".json"
 		data, err := recordedFiles.ReadFile(path)
 		if err != nil {
@@ -805,6 +847,8 @@ type fakeHC struct {
 	broken     map[string]error
 	answered   []rawAnswer
 	clock      int64
+	requests   []hcBridgeRequest
+	otherCores map[string]*fakeHC
 }
 
 func newFakeHC(t testing.TB) *fakeHC {
@@ -828,6 +872,83 @@ func newFakeHC(t testing.TB) *fakeHC {
 		}
 	})
 	return f
+}
+
+func (f *fakeHC) startSharedCore(stateHome string) {
+	f.t.Helper()
+	if _, err := f.executeCLI(hcBridgeRequest{Args: []string{"ls", "--json"}, StateHome: stateHome}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fakeHC) executeCLI(request hcBridgeRequest) (string, error) {
+	f.mu.Lock()
+	if other := f.otherCores[request.Socket]; other != nil {
+		f.mu.Unlock()
+		return other.executeCLI(request)
+	}
+	f.requests = append(f.requests, request)
+	f.mu.Unlock()
+	out, err := f.exec(context.Background(), "", nil, "hc", request.Args...)
+	if err != nil || request.StateHome == "" {
+		return out, err
+	}
+	session := request.Session
+	if session == "" {
+		session = "default"
+	}
+	dir := filepath.Join(request.StateHome, "herdr-core", session)
+	socket := request.Socket
+	if socket == "" {
+		socket = filepath.Join(dir, session+".sock")
+	}
+	var startup string
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case slices.Equal(request.Args, []string{"server", "start", "--json"}):
+		startup = out
+	case request.Args[0] == "ls":
+		if _, err := os.Stat(filepath.Join(dir, "core.json")); !errors.Is(err, os.ErrNotExist) {
+			return out, nil
+		}
+		startup = string(f.recordings["server"].samples[0].Stdout)
+	default:
+		return out, nil
+	}
+	var result struct{ Core json.RawMessage }
+	if err := json.Unmarshal([]byte(startup), &result); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "core.json"), result.Core, 0o600); err != nil {
+		return "", err
+	}
+	return out, os.WriteFile(filepath.Join(dir, "core.lock"), []byte(socket), 0o600)
+}
+
+func (f *fakeHC) routeSocket(socket string, other *fakeHC) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.otherCores == nil {
+		f.otherCores = make(map[string]*fakeHC)
+	}
+	f.otherCores[socket] = other
+}
+
+func (f *fakeHC) cliRequests() []hcBridgeRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.requests)
+}
+
+func useRealHC(t *testing.T, bin string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(bin, "hc")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (f *fakeHC) client() hcClient {
@@ -988,7 +1109,7 @@ func (f *fakeHC) behave(address, behaviour string) {
 	}
 }
 
-func (f *fakeHC) exec(ctx context.Context, _, program string, args ...string) (string, error) {
+func (f *fakeHC) exec(ctx context.Context, _ string, _ []string, program string, args ...string) (string, error) {
 	call := strings.Join(append([]string{program}, args...), " ")
 	f.mu.Lock()
 	f.log = append(f.log, call)
@@ -1038,6 +1159,13 @@ func (f *fakeHC) lookup(ref string) *fakeEntry {
 
 func (f *fakeHC) answer(args []string) (string, error) {
 	command := args[0]
+	if command == "server" {
+		for _, sample := range f.recordings["server"].samples {
+			if slices.Equal(args, sample.Args) {
+				return string(sample.Stdout), nil
+			}
+		}
+	}
 	if command == "run" {
 		return f.runTerminal(args)
 	}

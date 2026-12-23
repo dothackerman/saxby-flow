@@ -44,7 +44,7 @@ jobs:
           path: .git/custom-gcl-*
           key: custom-gcl-${{ steps.go.outputs.version }}-${{ hashFiles('.custom-gcl.yml', 'lint/**') }}
       - run: go vet ./...
-      - run: GORACE=atexit_sleep_ms=0 go test -race -skip '^TestRealDevTools$' ./...
+      - run: GORACE=atexit_sleep_ms=0 go test -race -timeout 20m -skip '^TestRealDevTools$' ./...
       - run: ./lint.sh --check
 
   macos:
@@ -57,8 +57,36 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      - run: GORACE=atexit_sleep_ms=0 go test -race -skip '^TestRealDevTools$' ./...
+      - run: GORACE=atexit_sleep_ms=0 go test -race -timeout 20m -skip '^TestRealDevTools$' ./...
       - run: sh -n install.sh
+
+  herdr:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            sha256: c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d
+          - os: macos-latest
+            target: macos-aarch64
+            sha256: 42627cb9328d181b80aaa82f64e4f404fd7df12f9f8c723269d7208d5ea76d09
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Install Herdr for isolated contract tests
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 "https://releases.herdr.dev/core/0.1.23/herdr-core-${{ matrix.target }}.tar.gz" -o hc.tar.gz
+          echo "${{ matrix.sha256 }}  hc.tar.gz" | shasum -a 256 -c -
+          mkdir herdr
+          tar -xzf hc.tar.gz -C herdr
+          ln -sf herdr-core herdr/hc
+          echo "$RUNNER_TEMP/herdr" >> "$GITHUB_PATH"
+      - run: SXF_REQUIRE_HC=1 go test -count=1 -run '^Test(HCContract|DedicatedCore(Environment|Revival)Contract)$' ./cmd/sxf
 
   devtools:
     strategy:

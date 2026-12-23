@@ -25,8 +25,13 @@ func command(ctx context.Context, dir, program string, args ...string) (string, 
 }
 
 func herdrCommand(ctx context.Context, dir, program string, args ...string) (string, error) {
+	return herdrCommandEnv(ctx, dir, nil, program, args...)
+}
+
+func herdrCommandEnv(ctx context.Context, dir string, env []string, program string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = dir
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = waitDelay

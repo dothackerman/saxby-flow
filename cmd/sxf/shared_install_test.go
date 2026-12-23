@@ -14,8 +14,8 @@ import (
 func TestResumeSelectsRecordedReleaseBeforeReadingWorkflow(t *testing.T) {
 	home := realTempDir(t)
 	bin := t.TempDir()
-	socket := newFakeHC(t).serveCLI(t, bin)
 	root := filepath.Join(home, "project")
+	socket := serveLegacyRunCLI(t, bin, root)
 	put(t, filepath.Join(root, ".sxf/version"), "v2.0.0\n", 0o644)
 	put(t, filepath.Join(root, ".sxf/config/ticket.md"), "invalid workflow\n", 0o644)
 	put(t, filepath.Join(root, ".sxf/runs/ticket-7.json"), fmt.Sprintf(`{"schema":1,"checkout":%q,"kind":"ticket","issue":"7","branch":"issue-7","run_id":"0123456789abcdef0123456789abcdef","version":"v1.0.0","env_names":[],"writable_folders":[%q],"phase":{"Name":"implement","Skill":"sxf-implement","Lead":{"Name":"opus","Effort":"high"},"Roles":[]},"attempt":"0123456789abcdef0123456789abcdef","completed":false}`, root, root+"-worktrees/7"), 0o600)
@@ -45,8 +45,8 @@ func TestResumeSelectsRecordedReleaseBeforeReadingWorkflow(t *testing.T) {
 func TestResumeKeepsSupervisorLockDuringReleaseHandoff(t *testing.T) {
 	home := realTempDir(t)
 	bin := t.TempDir()
-	socket := newFakeHC(t).serveCLI(t, bin)
 	root := filepath.Join(home, "project")
+	socket := serveLegacyRunCLI(t, bin, root)
 	put(t, filepath.Join(root, ".sxf/version"), "v2.0.0\n", 0o644)
 	put(t, filepath.Join(root, ".sxf/runs/ticket-7.json"), fmt.Sprintf(`{"schema":1,"checkout":%q,"kind":"ticket","issue":"7","branch":"issue-7","run_id":"0123456789abcdef0123456789abcdef","version":"v1.0.0","env_names":[],"writable_folders":[%q],"phase":{"Name":"implement","Skill":"sxf-implement","Lead":{"Name":"opus","Effort":"high"},"Roles":[]},"attempt":"0123456789abcdef0123456789abcdef","completed":false}`, root, root+"-worktrees/7"), 0o600)
 	name := "sxf_" + runtime.GOOS + "_" + runtime.GOARCH
@@ -68,6 +68,17 @@ func TestResumeKeepsSupervisorLockDuringReleaseHandoff(t *testing.T) {
 	if err == nil || !strings.Contains(string(out), "locked") {
 		t.Fatalf("competing supervisor during handoff: %s %v", out, err)
 	}
+}
+
+func serveLegacyRunCLI(t *testing.T, bin, root string) string {
+	t.Helper()
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "t1", cwd: root + "-worktrees/7/issue-7", labels: map[string]string{
+		"issue": "7", "phase": "implement", "lead": "true",
+		"sxf-checkout": root, "sxf-kind": "ticket",
+		"sxf-run": "0123456789abcdef0123456789abcdef", "sxf-attempt": "0123456789abcdef0123456789abcdef",
+	}})
+	return hc.serveCLI(t, bin)
 }
 
 func TestSharedInstallerUpgradesOnlyCurrentCheckout(t *testing.T) {

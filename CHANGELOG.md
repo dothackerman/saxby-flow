@@ -4,13 +4,18 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+**Upgrading with an interrupted run?** Keep `.sxf/runs/` in the starting checkout. Both forms of resume use the recorded release. For older records without a core ID, select the original Herdr core in your shell and check `hc ls --all` for a terminal from the recorded phase attempt. If you cannot identify the core, finish manually or restart a phase from a fresh checkout using the pushed branch.
+
 ### Added
 
-- Use `--resume <phase> --refresh-access` with `sxf ticket` or `sxf spec` to apply the starting checkout's shared and local access settings to a fresh phase attempt. The run keeps its ID. Select the original herdr core in your shell before restarting. Its recorded release must support the flag, even after a checkout upgrade. Both resume forms keep the saved scope by default. ([#120](https://github.com/dothackerman/saxby-flow/issues/120))
+- With Herdr 0.1.23 or later, set `core = dedicated` under `[herdr]` in `.sxf/config/access.local` for new ticket and spec runs only. They share one persistent core per starting checkout. ([#124](https://github.com/dothackerman/saxby-flow/issues/124))
+- New runs refresh an idle dedicated core with permitted shell values. If it may be busy, Saxby reuses its environment with a warning. After a crash, new terminals may receive current values. ([#126](https://github.com/dothackerman/saxby-flow/issues/126))
+- Use [`--resume <phase> --refresh-access`](README.md#refresh-agent-access) to reread access settings. The recorded release must support the flag. On a dedicated core this also refreshes permitted shell values or stops if Saxby cannot confirm the core is free. For a token rotation, exit the stopped runs' agents and refresh once. Restart the other phases by name. ([#120](https://github.com/dothackerman/saxby-flow/issues/120))
 
 ### Fixed
 
 - Detect confirmed GitHub CLI and Git authentication failures in the agent terminal before model work begins. Runs continue when network or authentication checks are inconclusive. Git read access is checked separately from the GitHub CLI. ([#127](https://github.com/dothackerman/saxby-flow/issues/127))
+- Delegation, reporting, interruption, revival and printed recovery commands use the original Herdr core even when you resume from another shell. ([#125](https://github.com/dothackerman/saxby-flow/issues/125))
 - Pi agents that delegate with `--model` and `--effort` pass the requested model ID and thinking level to Pi using their own provider, including after revival. ([#119](https://github.com/dothackerman/saxby-flow/issues/119))
 - Continue messages tell leads to report the phase outcome and sub-agents to report to their parent. ([#115](https://github.com/dothackerman/saxby-flow/issues/115))
 

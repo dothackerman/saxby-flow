@@ -71,6 +71,9 @@ func (s phaseSupervisor) awaitReady(ctx context.Context, address string) error {
 
 func (s phaseSupervisor) releaseRunLabels(ctx context.Context, old string) {
 	cleared := map[string]string{labelIssue: "", labelPhase: "", labelWhere: "", labelLead: "", labelInterrupted: ""}
+	if s.hc.core != nil {
+		cleared["sxf-released"] = "true"
+	}
 	clearing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.hc.label(clearing, old, cleared); err != nil {
@@ -123,14 +126,14 @@ func (s phaseSupervisor) reviveLead(ctx context.Context, run runInfo, p phase, a
 	notReady := s.awaitReady(ctx, revived)
 	if errors.Is(notReady, errRevivedExited) {
 		report.fail(subject+": Could not revive it in terminal "+revived, notReady)
-		report.add("Read the screen of the revived agent: hc read " + revived)
+		report.add("Read the screen of the revived agent: " + s.hc.core.command("read", revived))
 		report.add(restart)
 		return address, report
 	}
 	if notReady != nil {
 		report.lines[0] = "phase " + p.Name + ": the revived lead agent is not ready"
 		report.fail("Lead agent "+revived+": Skipped the continue messages", notReady)
-		report.add("Open the lead agent: hc attach " + revived)
+		report.add("Open the lead agent: " + s.hc.core.command("attach", revived))
 		report.add("Continue the run: " + next)
 		report.add(restart)
 		return revived, report
@@ -359,7 +362,7 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 			report.fail(subject+": revival skipped after cancellation", err)
 			continue
 		}
-		clear := "hc label " + old.Address + " interrupted="
+		clear := s.hc.core.command("label", old.Address, "interrupted=")
 		revival, err := s.revival(ctx, old)
 		if err != nil {
 			report.fail(subject+": Lost and not revivable", err)
@@ -369,8 +372,8 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 		revival.parent = lead
 		if mark != continuationReady && mark != "" && mark != "false" {
 			report.fail(subject+": Lost with an unclear interruption label ("+mark+"). Did not revive it", nil)
-			report.add("Revive it with: " + reviveByHand(revival))
-			report.add("Then inspect the new terminal. If it needs no continuation, clear its label with hc label <new address> interrupted=. If it still needs a continue message, use " + markSubAgentReady("<new address>") + " and retry --resume.")
+			report.add("Revive it with: " + s.hc.core.command(append([]string{"run", "--bg"}, revival.args()...)...))
+			report.add("Then inspect the new terminal. If it needs no continuation, clear its label with " + s.hc.core.command("label", "<new address>", "interrupted=") + ". If it still needs a continue message, use " + s.continuationReadyCommand("<new address>") + " and retry --resume.")
 			continue
 		}
 		address, err := s.startTerminal(ctx, revival)
@@ -386,12 +389,12 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 		notReady := s.awaitReady(ctx, sub.address)
 		if errors.Is(notReady, errRevivedExited) {
 			report.fail(subject+": Could not revive it in terminal "+sub.address, notReady)
-			report.add("Read the screen of the revived agent: hc read " + sub.address)
+			report.add("Read the screen of the revived agent: " + s.hc.core.command("read", sub.address))
 			continue
 		}
 		if notReady != nil {
 			report.fail("Sub-agent "+sub.address+": Skipped the send", notReady)
-			report.add("Open the sub-agent with hc attach " + sub.address + ".")
+			report.add("Open the sub-agent with " + s.hc.core.command("attach", sub.address) + ".")
 			continue
 		}
 		for _, stale := range append(sub.old.unreleased(), old.Address) {
@@ -406,8 +409,4 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 		ready = append(ready, agent{now: term, before: append(sub.old.before, old)})
 	}
 	return ready
-}
-
-func reviveByHand(l launch) string {
-	return shellCommand(append([]string{"hc", "run", "--bg"}, l.args()...))
 }

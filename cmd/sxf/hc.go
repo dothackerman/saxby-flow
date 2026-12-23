@@ -44,11 +44,25 @@ func leadVerdictCommands() verdictCommands {
 }
 
 type hcClient struct {
-	exec func(context.Context, string, string, ...string) (string, error)
+	exec func(context.Context, string, []string, string, ...string) (string, error)
+	env  []string
+	core *checkoutCore
 }
 
 func newHCClient() hcClient {
-	return hcClient{exec: herdrCommand}
+	return hcClient{exec: herdrCommandEnv}
+}
+
+func newAgentHCClient() hcClient {
+	return hcClient{exec: herdrCommandEnv, env: agentCoreEnvironment(os.Environ())}
+}
+
+func agentCoreEnvironment(env []string) []string {
+	if socket := os.Getenv("HC_TERMINAL_SOCKET"); socket != "" && os.Getenv("HC_TERMINAL_ID") != "" {
+		env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "HC_SOCKET=") })
+		env = append(env, "HC_SOCKET="+socket)
+	}
+	return env
 }
 
 func labelArgs(flag string, labels map[string]string) []string {
@@ -109,7 +123,7 @@ func (t terminal) humanWaitDetail() string {
 }
 
 func (h hcClient) call(ctx context.Context, args ...string) (string, error) {
-	return h.exec(ctx, "", "hc", args...)
+	return h.exec(ctx, "", h.env, "hc", args...)
 }
 
 func (h hcClient) list(ctx context.Context, labels map[string]string) ([]listing, error) {
