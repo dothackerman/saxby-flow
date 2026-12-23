@@ -239,7 +239,7 @@ The same resume options work with `sxf spec`.
 
 Plain `--resume` uses a recorded `done` verdict, including after a restart. It checks the run worktree and advances without reviving agents or sending continue messages to collect reports. An outstanding-work notice is shown once per phase attempt.
 
-For an unfinished phase, sxf continues each interrupted sub-agent that it safely can, including investigators whose parent has exited. If a continuation needs inspection, sxf reports the terminal address and holds continue messages to the affected parent and the lead until you resolve it. Independent sub-agents can still resume.
+For an unfinished phase, continue messages remind the lead to report the phase outcome and sub-agents to report to their parent. sxf continues each interrupted sub-agent that it safely can, including investigators whose parent has exited. If a continuation needs inspection, sxf reports the terminal address and holds continue messages to the affected parent and the lead until you resolve it. Independent sub-agents can still resume.
 
 A successful `hc send` confirms the paste and the submit, which uses Enter by default. A successful reply can still show `started: false` or `started: null`. Terminal status and turn numbers show activity, not its cause. herdr rejects a send to a blocked, missing, or finished terminal, and a command that cannot start submits nothing. A lost response, a cancel during a send, or an exit before sxf records the result can leave the submission uncertain.
 

@@ -4,6 +4,10 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+### Fixed
+
+- Continue messages tell leads to report the phase outcome and sub-agents to report to their parent. ([#115](https://github.com/dothackerman/saxby-flow/issues/115))
+
 ## [0.4.2] - 2026-12-18
 
 ### Added

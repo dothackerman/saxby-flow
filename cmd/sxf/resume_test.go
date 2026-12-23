@@ -9,7 +9,10 @@ import (
 	"testing"
 )
 
-var resumeMessage = mustContinueMessage()
+var (
+	resumeMessage     = mustContinueMessage(continueMessage)
+	leadResumeMessage = mustContinueMessage(leadContinueMessage)
+)
 
 func TestInterruptReachesWorkingGrandchildOfIdleParent(t *testing.T) {
 	hc := newFakeHC(t)
@@ -57,8 +60,8 @@ func TestInterruptReachesSurvivorWhoseLeadMoved(t *testing.T) {
 	}
 }
 
-func mustContinueMessage() string {
-	message, err := continueMessage()
+func mustContinueMessage(render func() (string, error)) string {
+	message, err := render()
 	if err != nil {
 		panic(err)
 	}
@@ -117,7 +120,7 @@ func TestContinueAgents(t *testing.T) {
 			if got := hc.term("a").labels; got["interrupted"] != "" {
 				t.Errorf("labels of the interrupted sub-agent: %v", got)
 			}
-			want := []string{resumeMessage}
+			want := []string{leadResumeMessage}
 			if state == "working" {
 				want = nil
 			}
@@ -342,7 +345,11 @@ func TestResumeRetriesSendsThatCouldNotStartHC(t *testing.T) {
 	} {
 		t.Run(tc.address, func(t *testing.T) {
 			hc, resume := resumeTestPhase(t, "done")
-			send := "hc send " + tc.address + " " + resumeMessage
+			message := resumeMessage
+			if tc.address == "lead" {
+				message = leadResumeMessage
+			}
+			send := "hc send " + tc.address + " " + message
 			hc.cannotStartSend(send, tc.startErr)
 			err := resume(t.Context())
 			checkResumeReport(t, err, tc.report, "Restore access to hc", "Sub-agent b: Herdr submitted the continue message")
@@ -472,7 +479,11 @@ func checkResumeSends(t *testing.T, hc *fakeHC, a, b, lead int) {
 	t.Helper()
 	for address, count := range map[string]int{"a": a, "b": b, "c": 0, "lead": lead} {
 		got := hc.sent(address)
-		if len(got) != count || slices.ContainsFunc(got, func(message string) bool { return message != resumeMessage }) {
+		want := resumeMessage
+		if address == "lead" {
+			want = leadResumeMessage
+		}
+		if len(got) != count || slices.ContainsFunc(got, func(message string) bool { return message != want }) {
 			t.Errorf("messages to %s = %q, want %d continue messages", address, got, count)
 		}
 	}
@@ -480,7 +491,7 @@ func checkResumeSends(t *testing.T, hc *fakeHC, a, b, lead int) {
 
 func TestResumeDoesNotResendAnUncertainLeadContinuation(t *testing.T) {
 	hc, resume := resumeTestPhase(t, "idle")
-	send := "hc send lead " + resumeMessage
+	send := "hc send lead " + leadResumeMessage
 	hc.breaks(send, errors.New("connection lost after send"))
 	checkResumeReport(t, resume(t.Context()), "Lead agent lead: Continue message delivery is uncertain")
 	hc.breaks(send, nil)
@@ -495,7 +506,35 @@ func TestResumeDoesNotResendAnUncertainLeadContinuation(t *testing.T) {
 	if err := resume(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := hc.sent("lead"); !slices.Equal(got, []string{resumeMessage}) {
+	if got := hc.sent("lead"); !slices.Equal(got, []string{leadResumeMessage}) {
 		t.Fatalf("messages after inspection: %q", got)
+	}
+}
+
+func TestResumeTellsLeadHowToReportPhaseOutcome(t *testing.T) {
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", status: "idle"})
+	if err := hc.supervisor(discardOutput()).continueAgents(t.Context(), runInfo{}, "review", "lead"); err != nil {
+		t.Fatal(err)
+	}
+	got := hc.sent("lead")
+	if len(got) != 1 || !strings.Contains(got[0], "Continue your interrupted task") || !strings.Contains(got[0], "sxf agent --help") || !strings.Contains(got[0], "direct sub-agents") || !strings.Contains(got[0], "phase outcome") || strings.Contains(got[0], "parent") {
+		t.Fatalf("lead continue message = %q", got)
+	}
+}
+
+func TestResumeTellsSubAgentsHowToReportToParent(t *testing.T) {
+	hc := newFakeHC(t)
+	hc.add(fakeTerm{address: "lead", status: "idle"})
+	hc.add(fakeTerm{address: "child", parent: "lead", status: "idle", labels: map[string]string{labelInterrupted: continuationReady}})
+	hc.add(fakeTerm{address: "grandchild", parent: "child", status: "idle", labels: map[string]string{labelInterrupted: continuationReady}})
+	if err := hc.supervisor(discardOutput()).continueAgents(t.Context(), runInfo{}, "review", "lead"); err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{"child", "grandchild"} {
+		got := hc.sent(address)
+		if len(got) != 1 || !strings.Contains(got[0], "Continue your interrupted task") || !strings.Contains(got[0], "sxf agent --help") || !strings.Contains(got[0], "immediate parent") || !strings.Contains(got[0], "direct sub-agents") || !strings.Contains(got[0], "report your outcome to your parent") {
+			t.Errorf("%s continue message = %q", address, got)
+		}
 	}
 }

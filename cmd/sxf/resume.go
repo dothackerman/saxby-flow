@@ -75,7 +75,7 @@ func (s phaseSupervisor) continueAgents(ctx context.Context, run runInfo, phase,
 			s.continueSubAgents(ctx, report, address, exited)
 		}
 	}
-	if message, err := continueMessage(); err != nil {
+	if message, err := leadContinueMessage(); err != nil {
 		report.fail("Lead agent "+address+": Could not write the continue message", err)
 	} else {
 		s.continueLead(ctx, report, address, message)
@@ -235,9 +235,17 @@ func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeRep
 	}
 }
 
+func leadContinueMessage() (string, error) {
+	return renderContinueMessage("continue-lead.md")
+}
+
 func continueMessage() (string, error) {
+	return renderContinueMessage("continue.md")
+}
+
+func renderContinueMessage(name string) (string, error) {
 	var b strings.Builder
-	err := instructions.ExecuteTemplate(&b, "continue.md", nil)
+	err := instructions.ExecuteTemplate(&b, name, nil)
 	return strings.TrimSpace(b.String()), err
 }
 
