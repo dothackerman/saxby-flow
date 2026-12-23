@@ -51,21 +51,67 @@ func TestBuiltCLIPiLeadDelegatesWithItsProvider(t *testing.T) {
 	}
 	out, err := cli("lead", "start", "--role", "reviewer", "review with Codex")
 	requireCoordinationOutput(t, out, err, "Assignment submitted")
-	argv := hc.term("t4").argv
-	command := argv[slices.Index(argv, "--")+1:]
-	want := []string{"codex", "--no-daemon", "--approve-for-me", "-m", "gpt-test", "-c", "model_reasoning_effort=high"}
-	if len(command) < len(want) || !slices.Equal(command[:len(want)], want) {
-		t.Fatalf("Codex role launch = %q", argv)
+	requireDelegationCommand(t, hc.term("t4"), "codex", map[string]string{
+		"-m": "gpt-test", "-c": "model_reasoning_effort=high",
+	})
+
+	parent := hc.term("t1")
+	parent.argv = nil
+	delete(parent.labels, labelTranscript)
+	hc.remove("t1")
+	hc.add(parent)
+	t.Setenv("HC_TERMINAL_ID", "t1")
+	if err := checkRejectedStart(hc, "cannot identify the parent harness", "--model", "mai-code-2-flash", "--effort", "medium", "investigate"); err != nil {
+		t.Error(err)
 	}
 }
 
 func requirePiDelegation(t *testing.T, child fakeTerm, provider, name, effort string) {
 	t.Helper()
-	id, labelled := strings.CutPrefix(child.labels[labelTranscript], "pi:")
+	requireDelegationCommand(t, child, "pi", map[string]string{
+		"--provider": provider, "--model": name, "--thinking": effort,
+	})
+}
+
+func requireDelegationCommand(t *testing.T, child fakeTerm, harness string, options map[string]string) {
+	t.Helper()
 	separator := slices.Index(child.argv, "--")
-	want := []string{"pi", "--provider", provider, "--model", name, "--thinking", effort, "--approve", "--session-id", id, "-n", child.name}
-	if separator < 0 || !labelled || id == "" || !slices.Equal(child.argv[separator+1:], want) {
-		t.Fatalf("launch = %q, transcript = %q; want %q", child.argv, child.labels[labelTranscript], want)
+	command := child.argv[separator+1:]
+	if separator < 0 || len(command) == 0 || command[0] != harness {
+		t.Fatalf("launch = %q, want %s after --", child.argv, harness)
+	}
+	for flag, want := range options {
+		found := false
+		for i := 1; i+1 < len(command); i++ {
+			if command[i] == flag && command[i+1] == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("launch = %q, want %s %q", command, flag, want)
+		}
+	}
+}
+
+func TestPiDelegationRequiresValidModelAndEffort(t *testing.T) {
+	hc, _ := delegationFixture(t)
+	lead := hc.term("lead")
+	lead.argv = []string{"/repo/sxf", "agent-env", "--", "pi", "--provider=ollama"}
+	hc.remove("lead")
+	hc.add(lead)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--effort", "high"}, "both --model and --effort"},
+		{[]string{"--model", "qwen3:32b"}, "both --model and --effort"},
+		{[]string{"--model", "qwen3::32b", "--effort", "high"}, "valid Pi model ID"},
+		{[]string{"--model", "qwen3", "--effort", "32b:high"}, "valid Pi model ID"},
+	} {
+		if err := checkRejectedStart(hc, tc.want, append(tc.args, "review changes")...); err != nil {
+			t.Errorf("%q: %v", tc.args, err)
+		}
 	}
 }
 

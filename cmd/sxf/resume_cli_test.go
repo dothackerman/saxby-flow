@@ -151,51 +151,57 @@ func buildCLIRelease(t *testing.T, releases, release string) {
 	}
 }
 
+func TestBuiltCLIPiRoleDelegatesBeforeAndAfterRevival(t *testing.T) {
+	releases := t.TempDir()
+	buildCLIRelease(t, releases, "v1.0.0")
+	r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
+	workflow := strings.Replace(originalWorkflow, "reviewer: gpt-old:high", "reviewer: pi:ollama:qwen3:32b:xhigh", 1)
+	put(t, filepath.Join(r.root, ".sxf/config/ticket.md"), workflow, 0o644)
+	if out, err := r.run(); err == nil {
+		t.Fatalf("expected unfinished phase: %s", out)
+	}
+	r.hc.expect(startsIdle("t2"))
+	out, err := r.agent("t1", "start", "--role", "reviewer", "review changes")
+	requireCoordinationOutput(t, out, err, "Assignment submitted")
+	requirePiDelegation(t, r.hc.term("t2"), "ollama", "qwen3:32b", "xhigh")
+
+	out, err = r.agent("t2", "start", "--role", "reviewer", "delegate a role")
+	if err == nil || !strings.Contains(out, "only the lead can use --role") {
+		t.Fatalf("first-level role selection: %s %v", out, err)
+	}
+	r.hc.expect(startsIdle("t3"))
+	out, err = r.agent("t2", "start", "--model", "llama3.2:3b", "--effort", "low", "investigate")
+	requireCoordinationOutput(t, out, err, "Assignment submitted")
+	requirePiDelegation(t, r.hc.term("t3"), "ollama", "llama3.2:3b", "low")
+	if child := r.hc.term("t3"); child.parent != "t2" {
+		t.Fatalf("second-level parent = %q, want t2", child.parent)
+	}
+	out, err = r.agent("t3", "done", "investigated")
+	requireCoordinationOutput(t, out, err)
+
+	r.hc.stopHerdr("stopped_by_restart")
+	r.hc.expect(startsIdle("t4"), startsIdle("t5"), turnEnds("t4", "blocked"))
+	if out, err := r.run("--resume"); err == nil || !strings.Contains(out, "waiting for a human") {
+		t.Fatalf("expected continuation of Pi sub-agent and unfinished phase: %s %v", out, err)
+	}
+	if got := len(r.hc.sent("t5")); got != 1 {
+		t.Fatalf("continue messages to revived Pi agent = %d, want 1", got)
+	}
+	r.hc.expect(startsIdle("t6"))
+	out, err = r.agent("t5", "start", "--model", "llama3.2:3b", "--effort", "medium", "investigate again")
+	requireCoordinationOutput(t, out, err, "Assignment submitted")
+	requirePiDelegation(t, r.hc.term("t6"), "ollama", "llama3.2:3b", "medium")
+	if child := r.hc.term("t6"); child.parent != "t5" {
+		t.Fatalf("second-level parent after revival = %q, want t5", child.parent)
+	}
+}
+
 func TestBuiltCLIResumesAcrossUpgrade(t *testing.T) {
 	const addedSubIssue = `SXF_TEST_RELATIONSHIPS={"data":{"node":{"parent":null,"subIssues":{"totalCount":1}}}}`
 	releases := t.TempDir()
 	for _, v := range []string{"v1.0.0", "v2.0.0"} {
 		buildCLIRelease(t, releases, v)
 	}
-	t.Run("Pi role delegates with its own provider before and after revival", func(t *testing.T) {
-		r := newResumeCLI(t, releases)
-		workflow := strings.Replace(originalWorkflow, "reviewer: gpt-old:high", "reviewer: pi:ollama:qwen3:32b:xhigh", 1)
-		put(t, filepath.Join(r.root, ".sxf/config/ticket.md"), workflow, 0o644)
-		if out, err := r.run(); err == nil {
-			t.Fatalf("expected unfinished phase: %s", out)
-		}
-		r.hc.expect(startsIdle("t2"))
-		out, err := r.agent("t1", "start", "--role", "reviewer", "review changes")
-		requireCoordinationOutput(t, out, err, "Assignment submitted")
-		requirePiDelegation(t, r.hc.term("t2"), "ollama", "qwen3:32b", "xhigh")
-
-		out, err = r.agent("t2", "start", "--role", "reviewer", "delegate a role")
-		if err == nil || !strings.Contains(out, "only the lead can use --role") {
-			t.Fatalf("first-level role selection: %s %v", out, err)
-		}
-		r.hc.expect(startsIdle("t3"))
-		out, err = r.agent("t2", "start", "--model", "llama3.2:3b", "--effort", "low", "investigate")
-		requireCoordinationOutput(t, out, err, "Assignment submitted")
-		requirePiDelegation(t, r.hc.term("t3"), "ollama", "llama3.2:3b", "low")
-		if child := r.hc.term("t3"); child.parent != "t2" {
-			t.Fatalf("second-level parent = %q, want t2", child.parent)
-		}
-		out, err = r.agent("t3", "done", "investigated")
-		requireCoordinationOutput(t, out, err)
-
-		r.hc.stopHerdr("stopped_by_restart")
-		r.hc.expect(startsIdle("t4"), startsIdle("t5"), turnEnds("t4", "blocked"))
-		if out, err := r.run("--resume"); err == nil || !strings.Contains(out, "waiting for a human") || len(r.hc.sent("t5")) != 1 {
-			t.Fatalf("expected continuation of Pi sub-agent and unfinished phase: %s %v", out, err)
-		}
-		r.hc.expect(startsIdle("t6"))
-		out, err = r.agent("t5", "start", "--model", "llama3.2:3b", "--effort", "medium", "investigate again")
-		requireCoordinationOutput(t, out, err, "Assignment submitted")
-		requirePiDelegation(t, r.hc.term("t6"), "ollama", "llama3.2:3b", "medium")
-		if child := r.hc.term("t6"); child.parent != "t5" {
-			t.Fatalf("second-level parent after revival = %q, want t5", child.parent)
-		}
-	})
 	t.Run("revives lost lead and advances with current workflow and original scope", func(t *testing.T) {
 		r := newResumeCLI(t, releases)
 		if out, err := r.run(); err == nil {

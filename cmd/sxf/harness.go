@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
 )
 
 const (
@@ -153,16 +152,26 @@ func recordedHarnessCommand(argv []string) []string {
 }
 
 func recordedPiProvider(command []string) (string, error) {
-	flags, ok := keptOptions(command[1:], harnesses["pi"].options, true, "--provider")
-	var provider string
-	switch {
-	case len(flags) == 1:
-		provider, _ = strings.CutPrefix(flags[0], "--provider=")
-	case len(flags) == 2 && flags[0] == "--provider":
-		provider = flags[1]
+	invalid := errors.New("cannot inherit Pi provider: the recorded launch must contain exactly one valid --provider")
+	flags, ok := recordedOptions(command[1:], harnesses["pi"].options)
+	if !ok {
+		return "", invalid
 	}
-	if !ok || provider == "" || strings.HasPrefix(provider, "-") || strings.Contains(provider, ":") || strings.ContainsFunc(provider, unicode.IsSpace) {
-		return "", errors.New("cannot inherit Pi provider: the recorded launch must contain exactly one valid --provider")
+	var provider string
+	for _, flag := range flags {
+		if strings.HasPrefix(flag.value, "--") {
+			return "", invalid
+		}
+		if flag.name != "--provider" {
+			continue
+		}
+		if provider != "" || strings.HasPrefix(flag.value, "-") || !validPiField(flag.value) {
+			return "", invalid
+		}
+		provider = flag.value
+	}
+	if provider == "" {
+		return "", invalid
 	}
 	return provider, nil
 }
@@ -186,17 +195,28 @@ func resumeCommand(recorded []string, transcript string) ([]string, error) {
 	if !ok {
 		return nil, unknown
 	}
-	kept, ok := keptOptions(rest, h.options, false)
+	flags, ok := recordedOptions(rest, h.options)
 	if !ok {
 		return nil, unknown
 	}
-	return slices.Concat(recorded[:len(recorded)-len(command)], head, kept), nil
+	resumed := slices.Concat(recorded[:len(recorded)-len(command)], head)
+	for _, flag := range flags {
+		if h.options[flag.name].keep {
+			resumed = append(resumed, flag.args...)
+		}
+	}
+	return resumed, nil
 }
 
-func keptOptions(args []string, options map[string]option, strictValues bool, only ...string) ([]string, bool) {
-	var kept []string
+type recordedOption struct {
+	name, value string
+	args        []string
+}
+
+func recordedOptions(args []string, options map[string]option) ([]recordedOption, bool) {
+	var flags []recordedOption
 	for i := 0; i < len(args); i++ {
-		name, _, joined := strings.Cut(args[i], "=")
+		name, value, joined := strings.Cut(args[i], "=")
 		o, known := options[name]
 		if !known {
 			if strings.HasPrefix(args[i], "-") || i != len(args)-1 {
@@ -208,15 +228,16 @@ func keptOptions(args []string, options map[string]option, strictValues bool, on
 		if joined {
 			words = 1
 		}
-		if i+words > len(args) || strictValues && words == 2 && strings.HasPrefix(args[i+1], "--") {
+		if i+words > len(args) {
 			return nil, false
 		}
-		if o.keep && (len(only) == 0 || slices.Contains(only, name)) {
-			kept = append(kept, args[i:i+words]...)
+		if words == 2 {
+			value = args[i+1]
 		}
+		flags = append(flags, recordedOption{name: name, value: value, args: args[i : i+words]})
 		i += words - 1
 	}
-	return kept, true
+	return flags, true
 }
 
 func namedSessionCommand(command []string, transcriptID, name string) []string {

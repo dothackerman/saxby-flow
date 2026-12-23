@@ -39,6 +39,10 @@ func legacyModel(name, effort string) model {
 	return model{Name: name, Effort: effort, Harness: program}
 }
 
+func validPiField(value string) bool {
+	return value != "" && !strings.Contains(value, ":") && !strings.ContainsFunc(value, unicode.IsSpace)
+}
+
 func parseModel(value string) (model, bool) {
 	if !strings.HasPrefix(value, "pi:") {
 		name, effort, _ := strings.Cut(value, ":")
@@ -49,7 +53,7 @@ func parseModel(value string) (model, bool) {
 		return model{}, false
 	}
 	for _, part := range parts {
-		if part == "" || strings.ContainsFunc(part, unicode.IsSpace) {
+		if !validPiField(part) {
 			return model{}, false
 		}
 	}

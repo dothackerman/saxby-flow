@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
-	"unicode"
 )
 
 const agentDelegationDisabled = "delegation is disabled for this agent"
@@ -37,14 +36,18 @@ func explicitDelegationModel(parent terminal, name, effort string, piLead bool) 
 		return model{}, errors.New("cannot inherit Pi provider: the recorded Pi launch is missing or conflicts with the parent harness information")
 	}
 	if piCommand {
-		if strings.ContainsFunc(name, unicode.IsSpace) || strings.ContainsFunc(effort, unicode.IsSpace) || strings.Contains(effort, ":") {
-			return model{}, errors.New("supply a Pi model ID and thinking level without whitespace, using separate --model and --effort flags")
-		}
 		provider, err := recordedPiProvider(command)
 		if err != nil {
 			return model{}, err
 		}
-		return model{Harness: "pi", Provider: provider, Name: name, Effort: effort}, nil
+		m := model{Harness: "pi", Provider: provider, Name: name, Effort: effort}
+		if !m.validRecorded() {
+			return model{}, errors.New("supply a valid Pi model ID and thinking level using separate --model and --effort flags")
+		}
+		return m, nil
+	}
+	if parent.Labels[labelLead] != "true" && len(command) == 0 && !strings.HasPrefix(transcript, claudeTranscriptPrefix) && !strings.HasPrefix(transcript, codexTranscriptPrefix) {
+		return model{}, errors.New("cannot identify the parent harness from the recorded launch or transcript")
 	}
 	if !validModel.MatchString(name + ":" + effort) {
 		return model{}, errors.New("supply both --model and --effort")
