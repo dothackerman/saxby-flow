@@ -130,7 +130,7 @@ func parseArgs(args []string) (invocation, error) {
 	if len(rest) > 0 && rest[0] == "--adopt" {
 		inv.Adopt, rest = true, rest[1:]
 	}
-	if len(rest) > 0 && rest[len(rest)-1] == "--refresh-access" {
+	if (len(rest) == 1 || len(rest) == 3) && rest[len(rest)-1] == "--refresh-access" {
 		inv.RefreshAccess, rest = true, rest[:len(rest)-1]
 	}
 	if len(rest) > 2 || (len(rest) > 0 && rest[0] != "--resume") || (len(rest) == 2 && rest[1] == "") {
@@ -140,7 +140,7 @@ func parseArgs(args []string) (invocation, error) {
 	if len(rest) == 2 {
 		inv.Phase = rest[1]
 	}
-	if inv.RefreshAccess && (inv.Phase == "" || inv.Phase == "--refresh-access") {
+	if inv.RefreshAccess && inv.Phase == "" {
 		return invocation{}, errors.New("--refresh-access requires --resume <phase>")
 	}
 	return inv, nil

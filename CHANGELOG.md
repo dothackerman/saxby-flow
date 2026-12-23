@@ -6,7 +6,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Added
 
-- Use `--resume <phase> --refresh-access` with `sxf ticket` or `sxf spec` to apply the starting checkout's shared and local access settings to a fresh phase attempt. The run keeps its ID and original herdr core. Its recorded release must support the flag, even after a checkout upgrade. Both resume forms keep the saved scope by default. ([#120](https://github.com/dothackerman/saxby-flow/issues/120))
+- Use `--resume <phase> --refresh-access` with `sxf ticket` or `sxf spec` to apply the starting checkout's shared and local access settings to a fresh phase attempt. The run keeps its ID. Select the original herdr core in your shell before restarting. Its recorded release must support the flag, even after a checkout upgrade. Both resume forms keep the saved scope by default. ([#120](https://github.com/dothackerman/saxby-flow/issues/120))
 
 ### Fixed
 

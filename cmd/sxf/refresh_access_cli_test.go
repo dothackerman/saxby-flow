@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -20,8 +22,8 @@ func TestBuiltCLINamedRestartRefreshesAccess(t *testing.T) {
 	if out, err := r.run(); err != nil {
 		t.Fatalf("start run: %v\n%s", err, out)
 	}
-	inv := invocation{Kind: "ticket", Issue: "7"}
-	original := requireAccessRunRecord(t, r.root, inv)
+	path := filepath.Join(r.root, ".sxf/runs/ticket-7.json")
+	original := readAccessRecord(t, path)
 	r.upgrade()
 	put(t, filepath.Join(config, "access"), "[variables]\nKEPT\nSHARED\n[folders]\n"+shared+"\n", 0o644)
 	put(t, filepath.Join(config, "access.local"), "[variables]\nSHARED\nLOCAL\n[folders]\n"+shared+"\n"+local+"\n", 0o644)
@@ -33,14 +35,10 @@ func TestBuiltCLINamedRestartRefreshesAccess(t *testing.T) {
 		if !strings.HasPrefix(call, "hc run ") {
 			return
 		}
-		record, err := loadRunRecord(r.root, inv)
-		if err != nil || record == nil {
-			t.Errorf("read record at launch: %v", err)
-			return
-		}
-		if record.RunID != original.RunID || record.Version != original.Version || record.Attempt == original.Attempt || record.Completed ||
+		record := readAccessRecord(t, path)
+		if record.RunID == "" || record.RunID != original.RunID || record.Version != "v1.0.0" || record.Attempt == "" || record.Attempt == original.Attempt || record.Completed ||
 			!slices.Equal(record.EnvNames, wantNames) || !slices.Equal(record.WritableFolders, wantFolders) {
-			t.Errorf("record at launch = %+v, want new attempt with %v and %v", record, wantNames, wantFolders)
+			t.Errorf("record at launch = %+v, want run %s, version %s, incomplete attempt different from %s, names %v, folders %v", record, original.RunID, original.Version, original.Attempt, wantNames, wantFolders)
 		}
 	})
 	r.hc.expect(turnEnds("t3", "blocked"))
@@ -54,9 +52,9 @@ func TestBuiltCLINamedRestartRefreshesAccess(t *testing.T) {
 		strings.Contains(out, "secret-") || strings.Contains(out, removed) || strings.Contains(out, "REMOVED") {
 		t.Errorf("unexpected refreshed access summary:\n%s", out)
 	}
-	refreshed := requireAccessRunRecord(t, r.root, inv)
+	refreshed := readAccessRecord(t, path)
 	if refreshed.Phase.Name != "implement" || !slices.Equal(refreshed.EnvNames, wantNames) || !slices.Equal(refreshed.WritableFolders, wantFolders) {
-		t.Errorf("record after restart = %+v", refreshed)
+		t.Errorf("record after restart = %+v, want implement with names %v and folders %v", refreshed, wantNames, wantFolders)
 	}
 	put(t, filepath.Join(config, "access"), "[variables]\nIGNORED_AFTER_REFRESH\n", 0o644)
 	r.hc.expect(startsIdle("t4"))
@@ -88,13 +86,35 @@ func TestBuiltCLINamedRestartRefreshesAccess(t *testing.T) {
 	}
 }
 
-func requireAccessRunRecord(t *testing.T, root string, inv invocation) *runRecord {
+type savedAccess struct {
+	RunID           string `json:"run_id"`
+	Version         string
+	Attempt         string
+	Completed       bool
+	Phase           struct{ Name string }
+	EnvNames        []string `json:"env_names"`
+	WritableFolders []string `json:"writable_folders"`
+}
+
+func readAccessRecord(t *testing.T, path string) savedAccess {
 	t.Helper()
-	record, err := loadRunRecord(root, inv)
-	if err != nil || record == nil {
-		t.Fatalf("read run record: %v", err)
+	var record savedAccess
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Errorf("read %s: %v", path, err)
+		return record
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Errorf("decode %s: %v", path, err)
 	}
 	return record
+}
+
+func requireUnchangedAccess(t *testing.T, path string, before savedAccess) {
+	t.Helper()
+	if after := readAccessRecord(t, path); !reflect.DeepEqual(after, before) {
+		t.Errorf("saved run after rejected refresh = %+v, want %+v", after, before)
+	}
 }
 
 func TestBuiltCLISpecRefreshRejectsInvalidSettingsAndPreservesRecord(t *testing.T) {
@@ -124,18 +144,11 @@ func TestBuiltCLISpecRefreshRejectsInvalidSettingsAndPreservesRecord(t *testing.
 	if out, err := run(); err != nil {
 		t.Fatalf("start spec: %v\n%s", err, out)
 	}
-	inv := invocation{Kind: "spec", Issue: "7"}
-	path := recordPath(r.root, inv)
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	path := filepath.Join(r.root, ".sxf/runs/spec-7.json")
+	before := readAccessRecord(t, path)
 	checkUnchanged := func(t *testing.T) {
 		t.Helper()
-		after, err := os.ReadFile(path)
-		if err != nil || string(before) != string(after) {
-			t.Errorf("failed refresh changed the record: %v\n%s", err, after)
-		}
+		requireUnchangedAccess(t, path, before)
 		if got := len(r.hc.runCommands()); got != 2 {
 			t.Errorf("launches after failed refresh = %d, want two", got)
 		}
@@ -146,6 +159,11 @@ func TestBuiltCLISpecRefreshRejectsInvalidSettingsAndPreservesRecord(t *testing.
 	put(t, local, "[variables]\nBROKEN=value\n", 0o644)
 	if out, err := run(refresh...); err == nil || !strings.Contains(out, local+":") || !strings.Contains(out, "line 2: expected a name") {
 		t.Fatalf("refresh with invalid settings: %v\n%s", err, out)
+	}
+	checkUnchanged(t)
+	put(t, local, "[folders]\n"+access+"\n", 0o644)
+	if out, err := run(refresh...); err == nil || !strings.Contains(out, "not a folder") {
+		t.Fatalf("refresh with regular file as folder: %v\n%s", err, out)
 	}
 	checkUnchanged(t)
 	put(t, local, "[variables]\n", 0o644)
@@ -162,7 +180,7 @@ func TestBuiltCLISpecRefreshRejectsInvalidSettingsAndPreservesRecord(t *testing.
 				t.Error(err)
 			}
 		})
-		if out, err := run(refresh...); err == nil || !strings.Contains(out, filepath.Join(dir, ".record-")) || !strings.Contains(out, "permission denied") {
+		if out, err := run(refresh...); err == nil || !strings.Contains(out, "sxf spec 7 --resume review --refresh-access") || !strings.Contains(out, "permission denied") {
 			t.Fatalf("refresh without record directory write access: %v\n%s", err, out)
 		}
 		checkUnchanged(t)
@@ -172,12 +190,21 @@ func TestBuiltCLISpecRefreshRejectsInvalidSettingsAndPreservesRecord(t *testing.
 	if out, err := run(refresh...); err != nil || !strings.Contains(out, "no additional environment variable names") {
 		t.Fatalf("retry spec refresh: %v\n%s", err, out)
 	}
-	record := requireAccessRunRecord(t, r.root, inv)
+	record := readAccessRecord(t, path)
 	if !record.Completed || record.Phase.Name != "review" || len(record.EnvNames) != 0 || !slices.Equal(record.WritableFolders, []string{filepath.Dir(r.worktree)}) {
-		t.Errorf("record after retry = %+v", record)
+		t.Errorf("record after retry = %+v, want completed review with no extra names and only folder %s", record, filepath.Dir(r.worktree))
 	}
 	commands := r.hc.runCommands()
 	if len(commands) != 3 || slices.Contains(commands[2], "ORIGINAL_SCOPE") {
 		t.Errorf("launches after retry = %q, want a fresh lead without ORIGINAL_SCOPE", commands)
+	}
+
+	put(t, filepath.Join(config, "spec.md"), strings.Replace(originalWorkflow, "## review", "## --refresh-access", 1), 0o644)
+	put(t, local, "[variables]\nNEW_SCOPE\n", 0o644)
+	for i, args := range [][]string{{"--resume", "--refresh-access"}, {"--resume", "--refresh-access", "--refresh-access"}} {
+		r.hc.expect(turnEnds([]string{"t4", "t5"}[i], "done").label("verdict", "done"))
+		if out, err := run(args...); err != nil || strings.Contains(out, "environment passes NEW_SCOPE") != (i == 1) {
+			t.Fatalf("restart phase named --refresh-access with %v: %v\n%s", args, err, out)
+		}
 	}
 }

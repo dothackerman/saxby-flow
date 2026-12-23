@@ -253,16 +253,16 @@ Open the terminal with `hc attach <address>`. If the sub-agent is working or nee
 
 ### Refresh agent access
 
-To apply access changes to a recorded run, restart a named phase from the starting checkout with `--refresh-access`. The flag requires `--resume <phase>`.
+To apply access changes to a recorded run, restart a named phase from the starting checkout with `--refresh-access`. The flag requires `--resume <phase>`. If a phase is literally named `--refresh-access`, the first occurrence after `--resume` names the phase. Repeat it to refresh access.
 
 ```sh
 sxf ticket 42 --resume implement --refresh-access
 sxf spec 43 --resume implement --refresh-access
 ```
 
-sxf rereads `.sxf/config/access` and `.sxf/config/access.local`. It applies additions and removals to the saved variable names and external writable folders and keeps required worktree access. It prints the effective names and folders, then saves the new scope with the fresh attempt before launching the lead. Later phases and delegated agents use the updated scope. If the settings are invalid or the save fails, the previous record stays usable and sxf stops before launch.
+sxf rereads `.sxf/config/access` and `.sxf/config/access.local`. It applies additions and removals to the saved variable names and external writable folders and keeps required worktree access. It prints the effective names and folders, then saves the new scope with the fresh attempt before launching the lead. Later phases and delegated agents use the updated scope. A regular file listed under `[folders]` makes the refresh fail. Missing folders still produce a warning and are skipped. If the settings are invalid or the save fails, the previous record stays usable and sxf stops before launch.
 
-Use the same herdr core that started the run, as with any resume. The restart keeps the run ID and recorded sxf release. That release must support `--refresh-access`, even if the checkout pin is newer. sxf filters the environment herdr gives each agent terminal by the allowed names. The allowed names can only pass values already present in that terminal environment.
+Select the same herdr core that started the run, as with any resume. Check your shell’s `HC_SESSION` and `HC_SOCKET` settings before restarting. sxf cannot detect a switch to another core. The restart keeps the run ID and recorded sxf release. That release must support `--refresh-access`, even if the checkout pin is newer. sxf filters the environment herdr gives each agent terminal by the allowed names. The allowed names can only pass values already present in that terminal environment.
 
 ### After a restart
 

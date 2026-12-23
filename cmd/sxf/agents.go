@@ -9,6 +9,7 @@ import (
 )
 
 type runInfo struct {
+	RefreshAccess                                                         bool
 	Repo                                                                  githubRepo
 	Kind, Issue, Branch, BaseRef, Worktree, Worktrees, GitDir, Executable string
 	EnvNames, AccessFolders                                               []string

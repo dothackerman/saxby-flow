@@ -79,7 +79,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if recordedResume && !inv.RefreshAccess {
 		scope = record.accessScope()
 	} else {
-		scope, err = readAccessScope(filepath.Dir(config), out)
+		scope, err = readAccessScope(filepath.Dir(config), out, inv.RefreshAccess)
 		if err != nil {
 			return err
 		}
@@ -93,6 +93,9 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if inv.Phase != "" {
 		start, err = phaseIndex(phases, inv.Phase)
 		if err != nil {
+			if inv.Phase == "--refresh-access" {
+				return errors.New("--refresh-access requires --resume <phase>")
+			}
 			return unnamedPhase(err, config)
 		}
 	}
@@ -104,6 +107,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
 	run.Kind = inv.Kind
+	run.RefreshAccess = inv.RefreshAccess
 	run.Executable = selected
 	run.EnvNames = scope.names
 	run.AccessFolders = scope.folders
@@ -191,6 +195,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 			return err
 		}
 		lead = ""
+		run.RefreshAccess = false
 	}
 	record.Completed = true
 	if err := saveRunRecord(root, inv, record); err != nil {
