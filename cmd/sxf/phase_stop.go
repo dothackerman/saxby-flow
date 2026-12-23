@@ -40,6 +40,9 @@ func (s phaseStop) report(run runInfo, phase, address string) error {
 	case leadExited:
 		commands = []string{"Read the screen of the lead agent: hc read " + address, restart}
 	case leadPreparationFailed:
+		if run.RefreshAccess {
+			restart += " --refresh-access"
+		}
 		commands = []string{restart}
 	case leadLaunchFailed, verdictWatchFailed:
 		lines = append(lines, "sxf did not interrupt any agent.")

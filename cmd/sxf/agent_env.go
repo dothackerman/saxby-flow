@@ -23,7 +23,7 @@ type accessScope struct {
 	names, folders []string
 }
 
-func readAccessScope(dir string, out *terminalOutput) (accessScope, error) {
+func readAccessScope(dir string, out *terminalOutput, refresh bool) (accessScope, error) {
 	var scope accessScope
 	access := filepath.Join(dir, "access")
 	legacy := filepath.Join(dir, "env.md")
@@ -35,7 +35,7 @@ func readAccessScope(dir string, out *terminalOutput) (accessScope, error) {
 	} else if err != nil {
 		return scope, err
 	} else {
-		if err := scope.readFile(access, false, out); err != nil {
+		if err := scope.readFile(access, false, out, refresh); err != nil {
 			return scope, err
 		}
 		if _, err := os.Stat(legacy); err == nil {
@@ -44,7 +44,7 @@ func readAccessScope(dir string, out *terminalOutput) (accessScope, error) {
 			return scope, err
 		}
 	}
-	err := scope.readFile(filepath.Join(dir, "access.local"), true, out)
+	err := scope.readFile(filepath.Join(dir, "access.local"), true, out, refresh)
 	return scope, err
 }
 
@@ -54,7 +54,7 @@ func ignoredLegacyEnv(path string) error {
 
 func accessHeader(line string) bool { return strings.HasPrefix(line, "[") }
 
-func (scope *accessScope) readFile(path string, local bool, out *terminalOutput) error {
+func (scope *accessScope) readFile(path string, local bool, out *terminalOutput, refresh bool) error {
 	source, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -85,6 +85,10 @@ func (scope *accessScope) readFile(path string, local bool, out *terminalOutput)
 			folder, reason, err := resolveAccessFolder(line)
 			if err != nil {
 				problems = append(problems, fmt.Errorf("line %d: %w", i+1, err))
+				continue
+			}
+			if refresh && reason == notAccessFolder {
+				problems = append(problems, fmt.Errorf("line %d: %q is %s", i+1, line, reason))
 				continue
 			}
 			if reason != "" {
@@ -128,7 +132,10 @@ func containsPath(parent, child string) bool {
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
-const missingAccessFolder = "folder does not exist"
+const (
+	notAccessFolder     = "not a folder"
+	missingAccessFolder = "folder does not exist"
+)
 
 func resolveAccessFolder(entry string) (string, string, error) {
 	home, err := os.UserHomeDir()
@@ -191,7 +198,7 @@ func resolveAccessFolder(entry string) (string, string, error) {
 		return "", "", err
 	}
 	if !info.IsDir() {
-		return "", "not a folder", nil
+		return "", notAccessFolder, nil
 	}
 	return folder, "", nil
 }

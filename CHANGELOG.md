@@ -4,6 +4,10 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+### Added
+
+- Use `--resume <phase> --refresh-access` with `sxf ticket` or `sxf spec` to apply the starting checkout's shared and local access settings to a fresh phase attempt. The run keeps its ID. Select the original herdr core in your shell before restarting. Its recorded release must support the flag, even after a checkout upgrade. Both resume forms keep the saved scope by default. ([#120](https://github.com/dothackerman/saxby-flow/issues/120))
+
 ### Fixed
 
 - Pi agents that delegate with `--model` and `--effort` pass the requested model ID and thinking level to Pi using their own provider, including after revival. ([#119](https://github.com/dothackerman/saxby-flow/issues/119))

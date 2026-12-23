@@ -12,10 +12,16 @@ A lead agent may need a role for the first time after an upgrade. Earlier launch
 
 ## Consequences
 
-With a local run record, both forms of resume keep the original Saxby release (ADR 0015) and agent access scope (ADR 0016). If the checkout pins another release, Saxby reports both versions. The allowed variable names and writable folders stay fixed. Each terminal supplies its own variable values (ADR 0004).
+With a local run record, both forms of resume keep the recorded Saxby release (ADR 0015). If the checkout pins another release, Saxby reports both versions. Both forms also keep the saved agent access scope (ADR 0016) by default. Each terminal supplies its own variable values (ADR 0004).
 
 - If the recorded phase is unfinished, `--resume` continues it with its original skill selection, lead model, thinking effort and roles. Later phases use the workflow read at resume.
 - `--resume <phase>` starts the named phase with a fresh lead agent and the current workflow settings. This also works after the run completes, until a new run replaces the record.
+
+`--resume <phase> --refresh-access` explicitly replaces the saved access scope for a fresh phase attempt in ticket and spec (ADR 0021). Saxby rereads the shared and local access settings in the starting checkout. It applies additions and removals to the allowed variable names and external writable folders and preserves required worktree access.
+
+Saxby shows the effective names and folders without exposing values. It saves the new scope with the fresh attempt before launching the lead. Later phases and delegated agents inherit that scope. Invalid settings or a failed save leave the previous record usable and prevent the launch.
+
+The refresh preserves the run ID and recorded Saxby release. As with any resume, the operator must select the original herdr core. The run record carries no core identity. Only a named restart can use the flag, and the recorded release must support it. Upgrading the checkout pin leaves the recorded release in force.
 
 Within a starting checkout, the lock allows one supervising process per issue number across ticket and spec. Both forms of resume can still hand off to v0.4.0, which validates the original workflow lock. The issue uses a POSIX record lock, which survives exec and ends with the supervising process even if an older release passed the file descriptor to a child. Updated executables also take both workflow locks to detect supervisors started directly through v0.4.0. A crash can leave agents working. The unfinished record keeps the workflow bound to the run and tells the user which command to resume.
 

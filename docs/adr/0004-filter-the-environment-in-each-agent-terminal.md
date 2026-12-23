@@ -11,8 +11,8 @@ A herdr core started from Claude Desktop once passed on settings that disabled C
 
 ## Consequences
 
-Saxby keeps its built-in set of variables, including each terminal's own `HC_*` values. A new run reads additional variable names from the starting checkout's shared and local access files (ADR 0016). Those names stay fixed across delegation and resume (ADR 0018).
+Saxby keeps its built-in set of variables, including each terminal's own `HC_*` values. A new run reads additional variable names from the starting checkout's shared and local access files (ADR 0016). Delegation and resume use the saved names by default. A named restart with `--refresh-access` replaces those names for the fresh phase attempt and subsequent launches (ADR 0018).
 
-Each terminal supplies the values. This lets repositories share variable names in Git while keeping user-specific values out of the access files and run record.
+Saxby filters the environment that herdr gives each agent terminal using the built-in and saved names. An allowed name passes the terminal's value, including an empty value if the variable is set. An unset variable stays unset even if a refresh adds its name. Repositories can share variable names in Git while keeping user-specific values out of the access files and run record.
 
 The launcher uses the original terminal environment to record transcript identifiers for recovery (ADR 0013). If it cannot write a transcript label, the agent can still run, but Saxby may be unable to revive it.

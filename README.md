@@ -71,7 +71,7 @@ Run `sxf configure` from the root of a configured checkout after adding a tracke
 
 Setup reports saved choices and explains how to fix tool query errors, invalid folders, creation failures and save errors. Installation and upgrade still succeed, so you can commit and push the checkout changes. After correcting the reported problem, run `sxf configure` to finish setup. Those errors cause `sxf configure` to exit with a nonzero status so scripts can detect incomplete configuration. Failed choices leave existing folders and declines in place.
 
-Use `sxf configure --no-input` to preview proposals or `sxf configure --yes` to accept them all, including proposals for previously declined tools. Without a terminal and without `--yes`, the command previews proposals and saves no choices. A new run reads the updated local access scope. A recorded run retains the scope it started with.
+Use `sxf configure --no-input` to preview proposals or `sxf configure --yes` to accept them all, including proposals for previously declined tools. Without a terminal and without `--yes`, the command previews proposals and saves no choices. A new run or a [phase restart with `--refresh-access`](#refresh-agent-access) reads the updated local access scope.
 
 ## Prerequisites
 
@@ -204,11 +204,11 @@ JAVA_HOME
 
 List one folder per line under `[folders]` to give every Codex agent write access to it. An entry is an absolute path or starts with `~/`, has no `..` part, and is not the home folder or `/`. sxf expands `~/` and stops at an invalid entry, naming the file and line. It warns about a missing folder, skips it, and never creates it. It also warns about and skips a folder on `PATH`, a folder that contains a `PATH` folder, and a folder that contains an installed sxf executable folder. Claude Code gets no folders.
 
-At the start of a new run, sxf reads both files from the starting checkout and prints the union of variable names and folders after the run summary. Both forms of resume keep that scope, also for agents delegated later. Each new terminal supplies its own values. A new run picks up edits. If `access` is missing, sxf reads the legacy `env.md` with `access.local`.
+At the start of a new run, sxf reads both files from the starting checkout and prints the union of variable names and folders after the run summary. Both forms of resume keep the saved scope by default, including for agents delegated later. If `access` is missing, sxf reads the legacy `env.md` with `access.local`.
 
 Claude Code, Codex, and Pi use their normal login files. Pi stores its login under its configuration directory in `HOME` by default. To pass a provider API key or `PI_CODING_AGENT_DIR` to Pi, list the variable name under `[variables]` as described above. sxf filters out login variables such as `ANTHROPIC_API_KEY` unless you list them. Review `access` before a run in a cloned repository, and review changes to it in pull requests. A listed name can bring back behavior that the allow list avoids. For example, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` stops Claude Code from reporting status to herdr. sxf checks only the syntax of a name.
 
-A missing variable can first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name and start a new run. Edits do not change the access of an existing run.
+A missing variable can first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name and start a new run or [restart a phase with `--refresh-access`](#refresh-agent-access). The variable must be present in the environment that herdr gives the agent terminal.
 
 ## Stop and resume
 
@@ -224,7 +224,7 @@ A phase can also stop by itself. sxf reports what it saw, whether agents may sti
 
 sxf keeps a local, Git-ignored record in `.sxf/runs/` of the checkout that started the run. It holds the run and phase settings, including roles and environment variable names, but no values or transcripts. Keep it to resume on this machine. Each starting checkout allows one supervisor per issue number across both `sxf ticket` and `sxf spec`. The lock stays with the supervisor through release selection, worktree preparation and supervision. Independent clones have their own locks.
 
-With a local run record, both `--resume` and `--resume <phase>` keep the recorded workflow even if the issue's GitHub relationships have changed. Both forms also use the run's recorded sxf release, even after the checkout is upgraded. sxf reports a differing checkout pin, and downloads and verifies the recorded release if needed. A plain `--resume` keeps the saved phase settings and access scope. Later phases use the workflow as read at resume, including role changes. A named phase restart uses the current workflow settings and the saved access scope. A completed record still allows a named restart. After completion, a start without `--resume` begins a new run with current settings.
+With a local run record, both `--resume` and `--resume <phase>` keep the recorded workflow even if the issue's GitHub relationships have changed. Both forms also use the run's recorded sxf release, even after the checkout is upgraded. sxf reports a differing checkout pin, and downloads and verifies the recorded release if needed. A plain `--resume` keeps the saved phase settings and access scope. Later phases use the workflow as read at resume, including role changes. A named phase restart uses the current workflow settings and, by default, the saved access scope. A completed record still allows a named restart. After completion, a start without `--resume` begins a new run with current settings.
 
 An unfinished run keeps its workflow after a stop or crash. Use the `ticket` or `spec` command shown in the recovery message. sxf stops if a record is damaged. If records conflict, inspect the named files and their agents in herdr before attempting recovery. If a record is missing and herdr still has live or lost local agents for the issue, inspect the reported terminal and restore the record before resuming. In a checkout with no record and no local agents, name a phase and follow the branch adoption guidance. The fresh-start checks apply to that run.
 
@@ -250,6 +250,19 @@ sxf records an interruption attempt before it sends `hc interrupt` to a sub-agen
 Before a send, sxf marks the attempt `interrupted=resuming`. After herdr confirms it, sxf records `interrupted=submitted`. For a sub-agent, sxf then clears the label. If only the clear fails, the next `--resume` repairs the label without sending again. If the send response or the record is lost, inspect the terminal before you retry.
 
 Open the terminal with `hc attach <address>`. If the sub-agent is working or needs no continue message, clear the label with `hc label <address> interrupted=`. If it needs a continue message in an unfinished phase, run `hc label <address> interrupted=ready` and `--resume` again. For an uncertain continue message to the lead, use `hc label <address> interrupted=submitted` if the work is underway or no continuation is needed. If the lead still needs the message, use `hc label <address> interrupted=ready` and retry `--resume`. Recovery depends on herdr keeping the labels and on one supervisor resuming a phase at a time.
+
+### Refresh agent access
+
+To apply access changes to a recorded run, restart a named phase from the starting checkout with `--refresh-access`. The flag requires `--resume <phase>`. If a phase is literally named `--refresh-access`, the first occurrence after `--resume` names the phase. Repeat it to refresh access.
+
+```sh
+sxf ticket 42 --resume implement --refresh-access
+sxf spec 43 --resume implement --refresh-access
+```
+
+sxf rereads `.sxf/config/access` and `.sxf/config/access.local`. It applies additions and removals to the saved variable names and external writable folders and keeps required worktree access. It prints the effective names and folders, then saves the new scope with the fresh attempt before launching the lead. Later phases and delegated agents use the updated scope. A regular file listed under `[folders]` makes the refresh fail. Missing folders still produce a warning and are skipped. If the settings are invalid or the save fails, the previous record stays usable and sxf stops before launch.
+
+Select the same herdr core that started the run, as with any resume. Check your shell’s `HC_SESSION` and `HC_SOCKET` settings before restarting. sxf cannot detect a switch to another core. The restart keeps the run ID and recorded sxf release. That release must support `--refresh-access`, even if the checkout pin is newer. sxf filters the environment herdr gives each agent terminal by the allowed names. The allowed names can only pass values already present in that terminal environment.
 
 ### After a restart
 
