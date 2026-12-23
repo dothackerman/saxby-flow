@@ -70,8 +70,11 @@ The **Report** a **Lead agent** makes about how its **Phase** ended. A **Phase**
 _Avoid_: Closing message, status, sentinel
 
 **Harness**:
-The coding agent program an **Agent** runs in, such as Claude Code or Codex.
+The coding agent program an **Agent** runs in, such as Claude Code, Codex or Pi.
 _Avoid_: CLI, provider, agent program
+
+**Provider**:
+The source through which a **Harness** accesses a model. For example, Pi can use GitHub Copilot to access models from several model makers.
 
 **Transcript**:
 The record a **Harness** keeps of one **Agent**, from which the harness can bring that agent back.
