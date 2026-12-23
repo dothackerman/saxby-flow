@@ -77,6 +77,12 @@ func (rr issueRunRecords) checkAgents(ctx context.Context, hc hcClient, root str
 		}
 		return fmt.Errorf("matching local run record is missing for an agent for %s in %s. Inspect it with %s and preserve existing records before restoring the matching record", subject, term.Cwd, hc.core.command("get", term.Address, "--json"))
 	}
+	if err := verifyActiveRun(root, inv, rr.requested); err != nil {
+		return err
+	}
+	if err := verifyActiveRun(root, invocation{Kind: otherKind(inv.Kind), Issue: inv.Issue}, rr.other); err != nil {
+		return err
+	}
 	if rr.requested == nil && inv.Resume && inv.Phase == "" {
 		return missingRunRecord(inv)
 	}

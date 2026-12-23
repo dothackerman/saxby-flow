@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +55,28 @@ func ignoredLegacyEnv(path string) error {
 
 func accessHeader(line string) bool { return strings.HasPrefix(line, "[") }
 
+type accessLine struct {
+	section, text string
+}
+
+func accessLines(source []byte) iter.Seq2[int, accessLine] {
+	return func(yield func(int, accessLine) bool) {
+		section := ""
+		for i, raw := range strings.Split(string(source), "\n") {
+			line := strings.TrimSpace(raw)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if accessHeader(line) {
+				section = line
+			}
+			if !yield(i, accessLine{section, line}) {
+				return
+			}
+		}
+	}
+}
+
 func (scope *accessScope) readFile(path string, local bool, out *terminalOutput, refresh bool) error {
 	source, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -64,14 +87,9 @@ func (scope *accessScope) readFile(path string, local bool, out *terminalOutput,
 	}
 
 	var problems []error
-	section := ""
-	for i, line := range strings.Split(string(source), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
+	for i, entry := range accessLines(source) {
+		section, line := entry.section, entry.text
 		if accessHeader(line) {
-			section = line
 			if section != "[variables]" && section != "[folders]" && (!local || (section != "[declined]" && section != "[herdr]")) {
 				problems = append(problems, fmt.Errorf("line %d: unknown section %q", i+1, line))
 			}

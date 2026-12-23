@@ -133,6 +133,12 @@ func sharedRunCore(ctx context.Context, hc hcClient) (*checkoutCore, error) {
 		}
 		core.Socket = string(endpoint)
 	}
+	if core.Socket != "" {
+		core.Socket, err = filepath.Abs(core.Socket)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if !core.validRoute() {
 		return nil, errors.New("cannot identify the shared Herdr route. Inspect it with hc ls --all")
 	}
@@ -236,7 +242,8 @@ func startCheckoutCore(ctx context.Context, root string, recorded *checkoutCore,
 			return nil, core.ownershipError(err)
 		}
 	}
-	if err := verifyCoreSocket(core.Socket); err != nil {
+	reachable, err := verifyCoreSocket(core.Socket)
+	if err != nil {
 		return nil, core.ownershipError(err)
 	}
 	stateID, err := core.stateID()
@@ -276,7 +283,9 @@ func startCheckoutCore(ctx context.Context, root string, recorded *checkoutCore,
 		if err != nil {
 			return nil, err
 		}
-		if reason != "" {
+		if reason != "" && !reachable {
+			out.plainError(fmt.Errorf("WARNING: dedicated Herdr core %s was unreachable before startup. Its previous environment may be lost. New terminals may receive current shell values. Skipped refresh because %s", core.Session, reason))
+		} else if reason != "" {
 			out.plainError(fmt.Errorf("WARNING: reusing the environment of dedicated Herdr core %s because %s. Recent shell environment changes may not apply", core.Session, reason))
 		}
 	}
@@ -319,7 +328,7 @@ func loadCheckoutCore(path, root string, recorded *checkoutCore) (*checkoutCore,
 	if err := core.checkUnclaimedPaths(); err != nil {
 		return nil, core.ownershipError(err)
 	}
-	if err := verifyCoreSocket(core.Socket); err != nil {
+	if _, err := verifyCoreSocket(core.Socket); err != nil {
 		return nil, core.ownershipError(err)
 	}
 	if err := saveLocalJSON(path, core); err != nil {
@@ -337,36 +346,36 @@ func (c checkoutCore) checkUnclaimedPaths() error {
 	return nil
 }
 
-func verifyCoreSocket(socket string) error {
+func verifyCoreSocket(socket string) (bool, error) {
 	dir := filepath.Dir(socket)
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
+		return false, err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if stat, ok := info.Sys().(*syscall.Stat_t); !ok || int(stat.Uid) != os.Getuid() || info.Mode().Perm() != 0o700 || !info.IsDir() {
-		return fmt.Errorf("socket directory %s must be private and owned by this user", dir)
+		return false, fmt.Errorf("socket directory %s must be private and owned by this user", dir)
 	}
 	endpoint, err := os.Lstat(socket)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if endpoint.Mode()&os.ModeSocket == 0 {
-		return errors.New("the socket path is occupied by another file")
+		return false, errors.New("the socket path is occupied by another file")
 	}
 	conn, err := net.DialTimeout("unix", socket, time.Second)
 	if errors.Is(err, syscall.ECONNREFUSED) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return errors.New("the socket exists but does not accept connections")
+		return false, errors.New("the socket exists but does not accept connections")
 	}
-	return conn.Close()
+	return true, conn.Close()
 }
 
 func (c checkoutCore) stateID() (string, error) {
@@ -374,8 +383,11 @@ func (c checkoutCore) stateID() (string, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	if len(endpoint) != 0 && string(endpoint) != c.Socket {
-		return "", errors.New("the Herdr state points to a different socket")
+	if len(endpoint) != 0 {
+		path, err := filepath.Abs(string(endpoint))
+		if err != nil || path != c.Socket {
+			return "", errors.New("the Herdr state points to a different socket")
+		}
 	}
 	data, err := os.ReadFile(filepath.Join(c.stateDir(), "core.json"))
 	if errors.Is(err, os.ErrNotExist) {

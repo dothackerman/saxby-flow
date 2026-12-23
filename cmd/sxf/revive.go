@@ -66,6 +66,9 @@ func (s phaseSupervisor) awaitReady(ctx context.Context, address string) error {
 
 func (s phaseSupervisor) releaseRunLabels(ctx context.Context, old string) {
 	cleared := map[string]string{labelIssue: "", labelPhase: "", labelWhere: "", labelLead: "", labelInterrupted: ""}
+	if s.hc.core != nil {
+		cleared["sxf-released"] = "true"
+	}
 	clearing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.hc.label(clearing, old, cleared); err != nil {
@@ -365,7 +368,7 @@ func (s phaseSupervisor) reviveSubAgents(ctx context.Context, report *resumeRepo
 		if mark != continuationReady && mark != "" && mark != "false" {
 			report.fail(subject+": Lost with an unclear interruption label ("+mark+"). Did not revive it", nil)
 			report.add("Revive it with: " + s.hc.core.command(append([]string{"run", "--bg"}, revival.args()...)...))
-			report.add("Then inspect the new terminal. If it needs no continuation, clear its label with " + s.hc.core.command("label", "<new address>", "interrupted=") + ". If it still needs a continue message, use " + s.markSubAgentReady("<new address>") + " and retry --resume.")
+			report.add("Then inspect the new terminal. If it needs no continuation, clear its label with " + s.hc.core.command("label", "<new address>", "interrupted=") + ". If it still needs a continue message, use " + s.continuationReadyCommand("<new address>") + " and retry --resume.")
 			continue
 		}
 		address, err := s.startTerminal(ctx, revival)

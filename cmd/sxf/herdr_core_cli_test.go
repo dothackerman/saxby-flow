@@ -527,8 +527,8 @@ func TestBuiltCLIProtectsInterruptedDedicatedLaunch(t *testing.T) {
 		t.Helper()
 		r.hc.expect(turnEnds(address, "done").label("verdict", "done"))
 		out, err := r.invoke(r.root, r.newer, "ticket", "8")
-		requireCoordinationOutput(t, out, err, "reusing the environment", "Recent shell environment changes may not apply", "phase implement: done")
-		if strings.Index(out, "reusing the environment") > strings.Index(out, "phase implement: lead agent") {
+		requireCoordinationOutput(t, out, err, "WARNING:", "Skipped refresh because ticket #7 is unfinished", "phase implement: done")
+		if strings.Index(out, "WARNING:") > strings.Index(out, "phase implement: lead agent") {
 			t.Fatalf("warning came after launch:\n%s", out)
 		}
 		r.hc.finish(address)
@@ -557,8 +557,10 @@ func TestBuiltCLIReusesDedicatedCoreWithAnUnaccountedForLostTerminal(t *testing.
 		t.Fatalf("expected an unfinished lead: %v\n%s", err, out)
 	}
 	r.hc.stopHerdr("stopped_by_restart")
-	if err := os.Remove(filepath.Join(r.root, ".sxf/runs/ticket-7.json")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"ticket-7.json", "ticket-7.json.active"} {
+		if err := os.Remove(filepath.Join(r.root, ".sxf/runs", name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	r.hc.expect(turnEnds("t2", "done").label("verdict", "done"))
 	out, err = r.invoke(r.root, r.newer, "ticket", "8")

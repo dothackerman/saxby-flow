@@ -243,9 +243,16 @@ func TestDedicatedCoreRevivalContract(t *testing.T) {
 	r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
 	useRealHC(t, r.bin)
 	configureDedicatedCore(t, r.root)
-	put(t, filepath.Join(r.root, ".sxf/config/access.local"), "[herdr]\ncore = dedicated\n[variables]\nSXF_WRONG_SOCKET\n", 0o600)
+	put(t, filepath.Join(r.root, ".sxf/config/access.local"), "[herdr]\ncore = dedicated\n[variables]\nSXF_WRONG_SOCKET\nSXF_AFTER_CRASH\n", 0o600)
 	put(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
 set -eu
+case "$PWD" in
+  */issue-8)
+    test "$SXF_AFTER_CRASH" = synthetic-new
+    sxf agent done
+    exit
+    ;;
+esac
 resumed=
 for arg in "$@"; do
     if [ "$arg" = "--resume" ]; then resumed=yes; fi
@@ -272,6 +279,13 @@ exec cat
 		t.Fatalf("expected the original lead to pause: %v\n%s", err, out)
 	}
 	dedicated.killCore()
+	r.git(r.root, "push", "origin", "HEAD:refs/heads/issue-8")
+	r.extra = append(r.extra, "SXF_AFTER_CRASH=synthetic-new")
+	out, err = r.invoke(r.root, r.newer, "ticket", "8")
+	requireCoordinationOutput(t, out, err, "was unreachable", "phase implement: done")
+	if strings.Contains(out, "reusing the environment") || strings.Contains(out, "synthetic-new") {
+		t.Fatalf("incorrect or sensitive start diagnostic:\n%s", out)
+	}
 
 	r.extra = append(r.extra, "XDG_STATE_HOME="+filepath.Join(r.home, "new-state"),
 		"HC_TERMINAL_ID="+sharedAddr, "HC_TERMINAL_SOCKET="+sharedSocket)
@@ -315,12 +329,78 @@ func TestBuiltCLIDedicatedRunsKeepSeparateAgentAccessScopes(t *testing.T) {
 	if len(commands) != 4 {
 		t.Fatalf("expected two leads and two sub-agents, got %d launches", len(commands))
 	}
-	for i, scope := range []string{"ORIGINAL_SCOPE", "SECOND_SCOPE"} {
-		otherScope := []string{"SECOND_SCOPE", "ORIGINAL_SCOPE"}[i]
-		for _, command := range [][]string{commands[i], commands[i+2]} {
-			if !slices.Contains(command, scope) || slices.Contains(command, otherScope) {
-				t.Errorf("run or delegation did not keep %s: %q", scope, command)
-			}
+	put(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
+printf '%s/%s' "${ORIGINAL_SCOPE-unset}" "${SECOND_SCOPE-unset}"
+`, 0o755)
+	r.extra = append(r.extra, "ORIGINAL_SCOPE=first", "SECOND_SCOPE=second")
+	for i, command := range commands {
+		want := []string{"first/unset", "unset/second"}[i%2]
+		out, err := r.invoke(r.worktree, command[0], command[1:]...)
+		if err != nil || out != want {
+			t.Errorf("agent %d observed %q, want %q: %v", i+1, out, want, err)
 		}
+	}
+}
+
+func TestBuiltCLICoreSwitchCannotHideMissingRunRecord(t *testing.T) {
+	releases := t.TempDir()
+	buildCLIRelease(t, releases, "v1.0.0")
+	r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
+	configureDedicatedCore(t, r.root)
+	out, err := r.run()
+	if err == nil || !strings.Contains(out, "lead agent t1") {
+		t.Fatalf("expected an unfinished lead: %v\n%s", err, out)
+	}
+	if err := os.Remove(filepath.Join(r.root, ".sxf/runs/ticket-7.json")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(r.root, ".sxf/config/access.local"), "[herdr]\ncore = shared\n", 0o600)
+	other := newFakeHC(t)
+	socket := filepath.Join(r.home, "other.sock")
+	r.hc.routeSocket(socket, other)
+	r.extra = []string{"HC_SESSION=other", "HC_SOCKET=" + socket}
+	for _, args := range [][]string{nil, {"--resume", "implement"}} {
+		out, err := r.run(args...)
+		if err == nil || !strings.Contains(out, "record is missing") || len(other.runCommands()) != 0 {
+			t.Fatalf("switched cores with an unaccounted lead: %v\n%s", err, out)
+		}
+	}
+}
+
+func TestBuiltCLIRefreshesAfterSuccessfulRevival(t *testing.T) {
+	releases := t.TempDir()
+	buildCLIRelease(t, releases, "v1.0.0")
+	r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
+	configureDedicatedCore(t, r.root)
+	out, err := r.run()
+	if err == nil || !strings.Contains(out, "lead agent t1") {
+		t.Fatalf("expected an unfinished lead: %v\n%s", err, out)
+	}
+	r.hc.stopHerdr("stopped_by_restart")
+	r.hc.expect(startsIdle("t2"), turnEnds("t2", "done").label("verdict", "done"))
+	out, err = r.run("--resume")
+	requireCoordinationOutput(t, out, err, "Revived it as t2", "phase implement: done")
+	r.hc.finish("t2")
+	r.hc.breaks("hc server restart --fresh --json", os.ErrPermission)
+	out, err = r.run()
+	if err == nil || !strings.Contains(out, "environment refresh could not be confirmed") {
+		t.Fatalf("expected refresh despite retained history: %v\n%s", err, out)
+	}
+}
+
+func TestBuiltCLIResumesSharedRunWithRelativeSocket(t *testing.T) {
+	releases := t.TempDir()
+	buildCLIRelease(t, releases, "v1.0.0")
+	r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
+	r.extra = []string{"HC_SOCKET=./shared.sock"}
+	out, err := r.run()
+	if err == nil || !strings.Contains(out, "lead agent t1") {
+		t.Fatalf("expected an unfinished shared lead: %v\n%s", err, out)
+	}
+	r.extra = nil
+	r.hc.expect(turnEnds("t1", "blocked"))
+	out, err = r.run("--resume")
+	if err == nil || !strings.Contains(out, "waiting for a human") || !strings.Contains(out, "HC_SOCKET="+filepath.Join(r.root, "shared.sock")) {
+		t.Fatalf("expected original socket on resume: %v\n%s", err, out)
 	}
 }

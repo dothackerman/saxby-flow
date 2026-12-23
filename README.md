@@ -225,7 +225,9 @@ The core stays available between runs. Use the `hc ls` and `hc attach` commands 
 
 When Saxby starts or refreshes the core, it passes the exported values permitted by the run's access scope and the environment needed to run Herdr. Herdr assigns each terminal its own identity. An agent still gets only the names allowed by its run. Other terminals and programs on this core can inherit its startup environment, including permitted credentials. Herdr sessions share the permissions of your operating system account.
 
-Before a new run, Saxby refreshes a verified dedicated core when it can rule out live terminals, unfinished runs on that core, and lost terminals that may need recovery. This includes launches interrupted before Herdr created the lead terminal. If the core is occupied or Saxby cannot establish that it is idle, the new run warns that recent shell changes may not apply and reuses the core's environment. A refresh picks up changed values, preserves explicitly empty values, and drops variables you have unset. Resuming a recorded run keeps its original core. A live agent keeps the environment it started with.
+Before a new run, Saxby refreshes a verified dedicated core when it can rule out live terminals, unfinished runs on that core, and lost terminals that may need recovery. This includes launches interrupted before Herdr created the lead terminal. If the running core is occupied or Saxby cannot establish that it is idle, the new run warns that recent shell changes may not apply and reuses the core's environment. A refresh picks up changed values, preserves explicitly empty values, and drops variables you have unset. Resuming a recorded run keeps its original core. A live agent keeps the environment it started with.
+
+After a core crash, Saxby cannot restore the previous shell values. Starting the core again can give new terminals the current permitted values, even if another run still needs recovery. Saxby warns when a new run encounters this condition.
 
 Saxby uses `hc server restart --fresh` for the refresh. Herdr can write the permitted environment to a private `restart-env.json` in the session's state directory during handoff. Treat that file as sensitive if it remains after an interruption. [Herdr restart command](https://github.com/herdrdev/herdr-core/blob/v0.1.23/docs/commands.md#hc-server-restart)
 
@@ -245,7 +247,7 @@ While herdr runs, these signals leave the same interruption marks as Ctrl-C. A r
 
 A phase can also stop by itself. sxf reports what it saw, whether agents may still run, and what to do next.
 
-sxf keeps a local, Git-ignored record in `.sxf/runs/` of the checkout that started the run. It holds the run and phase settings, including the Herdr core, roles and environment variable names, but no values or transcripts. Keep it to resume on this machine. Each starting checkout allows one supervisor per issue number across both `sxf ticket` and `sxf spec`. The lock stays with the supervisor through release selection, worktree preparation and supervision. Independent clones have their own locks.
+sxf keeps a local, Git-ignored record in `.sxf/runs/` of the checkout that started the run. It holds the run and phase settings, including the Herdr core, roles and environment variable names, but no values or transcripts. Keep it and its adjacent `.active` file to resume on this machine. The latter identifies an unfinished run even if the selected core changes. If the record is missing, restore the matching record before retrying. Each starting checkout allows one supervisor per issue number across both `sxf ticket` and `sxf spec`. The lock stays with the supervisor through release selection, worktree preparation and supervision. Independent clones have their own locks.
 
 With a local run record, both `--resume` and `--resume <phase>` keep the recorded workflow even if the issue's GitHub relationships have changed. Both forms also use the run's recorded sxf release, even after the checkout is upgraded. sxf reports a differing checkout pin, and downloads and verifies the recorded release if needed. A plain `--resume` keeps the saved phase settings and access scope. Later phases use the workflow as read at resume, including role changes. A named phase restart uses the current workflow settings and, by default, the saved access scope. A completed record still allows a named restart. After completion, a start without `--resume` begins a new run with current settings.
 
@@ -298,7 +300,7 @@ A restart of the machine or of herdr ends every agent terminal. Press Ctrl-C bef
 sxf does not revive these agents:
 
 - A lost sub-agent whose label is `interrupting`, `resuming`, `submitted`, or `true`. sxf prints a command that revives it. Run it, inspect the new terminal, and clear or set the label as above.
-- An agent without a `transcript` label, such as one from a run of an earlier version, or one whose start command sxf cannot read. For a lead, restart the phase with `--resume <phase>`. For a sub-agent, clear its label with `hc label <address> interrupted=` and run `--resume` again.
+- An agent without a `transcript` label, such as one from a run of an earlier version, or one whose start command sxf cannot read. For a lead, restart the phase with `--resume <phase>`. For a sub-agent, clear its interruption label with the command sxf prints for the original core and run `--resume` again.
 - Agents from a phase where the lead already reported `done`.
 
 sxf holds each parent's continue message until its descendants are handled, and pauses the lead while any recovery is unresolved. A missing parent needs a person to recover it.

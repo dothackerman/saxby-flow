@@ -510,7 +510,7 @@ func (s phaseSupervisor) interruptSubAgent(ctx context.Context, sub terminal) er
 	interruption := interruptionOf(s.hc, sub)
 	if err := interruption.recordAttempt(ctx); err != nil {
 		guidance := "Inspect the sub-agent with " + s.hc.core.command("attach", address) + ". If you stop it manually and confirm it needs a continue message, use " +
-			s.markSubAgentReady(address) + " before retrying --resume."
+			s.continuationReadyCommand(address) + " before retrying --resume."
 		return fmt.Errorf("sub-agent %s: skipped interruption because sxf could not record the attempt: %w\n%s", address, err, guidance)
 	}
 	outcome, err := s.hc.interrupt(ctx, address)

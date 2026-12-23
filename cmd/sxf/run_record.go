@@ -182,6 +182,19 @@ func saveRunRecord(root string, inv invocation, record *runRecord) error {
 	return saveLocalJSON(recordPath(root, inv), record)
 }
 
+func verifyActiveRun(root string, inv invocation, record *runRecord) error {
+	path := recordPath(root, inv)
+	data, err := os.ReadFile(path + ".active")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var id string
+	if err != nil || record == nil || json.Unmarshal(data, &id) != nil || id != record.RunID {
+		return fmt.Errorf("matching local run record is missing or inconsistent for %s #%s. Inspect %s.active and restore %s before launching another agent", inv.Kind, inv.Issue, path, path)
+	}
+	return nil
+}
+
 func saveLocalJSON(path string, value any) error {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {

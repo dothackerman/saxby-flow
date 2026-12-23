@@ -189,12 +189,12 @@ func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeRep
 
 	if err := interruption.recordPending(ctx); err != nil {
 		report.fail(subject+": Send skipped. Could not record the pending attempt", err)
-		report.add("Check the interruption label with " + s.hc.core.command("get", address, "--json") + ". If the label is resuming, restore it with " + s.markSubAgentReady(address) + " before retrying --resume.")
+		report.add("Check the interruption label with " + s.hc.core.command("get", address, "--json") + ". If the label is resuming, restore it with " + s.continuationReadyCommand(address) + " before retrying --resume.")
 		return
 	}
 	if err := ctx.Err(); err != nil {
 		report.fail(subject+": Send skipped after cancellation", err)
-		report.add("Restore the interruption label with " + s.markSubAgentReady(address) + " before retrying --resume.")
+		report.add("Restore the interruption label with " + s.continuationReadyCommand(address) + " before retrying --resume.")
 		return
 	}
 	sendErr := s.hc.send(ctx, address, message)
@@ -231,7 +231,7 @@ func (s phaseSupervisor) continueSubAgent(ctx context.Context, report *resumeRep
 	}
 	if err := interruption.restoreReady(record); err != nil {
 		report.fail(subject+": Could not restore the interruption label for retry", err)
-		report.add("If the sub-agent still needs a continue message, restore the label with " + s.markSubAgentReady(address) + " before retrying --resume.")
+		report.add("If the sub-agent still needs a continue message, restore the label with " + s.continuationReadyCommand(address) + " before retrying --resume.")
 	}
 }
 
@@ -251,7 +251,7 @@ func renderContinueMessage(name string) (string, error) {
 
 func (s phaseSupervisor) inspectContinuation(role, address string) string {
 	return "Inspect the " + role + " with " + s.hc.core.command("attach", address) + ". If it is already working or needs no continuation, clear the label with " + s.hc.core.command("label", address, "interrupted=") + "." +
-		" If you confirm it still needs a continue message, use " + s.markSubAgentReady(address) + " and retry --resume."
+		" If you confirm it still needs a continue message, use " + s.continuationReadyCommand(address) + " and retry --resume."
 }
 
 func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport, address, message string) {
@@ -305,7 +305,7 @@ func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport,
 	}
 	if err := ctx.Err(); err != nil {
 		report.fail(subject+": Send skipped after cancellation", err)
-		report.add("Restore the interruption label with " + s.markSubAgentReady(address) + " before retrying --resume.")
+		report.add("Restore the interruption label with " + s.continuationReadyCommand(address) + " before retrying --resume.")
 		return
 	}
 	sendErr := s.hc.send(ctx, address, message)
@@ -335,11 +335,11 @@ func (s phaseSupervisor) continueLead(ctx context.Context, report *resumeReport,
 	}
 	if err := interruption.restoreReady(record); err != nil {
 		report.fail(subject+": Could not restore the interruption label for retry", err)
-		report.add("Restore the interruption label with " + s.markSubAgentReady(address) + " before retrying --resume.")
+		report.add("Restore the interruption label with " + s.continuationReadyCommand(address) + " before retrying --resume.")
 	}
 }
 
 func (s phaseSupervisor) inspectLeadContinuation(address string) string {
 	return "Inspect the lead agent with " + s.hc.core.command("attach", address) + ". If its work is underway or it needs no continue message, use " + s.hc.core.command("label", address, "interrupted="+continuationSubmitted) + "." +
-		" If you confirm it still needs a continue message, use " + s.markSubAgentReady(address) + " and retry --resume."
+		" If you confirm it still needs a continue message, use " + s.continuationReadyCommand(address) + " and retry --resume."
 }

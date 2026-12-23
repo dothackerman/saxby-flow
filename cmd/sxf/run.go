@@ -232,6 +232,11 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err := saveRunRecord(root, inv, record); err != nil {
 			return err
 		}
+		if record.HerdrCore != nil || record.SharedCore != nil {
+			if err := saveLocalJSON(recordPath(root, inv)+".active", record.RunID); err != nil {
+				return err
+			}
+		}
 		releaseCore()
 		previousRunID, previousAttempt = record.RunID, attempt
 		labels[labelRunID], labels[labelAttempt] = record.RunID, attempt
@@ -259,6 +264,9 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	}
 	record.Completed = true
 	if err := saveRunRecord(root, inv, record); err != nil {
+		return err
+	}
+	if err := os.Remove(recordPath(root, inv) + ".active"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	releaseCore()

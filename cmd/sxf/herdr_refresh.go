@@ -115,6 +115,9 @@ func (c checkoutCore) refreshBlocker(ctx context.Context, hc hcClient, root stri
 		}
 		if term.lost() {
 			agent, err := hc.get(ctx, term.Address)
+			if err == nil && agent.lost() && agent.Labels["sxf-checkout"] == root && agent.Labels["sxf-released"] == "true" {
+				continue
+			}
 			record := completed[agent.Labels[labelRunID]]
 			if err != nil || !agent.lost() || record == nil || agent.Labels["sxf-checkout"] != root ||
 				agent.Labels["sxf-kind"] != record.Kind || agent.Labels[labelIssue] != record.Issue {
@@ -132,7 +135,8 @@ func checkoutRunRecords(root string) ([]*runRecord, error) {
 	}
 	var records []*runRecord
 	for _, entry := range entries {
-		name, jsonFile := strings.CutSuffix(entry.Name(), ".json")
+		file, active := strings.CutSuffix(entry.Name(), ".active")
+		name, jsonFile := strings.CutSuffix(file, ".json")
 		if !jsonFile {
 			continue
 		}
@@ -144,6 +148,12 @@ func checkoutRunRecords(root string) ([]*runRecord, error) {
 		record, err := loadRunRecord(root, inv)
 		if err != nil {
 			return nil, err
+		}
+		if active {
+			if err := verifyActiveRun(root, inv, record); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		if record != nil {
 			records = append(records, record)

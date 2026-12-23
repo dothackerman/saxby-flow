@@ -45,7 +45,7 @@ func decideResume(sub terminal) resumeDecision {
 	}
 }
 
-func (s phaseSupervisor) markSubAgentReady(address string) string {
+func (s phaseSupervisor) continuationReadyCommand(address string) string {
 	return s.hc.core.command("label", address, "interrupted="+continuationReady)
 }
 
