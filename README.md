@@ -280,16 +280,15 @@ Use the `hc attach` and `hc label` commands printed by sxf to target the origina
 
 ### Refresh agent access
 
-To apply access changes to a recorded run, restart a named phase from the starting checkout with `--refresh-access`. The flag requires `--resume <phase>`. If a phase is literally named `--refresh-access`, the first occurrence after `--resume` names the phase. Repeat it to refresh access.
+To rotate a credential for two tickets on one **dedicated core**, use each ticket's actual phase name.
 
-```sh
-sxf ticket 42 --resume implement --refresh-access
-sxf spec 43 --resume implement --refresh-access
-```
+1. Press Ctrl-C in each running sxf command. Once work stops, exit the agents. Check for live terminals with the `hc ls` command sxf printed for that core.
+2. In the starting checkout, export the new value and run `sxf ticket 42 --resume implement --refresh-access`. If sxf cannot safely refresh the core, it stops before launch.
+3. Once 42 starts, run `sxf ticket 43 --resume implement` in another shell. Both get fresh leads. Plain `--resume` cannot continue a lead you closed.
 
-sxf rereads `.sxf/config/access` and `.sxf/config/access.local`. It applies additions and removals to the saved variable names and external writable folders and keeps required worktree access. It prints the effective names and folders, then saves the new scope with the fresh attempt before launching the lead. Later phases and delegated agents use the updated scope. A regular file listed under `[folders]` makes the refresh fail. Missing folders still produce a warning and are skipped. If the settings are invalid or the save fails, the previous record stays usable and sxf stops before launch.
+If allowed variable names or writable folders changed, use `--refresh-access` for **each** affected ticket or spec while the dedicated core is free. On a shared core the flag changes only the access scope.
 
-The restart keeps the recorded Herdr core, run ID and sxf release. That release must support `--refresh-access`, even if the checkout pin is newer. sxf filters the environment herdr gives each agent terminal by the allowed names. The allowed names can only pass values already present in that terminal environment.
+`--resume <phase> --refresh-access` rereads `.sxf/config/access` and `.sxf/config/access.local`. The run keeps its ID, core and recorded sxf release, which must support the flag. Later phases and delegates inherit the saved scope. Invalid settings or a failed save leave the previous record usable.
 
 ### After a restart
 

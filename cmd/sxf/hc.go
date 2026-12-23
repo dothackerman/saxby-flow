@@ -43,19 +43,17 @@ func leadVerdictCommands() verdictCommands {
 }
 
 type hcClient struct {
-	exec func(context.Context, string, string, ...string) (string, error)
+	exec func(context.Context, string, []string, string, ...string) (string, error)
+	env  []string
 	core *checkoutCore
 }
 
 func newHCClient() hcClient {
-	return hcClient{exec: herdrCommand}
+	return hcClient{exec: herdrCommandEnv}
 }
 
 func newAgentHCClient() hcClient {
-	env := agentCoreEnvironment(os.Environ())
-	return hcClient{exec: func(ctx context.Context, dir, program string, args ...string) (string, error) {
-		return herdrCommandEnv(ctx, dir, env, program, args...)
-	}}
+	return hcClient{exec: herdrCommandEnv, env: agentCoreEnvironment(os.Environ())}
 }
 
 func agentCoreEnvironment(env []string) []string {
@@ -124,7 +122,7 @@ func (t terminal) humanWaitDetail() string {
 }
 
 func (h hcClient) call(ctx context.Context, args ...string) (string, error) {
-	return h.exec(ctx, "", "hc", args...)
+	return h.exec(ctx, "", h.env, "hc", args...)
 }
 
 func (h hcClient) list(ctx context.Context, labels map[string]string) ([]listing, error) {

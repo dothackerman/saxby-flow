@@ -292,7 +292,7 @@ func (r *realHC) killCore() {
 }
 
 func (r *realHC) client() hcClient {
-	return hcClient{exec: func(ctx context.Context, _, program string, args ...string) (string, error) {
+	return hcClient{exec: func(ctx context.Context, _ string, _ []string, program string, args ...string) (string, error) {
 		if program != "hc" {
 			return "", exec.ErrNotFound
 		}
@@ -874,6 +874,13 @@ func newFakeHC(t testing.TB) *fakeHC {
 	return f
 }
 
+func (f *fakeHC) startSharedCore(stateHome string) {
+	f.t.Helper()
+	if _, err := f.executeCLI(hcBridgeRequest{Args: []string{"ls", "--json"}, StateHome: stateHome}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func (f *fakeHC) executeCLI(request hcBridgeRequest) (string, error) {
 	f.mu.Lock()
 	if other := f.otherCores[request.Socket]; other != nil {
@@ -882,7 +889,7 @@ func (f *fakeHC) executeCLI(request hcBridgeRequest) (string, error) {
 	}
 	f.requests = append(f.requests, request)
 	f.mu.Unlock()
-	out, err := f.exec(context.Background(), "", "hc", request.Args...)
+	out, err := f.exec(context.Background(), "", nil, "hc", request.Args...)
 	if err != nil || request.StateHome == "" {
 		return out, err
 	}
@@ -1102,7 +1109,7 @@ func (f *fakeHC) behave(address, behaviour string) {
 	}
 }
 
-func (f *fakeHC) exec(ctx context.Context, _, program string, args ...string) (string, error) {
+func (f *fakeHC) exec(ctx context.Context, _ string, _ []string, program string, args ...string) (string, error) {
 	call := strings.Join(append([]string{program}, args...), " ")
 	f.mu.Lock()
 	f.log = append(f.log, call)

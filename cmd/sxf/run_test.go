@@ -26,10 +26,28 @@ func leadLaunches(calls []string) []string {
 	return launches
 }
 
+func setupSharedRunCore(t *testing.T) {
+	t.Helper()
+	stateHome := t.TempDir()
+	t.Setenv("HC_SOCKET", "")
+	t.Setenv("HC_SESSION", "")
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	newFakeHC(t).startSharedCore(stateHome)
+}
+
+func removeTestRecord(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path + ".active"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
 func TestRunThroughCLI(t *testing.T) {
 	t.Setenv("HC_TERMINAL_ID", "")
-	t.Setenv("HC_SOCKET", "")
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	setupSharedRunCore(t)
 	tmp := realTempDir(t)
 	selected := filepath.Join(tmp, "releases", "vtest", "sxf")
 	root := filepath.Join(tmp, "repo")
@@ -213,9 +231,7 @@ esac
 		if err == nil || !strings.Contains(string(result), "unfinished") {
 			t.Fatalf("start after crash: %s, %v", result, err)
 		}
-		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, filepath.Join(root, ".sxf/runs/ticket-7.json"))
 		if err := os.Remove(pin); err != nil {
 			t.Fatal(err)
 		}
@@ -233,9 +249,7 @@ esac
 		if launches := leadLaunches(second.calls()); len(launches) != 0 {
 			t.Fatalf("duplicate started agents: %v", launches)
 		}
-		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, filepath.Join(root, ".sxf/runs/ticket-7.json"))
 	})
 	t.Run("a failed phase restart never resumes an earlier lead", func(t *testing.T) {
 		hc := newFakeHC(t)
@@ -253,9 +267,7 @@ esac
 		if sent := hc.sent("t1"); len(sent) != 0 {
 			t.Fatalf("sent to an earlier lead: %v", sent)
 		}
-		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, filepath.Join(root, ".sxf/runs/ticket-7.json"))
 	})
 	t.Run("continuing a run keeps its environment scope", func(t *testing.T) {
 		env := filepath.Join(root, ".sxf/config/env.md")
@@ -276,9 +288,7 @@ esac
 		if err := os.Remove(env); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, filepath.Join(root, ".sxf/runs/ticket-7.json"))
 	})
 	t.Run("a corrupt record is never replaced", func(t *testing.T) {
 		path := filepath.Join(root, ".sxf/runs/ticket-7.json")
@@ -294,9 +304,7 @@ esac
 		if len(leadLaunches(hc.calls())) != 0 {
 			t.Fatal("started a lead with a corrupt record")
 		}
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, path)
 	})
 	t.Run("incomplete saved phase settings are rejected", func(t *testing.T) {
 		if err := runTicket(newFakeHC(t)); err == nil {
@@ -315,9 +323,7 @@ esac
 		if err := runTicket(newFakeHC(t), "--resume"); err == nil || !strings.Contains(err.Error(), "record") {
 			t.Fatalf("damaged record: %v", err)
 		}
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, path)
 	})
 	t.Run("a record without completion state is rejected", func(t *testing.T) {
 		if err := runTicket(newFakeHC(t)); err == nil {
@@ -336,9 +342,7 @@ esac
 		if err := runTicket(newFakeHC(t)); err == nil || !strings.Contains(err.Error(), "record") {
 			t.Fatalf("incomplete record: %v", err)
 		}
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, path)
 	})
 	t.Run("a record without role settings is rejected", func(t *testing.T) {
 		if err := runTicket(newFakeHC(t)); err == nil {
@@ -357,9 +361,7 @@ esac
 		if err := runTicket(newFakeHC(t), "--resume"); err == nil || !strings.Contains(err.Error(), "record") {
 			t.Fatalf("incomplete record: %v", err)
 		}
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, path)
 	})
 	t.Run("a record with duplicate completion fields is rejected", func(t *testing.T) {
 		if err := runTicket(newFakeHC(t)); err == nil {
@@ -382,9 +384,7 @@ esac
 		if err != nil || string(after) != damaged {
 			t.Fatal("duplicate record was replaced")
 		}
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, path)
 	})
 	t.Run("a record with an invalid version is rejected", func(t *testing.T) {
 		if err := runTicket(newFakeHC(t)); err == nil {
@@ -403,9 +403,7 @@ esac
 		if err := runTicket(newFakeHC(t)); err == nil || !strings.Contains(err.Error(), "record") {
 			t.Fatalf("invalid version: %v", err)
 		}
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, path)
 	})
 	t.Run("missing local record with remaining agents blocks a named restart", func(t *testing.T) {
 		hc := newFakeHC(t)
@@ -413,9 +411,7 @@ esac
 			t.Fatal("expected unfinished run")
 		}
 		path := filepath.Join(root, ".sxf/runs/ticket-7.json")
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, path)
 		if err := runTicket(hc, "--resume", "implement"); err == nil || !strings.Contains(err.Error(), "record") {
 			t.Fatalf("missing record: %v", err)
 		}
@@ -458,9 +454,7 @@ esac
 			t.Fatalf("record changed after failed preparation: %v", err)
 		}
 		put(t, config, string(original), 0o644)
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, path)
 	})
 	t.Run("two checkouts can supervise the same issue independently", func(t *testing.T) {
 		hc := newFakeHC(t)
@@ -476,9 +470,7 @@ esac
 		if got := len(leadLaunches(hc.calls())); got != 2 {
 			t.Fatalf("expected a lead in each checkout, got %d", got)
 		}
-		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, filepath.Join(root, ".sxf/runs/ticket-7.json"))
 	})
 	t.Run("continuing a phase retains an unused role", func(t *testing.T) {
 		config := filepath.Join(root, ".sxf/config/ticket.md")
@@ -501,9 +493,7 @@ esac
 			t.Fatalf("saved phase settings: %s", output.String())
 		}
 		put(t, config, string(original), 0o644)
-		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, filepath.Join(root, ".sxf/runs/ticket-7.json"))
 	})
 	t.Run("access files supply a union of variable names", func(t *testing.T) {
 		access := filepath.Join(root, ".sxf/config/access")
@@ -667,9 +657,7 @@ esac
 		if err := os.Remove(env); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Remove(filepath.Join(root, ".sxf/runs/ticket-7.json")); err != nil {
-			t.Fatal(err)
-		}
+		removeTestRecord(t, filepath.Join(root, ".sxf/runs/ticket-7.json"))
 	})
 
 	envPath := filepath.Join(root, ".sxf/config/env.md")
@@ -731,8 +719,7 @@ func TestRunLockChild(t *testing.T) {
 	if ready == "" {
 		return
 	}
-	t.Setenv("HC_SOCKET", "")
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	setupSharedRunCore(t)
 	hc := newFakeHC(t)
 	hc.onCall(func(call string) {
 		if strings.HasPrefix(call, "hc wait t1 ") {
@@ -819,8 +806,7 @@ esac
 `, 0o755)
 	t.Setenv("REAL_GIT", realGit)
 	t.Setenv("HC_TERMINAL_ID", "")
-	t.Setenv("HC_SOCKET", "")
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	setupSharedRunCore(t)
 
 	for _, tc := range []struct {
 		name, kind    string
@@ -966,7 +952,7 @@ func checkPreparationEvents(t *testing.T, events, want, programs []string, wantE
 		case "git", "gh":
 			continue
 		case "hc":
-			if strings.HasPrefix(event, "hc ls --all --json ") {
+			if strings.HasPrefix(event, "hc ls --all --json ") || event == "hc server status --json" {
 				continue
 			}
 			t.Fatalf("hc called before summary: %q", events)

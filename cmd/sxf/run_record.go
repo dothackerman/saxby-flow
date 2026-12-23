@@ -182,6 +182,25 @@ func saveRunRecord(root string, inv invocation, record *runRecord) error {
 	return saveLocalJSON(recordPath(root, inv), record)
 }
 
+func saveRunAttempt(root string, inv invocation, record *runRecord, previousRunID string) error {
+	marker := recordPath(root, inv) + ".active"
+	if record.RunID == previousRunID {
+		_, previousMarkerErr := os.Lstat(marker)
+		if err := saveLocalJSON(marker, record.RunID); err != nil {
+			return err
+		}
+		err := saveRunRecord(root, inv, record)
+		if err != nil && errors.Is(previousMarkerErr, os.ErrNotExist) {
+			return errors.Join(err, os.Remove(marker))
+		}
+		return err
+	}
+	if err := saveRunRecord(root, inv, record); err != nil {
+		return err
+	}
+	return saveLocalJSON(marker, record.RunID)
+}
+
 func verifyActiveRun(root string, inv invocation, record *runRecord) error {
 	path := recordPath(root, inv)
 	data, err := os.ReadFile(path + ".active")

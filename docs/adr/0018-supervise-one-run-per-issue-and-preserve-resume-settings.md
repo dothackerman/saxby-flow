@@ -21,9 +21,7 @@ With a local run record, both forms of resume keep the recorded Saxby release (A
 
 Saxby shows the effective names and folders without exposing values. It saves the new scope with the fresh attempt before launching the lead. Later phases and delegated agents inherit that scope. Invalid settings or a failed save leave the previous record usable and prevent the launch.
 
-The refresh preserves the run ID, recorded Saxby release and original Herdr core. Only a named restart can use the flag, and the recorded release must support it. Upgrading the checkout pin leaves the recorded release in force.
-
-Both forms of resume verify the core in the run record before using terminal state to make recovery decisions. For a legacy record without a core identity, a terminal matching the recorded run and phase attempt on the selected core establishes that this is the original core. The operator can select that core in the shell before resuming. Delegated agents use the socket Herdr gives their terminal, and recovery instructions include the recorded route.
+The refresh preserves the run ID and requires a recorded release that supports the flag. ADR 0022 covers core selection and environment refresh.
 
 Within a starting checkout, the lock allows one supervising process per issue number across ticket and spec. Both forms of resume can still hand off to v0.4.0, which validates the original workflow lock. The issue uses a POSIX record lock, which survives exec and ends with the supervising process even if an older release passed the file descriptor to a child. Updated executables also take both workflow locks to detect supervisors started directly through v0.4.0. A crash can leave agents working. The unfinished record keeps the workflow bound to the run and tells the user which command to resume.
 

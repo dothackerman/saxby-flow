@@ -160,8 +160,7 @@ func selectRelease(args []string) (string, error) {
 		return "", nil
 	}
 	inv, parseErr := parseArgs(args)
-	var records issueRunRecords
-	var dedicated bool
+	var selection runCoreSelection
 	if parseErr == nil {
 		root, err = filepath.EvalSymlinks(root)
 		if err != nil {
@@ -171,17 +170,13 @@ func selectRelease(args []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		records, err = loadIssueRunRecords(root, inv)
+		records, err := loadIssueRunRecords(root, inv)
 		if err != nil {
 			return "", err
 		}
-		if inv.Resume && records.requested != nil {
-			dedicated = records.requested.HerdrCore != nil
-		} else {
-			dedicated, err = dedicatedCoreConfigured(root)
-			if err != nil {
-				return "", err
-			}
+		selection, err = selectRunCore(root, inv, records)
+		if err != nil {
+			return "", err
 		}
 		if record := records.requested; inv.Resume && record != nil && record.Version != pin {
 			if !selectedRunLock.inherited {
@@ -229,16 +224,8 @@ func selectRelease(args []string) (string, error) {
 		}
 	}
 	if selectedRunLock != nil {
-		if record := records.requested; !dedicated && (record == nil || !inv.Resume || record.SharedCore == nil) {
-			ctx, hc := context.Background(), newHCClient()
-			if err := records.checkAgents(ctx, hc, root, inv); err != nil {
-				return "", err
-			}
-			if record != nil && inv.Resume {
-				if err := record.verifyLegacyCore(ctx, hc, inv); err != nil {
-					return "", err
-				}
-			}
+		if err := selection.checkShellCore(context.Background(), newHCClient()); err != nil {
+			return "", err
 		}
 		if err := selectedRunLock.handoff(inv.Resume); err != nil {
 			return "", err

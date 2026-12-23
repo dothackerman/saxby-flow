@@ -72,17 +72,16 @@ func (c checkoutCore) client(names []string, extra ...string) hcClient {
 		}
 		return strings.HasPrefix(name, "HC_") || strings.HasPrefix(name, "HERDR")
 	})
-	return c.routedClient(append(env, extra...))
+	return c.routedClient(newHCClient(), append(env, extra...))
 }
 
-func (c checkoutCore) routedClient(env []string) hcClient {
-	env = append(env, c.routingEnv()...)
-	return hcClient{core: &c, exec: func(ctx context.Context, dir, program string, args ...string) (string, error) {
-		return herdrCommandEnv(ctx, dir, env, program, args...)
-	}}
+func (c checkoutCore) routedClient(hc hcClient, env []string) hcClient {
+	hc.core = &c
+	hc.env = append(env, c.routingEnv()...)
+	return hc
 }
 
-func (c checkoutCore) sharedClient() (hcClient, string) {
+func (c checkoutCore) sharedClient(hc hcClient) (hcClient, string) {
 	terminal := os.Getenv("HC_TERMINAL_ID")
 	if os.Getenv("HC_TERMINAL_SOCKET") != c.Socket {
 		terminal = ""
@@ -96,7 +95,7 @@ func (c checkoutCore) sharedClient() (hcClient, string) {
 			return false
 		}
 	})
-	return c.routedClient(env), terminal
+	return c.routedClient(hc, env), terminal
 }
 
 func herdrStateHome() (string, error) {
@@ -124,9 +123,10 @@ func sharedRunCore(ctx context.Context, hc hcClient) (*checkoutCore, error) {
 	}
 	explicitSocket := core.Socket != ""
 	if !explicitSocket {
-		endpoint, err := os.ReadFile(filepath.Join(core.stateDir(), "core.lock"))
+		lock := filepath.Join(core.stateDir(), "core.lock")
+		endpoint, err := os.ReadFile(lock)
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+			return nil, fmt.Errorf("cannot identify the shared Herdr core because %s is missing. Check XDG_STATE_HOME or set HC_SOCKET to the core's socket before retrying", lock)
 		}
 		if err != nil {
 			return nil, err
@@ -279,7 +279,7 @@ func startCheckoutCore(ctx context.Context, root string, recorded *checkoutCore,
 			return nil, err
 		}
 	} else if recorded == nil {
-		reason, err := core.refreshEnvironment(starting, hc, root, names)
+		reason, err := core.refreshEnvironment(starting, hc, root, names, "")
 		if err != nil {
 			return nil, err
 		}

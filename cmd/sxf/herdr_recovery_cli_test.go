@@ -404,3 +404,28 @@ func TestBuiltCLIResumesSharedRunWithRelativeSocket(t *testing.T) {
 		t.Fatalf("expected original socket on resume: %v\n%s", err, out)
 	}
 }
+
+func TestBuiltCLIRefusesUnidentifiedSharedCoreBeforeStartingRun(t *testing.T) {
+	releases := t.TempDir()
+	buildCLIRelease(t, releases, "v1.0.0")
+	r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
+	stateHome := filepath.Join(r.home, "state")
+	r.hc.startSharedCore(stateHome)
+	lock := filepath.Join(stateHome, "herdr-core", "default", "core.lock")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := r.run()
+	if err == nil || !strings.Contains(out, lock) || !strings.Contains(out, "HC_SOCKET") {
+		t.Fatalf("expected guidance for selecting the shared core: %v\n%s", err, out)
+	}
+	if len(r.hc.runCommands()) != 0 {
+		t.Fatal("started a lead without a recoverable shared core")
+	}
+	for _, path := range []string{r.worktree, filepath.Join(r.root, ".sxf/runs/ticket-7.json")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected no %s before identifying the shared core, got %v", path, err)
+		}
+	}
+}

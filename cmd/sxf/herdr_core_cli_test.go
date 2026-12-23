@@ -39,7 +39,7 @@ func TestDedicatedCoreEnvironmentContract(t *testing.T) {
 	}
 	shared := startRealHCWithEnv(t, []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()})
 	h := shared.client()
-	sharedProgram := `test -z "${SXF_SCOPE_PROBE+x}" && printf 'unrelated-clear\n'`
+	sharedProgram := `test -z "${SXF_SCOPE_PROBE+x}${GITHUB_TOKEN+x}" && printf 'unrelated-clear\n'`
 	existing := started(t, h, []string{"run", "--json", "--bg", "--name", "existing", "--", "sh", "-c", sharedProgram + "; exec cat"})
 
 	releases := t.TempDir()
@@ -61,6 +61,15 @@ test -n "$HC_TERMINAL_ID"
 test "$HC_TERMINAL_ID" != inherited-address
 test "$HC_TERMINAL_SOCKET" = "$HC_SOCKET"
 test "$TERM_PROGRAM" != inherited-terminal
+if test "${SXF_SCOPE_PROBE-}" = synthetic-permitted; then
+    test "$GITHUB_TOKEN" = synthetic-expired
+    case "$PWD" in
+      */issue-8)
+        `+report("blocked")+`
+        exec cat ;;
+    esac
+    exec sxf agent blocked "credentials expired"
+fi
 sxf agent done
 `, 0o755)
 	r.extra = append(slices.Clone(shared.env),
@@ -73,6 +82,7 @@ sxf agent done
 		"HC_TERMINAL_SOCKET="+filepath.Join(shared.dir, "herdr-core", shared.session+".sock"),
 		"TERM_PROGRAM=inherited-terminal",
 		"SXF_SCOPE_PROBE=synthetic-permitted",
+		"GITHUB_TOKEN=synthetic-expired",
 		"SXF_EMPTY_PROBE=",
 		"SXF_DENY_PROBE=synthetic-denied",
 	)
@@ -83,9 +93,53 @@ sxf agent done
 		dedicated = &realHC{t: t, dir: shared.dir, env: append(slices.Clone(shared.env), "HC_SESSION="+match[1], "HC_SOCKET="+match[2])}
 		t.Cleanup(dedicated.cleanUp)
 	}
-	if err != nil || len(match) != 3 || !strings.Contains(out, "phase implement: done") || strings.Contains(out, "synthetic-") {
+	if err == nil || len(match) != 3 || !strings.Contains(out, "phase verdict: blocked: credentials expired") || strings.Contains(out, "synthetic-") {
 		t.Fatalf("dedicated start: %v\n%s", err, out)
 	}
+	r.git(r.root, "push", "origin", "HEAD:refs/heads/issue-8")
+	out, err = r.invoke(r.root, r.newer, "ticket", "8")
+	if err == nil || !strings.Contains(out, "waiting for a human") || strings.Contains(out, "synthetic-") {
+		t.Fatalf("second blocked ticket: %v\n%s", err, out)
+	}
+	active, err := dedicated.client().list(t.Context(), map[string]string{labelLead: "true", labelIssue: "8"})
+	if err != nil || len(active) != 1 {
+		t.Fatalf("expected one open lead terminal for ticket 8: %v, %v", active, err)
+	}
+	mustHC(t, dedicated.client(), "kill", active[0].Address, "--json")
+	path := filepath.Join(r.root, ".sxf/runs/ticket-7.json")
+	before := readAccessRecord(t, path)
+	waitForDedicatedTerminalsToExit(t, dedicated.client())
+	put(t, filepath.Join(workflows, "access.local"), "[herdr]\ncore = dedicated\n[variables]\nGITHUB_SERVER_URL\n", 0o600)
+	r.extra = append(r.extra, "GITHUB_TOKEN=synthetic-new-credential", "GITHUB_SERVER_URL=https://synthetic.example")
+	original := readTestFile(t, filepath.Join(r.bin, "claude"))
+	put(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
+set -eu
+test "$GITHUB_TOKEN" = synthetic-new-credential
+case "$PWD" in
+  */issue-7) test "$GITHUB_SERVER_URL" = https://synthetic.example ;;
+  */issue-8) test -z "${GITHUB_SERVER_URL+x}" ;;
+  *) exit 1 ;;
+esac
+test -z "${SXF_SCOPE_PROBE+x}"
+sxf agent done
+`, 0o755)
+	out, err = r.run("--resume", "implement", "--refresh-access")
+	requireCoordinationOutput(t, out, err, "phase implement: done")
+	after := readAccessRecord(t, path)
+	if before.Completed || !after.Completed || after.RunID != before.RunID || after.Attempt == before.Attempt {
+		t.Fatal("expected a fresh attempt in the blocked run")
+	}
+	if strings.Contains(out, "synthetic") || !slices.Equal(dedicatedCoreSummary(t, out)[1:], match[1:]) {
+		t.Fatal("access refresh exposed a credential or changed the core")
+	}
+	r.extra = append(r.extra, "GITHUB_TOKEN=synthetic-other-shell")
+	out, err = r.invoke(r.root, r.newer, "ticket", "8", "--resume", "implement")
+	requireCoordinationOutput(t, out, err, "phase implement: done")
+	if strings.Contains(out, "synthetic") || !slices.Equal(dedicatedCoreSummary(t, out)[1:], match[1:]) {
+		t.Fatal("second restart exposed a credential or changed the core")
+	}
+	put(t, filepath.Join(r.bin, "claude"), string(original), 0o755)
+	put(t, filepath.Join(workflows, "access.local"), "[herdr]\ncore = dedicated\n[variables]\nSXF_SCOPE_PROBE\nSXF_EMPTY_PROBE\n", 0o600)
 	for _, value := range []struct {
 		env, want string
 	}{
@@ -108,7 +162,6 @@ sxf agent done
 		}
 	}
 	waitForDedicatedTerminalsToExit(t, dedicated.client())
-	r.git(r.root, "push", "origin", "HEAD:refs/heads/issue-8")
 	put(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
 set -eu
 test "${SXF_SCOPE_PROBE-}" = synthetic-busy
@@ -178,7 +231,7 @@ esac
 	if got := mustHC(t, h, "run", "--", "sh", "-c", sharedProgram); !strings.Contains(got, "unrelated-clear") {
 		t.Fatal("a later terminal on the unrelated core inherited the dedicated environment")
 	}
-	for _, name := range []string{"herdr-core.json", "ticket-7.json"} {
+	for _, name := range []string{"herdr-core.json", "ticket-7.json", "ticket-8.json"} {
 		data, err := os.ReadFile(filepath.Join(r.root, ".sxf/runs", name))
 		if err != nil || strings.Contains(string(data), "synthetic-") {
 			t.Fatalf("unexpected startup or access information in %s: %v", name, err)
@@ -534,12 +587,21 @@ func TestBuiltCLIProtectsInterruptedDedicatedLaunch(t *testing.T) {
 		r.hc.finish(address)
 	}
 	second("t1")
+	refuseRefresh := func(reason string) {
+		t.Helper()
+		out, err := r.invoke(r.root, r.newer, "ticket", "8", "--resume", "implement", "--refresh-access")
+		if err == nil || !strings.Contains(out, reason) || slices.Contains(r.hc.calls(), "hc server restart --fresh --json") {
+			t.Fatalf("refresh during interrupted launch: %v\n%s", err, out)
+		}
+	}
+	refuseRefresh("ticket #7 may still have a supervisor")
 	if err := first.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	_ = first.Wait()
 	release()
 	second("t2")
+	refuseRefresh("cannot verify that the lead for ticket #7 exited")
 
 	r.hc.expect(turnEnds("t3", "done").label("verdict", "done"))
 	out, err := r.run("--resume", "implement")
@@ -603,5 +665,44 @@ func TestBuiltCLICoreSettingChangeKeepsRecordedRunOnItsCore(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBuiltCLIExplicitRefreshProtectsOtherRuns(t *testing.T) {
+	releases := t.TempDir()
+	buildCLIRelease(t, releases, "v1.0.0")
+	r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
+	configureDedicatedCore(t, r.root)
+	r.git(r.root, "push", "origin", "HEAD:refs/heads/issue-8")
+	r.hc.expect(turnEnds("t1", "blocked"))
+	out, err := r.run()
+	if err == nil || !strings.Contains(out, "waiting for a human") {
+		t.Fatalf("first run: %v\n%s", err, out)
+	}
+	path := filepath.Join(r.root, ".sxf/runs/ticket-7.json")
+	before := string(readTestFile(t, path))
+	const restart = "hc server restart --fresh --json"
+	refuse := func(reason string) {
+		t.Helper()
+		out, err := r.run("--resume", "implement", "--refresh-access")
+		if err == nil || !strings.Contains(out, "--refresh-access") || !strings.Contains(out, reason) {
+			t.Fatalf("expected refusal for %s: %v\n%s", reason, err, out)
+		}
+		if string(readTestFile(t, path)) != before || slices.Contains(r.hc.calls(), restart) {
+			t.Fatal("failed refresh replaced run state or restarted Herdr")
+		}
+	}
+	refuse("live terminals")
+	r.hc.finish("t1")
+	r.hc.expect(turnEnds("t2", "blocked"))
+	out, err = r.invoke(r.root, r.newer, "ticket", "8")
+	if err == nil || !strings.Contains(out, "waiting for a human") {
+		t.Fatalf("second run: %v\n%s", err, out)
+	}
+	refuse("ticket #8 has a live lead")
+	r.hc.stopHerdr("stopped_by_restart")
+	refuse("ticket #8 may need its lead revived")
+	if len(r.hc.runCommands()) != 2 {
+		t.Fatal("failed refresh launched a lead")
 	}
 }
