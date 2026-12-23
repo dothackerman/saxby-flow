@@ -208,6 +208,8 @@ At the start of a new run, sxf reads both files from the starting checkout and p
 
 Claude Code, Codex, and Pi use their normal login files. Pi stores its login under its configuration directory in `HOME` by default. To pass a provider API key or `PI_CODING_AGENT_DIR` to Pi, list the variable name under `[variables]` as described above. sxf filters out login variables such as `ANTHROPIC_API_KEY` unless you list them. Review `access` before a run in a cloned repository, and review changes to it in pull requests. A listed name can bring back behavior that the allow list avoids. For example, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` stops Claude Code from reporting status to herdr. sxf checks only the syntax of a name.
 
+Before starting a GitHub workflow agent, sxf checks GitHub CLI access to the run repository and Git read access through `origin` in the terminal’s filtered environment. A confirmed authentication failure stops the agent and identifies the tool and target. Network failures and unrecognized errors are inconclusive. A successful Git read does not establish permission to push.
+
 A missing variable can first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name and start a new run or [restart a phase with `--refresh-access`](#refresh-agent-access). The variable must be present in the environment that herdr gives the agent terminal.
 
 ## Stop and resume

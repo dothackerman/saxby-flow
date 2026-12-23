@@ -10,6 +10,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Detect confirmed GitHub CLI and Git authentication failures in the agent terminal before model work begins. Inconclusive network and authentication results do not block a run; Git read access does not establish push access. ([#127](https://github.com/dothackerman/saxby-flow/issues/127))
 - Pi agents that delegate with `--model` and `--effort` pass the requested model ID and thinking level to Pi using their own provider, including after revival. ([#119](https://github.com/dothackerman/saxby-flow/issues/119))
 - Continue messages tell leads to report the phase outcome and sub-agents to report to their parent. ([#115](https://github.com/dothackerman/saxby-flow/issues/115))
 

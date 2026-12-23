@@ -296,9 +296,26 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 		return errors.New("usage: sxf agent-env [NAME | --writable FOLDER]… -- program [args…]")
 	}
 	var names []string
+	var github, githubGitDir string
 	roots := []string{}
 	for i := 0; i < separator; i++ {
 		name := args[i]
+		if name == "--github-git-dir" {
+			if i+1 >= separator {
+				return errors.New("agent-env: --github-git-dir requires a value")
+			}
+			i++
+			githubGitDir = args[i]
+			continue
+		}
+		if name == "--github" {
+			if i+1 >= separator {
+				return errors.New("agent-env: --github requires a value")
+			}
+			i++
+			github = args[i]
+			continue
+		}
 		if name == "--writable" {
 			if i+1 >= separator {
 				return fmt.Errorf("agent-env: %s requires a value", name)
@@ -336,6 +353,14 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	}
 	if dir != "" {
 		env = append(env, "PATH="+dir)
+	}
+	if github != "" {
+		if err := checkGitHubAuthentication(ctx, env, github, githubGitDir); err != nil {
+			if address := os.Getenv("HC_TERMINAL_ID"); address != "" {
+				_ = hc.label(ctx, address, map[string]string{labelVerdict: "blocked: " + err.Error()})
+			}
+			return err
+		}
 	}
 	address := os.Getenv("HC_TERMINAL_ID")
 	if isCodex(command) {
