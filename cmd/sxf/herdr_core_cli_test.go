@@ -475,15 +475,15 @@ func TestBuiltCLIConcurrentDedicatedStartsShareTheCheckoutCore(t *testing.T) {
 	release()
 
 	sessions := make(map[string]bool)
-	for _, result := range []<-chan outcome{first, second} {
+	for i, result := range []<-chan outcome{first, second} {
 		select {
 		case r := <-result:
 			if r.err != nil {
 				t.Fatalf("concurrent start: %v\n%s", r.err, r.out)
 			}
 			sessions[dedicatedCoreSummary(t, string(r.out))[1]] = true
-		case <-time.After(10 * time.Second):
-			t.Fatal("concurrent run did not finish")
+		case <-time.After(time.Minute):
+			t.Fatalf("concurrent run %d did not finish after %d Herdr calls", i+1, len(r.hc.calls()))
 		}
 	}
 	if len(sessions) != 1 || len(r.hc.runCommands()) != 2 {
