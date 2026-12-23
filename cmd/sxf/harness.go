@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -143,16 +144,38 @@ func isResumedCodex(command []string) bool {
 	return len(command) > 1 && command[1] == "resume"
 }
 
+func recordedHarnessCommand(argv []string) []string {
+	separator := slices.Index(argv, "--")
+	if separator < 2 || argv[1] != "agent-env" || separator == len(argv)-1 {
+		return nil
+	}
+	return argv[separator+1:]
+}
+
+func recordedPiProvider(command []string) (string, error) {
+	flags, ok := keptOptions(command[1:], harnesses["pi"].options, true, "--provider")
+	var provider string
+	switch {
+	case len(flags) == 1:
+		provider, _ = strings.CutPrefix(flags[0], "--provider=")
+	case len(flags) == 2 && flags[0] == "--provider":
+		provider = flags[1]
+	}
+	if !ok || provider == "" || strings.HasPrefix(provider, "-") || strings.Contains(provider, ":") || strings.ContainsFunc(provider, unicode.IsSpace) {
+		return "", errors.New("cannot inherit Pi provider: the recorded launch must contain exactly one valid --provider")
+	}
+	return provider, nil
+}
+
 func resumeCommand(recorded []string, transcript string) ([]string, error) {
 	if transcript == "" {
 		return nil, errors.New("it has no transcript label")
 	}
 	unknown := errors.New("sxf cannot resume its recorded start command")
-	separator := slices.Index(recorded, "--")
-	if separator < 2 || recorded[1] != "agent-env" || separator == len(recorded)-1 {
+	command := recordedHarnessCommand(recorded)
+	if len(command) == 0 {
 		return nil, unknown
 	}
-	command := recorded[separator+1:]
 	program := filepath.Base(command[0])
 	h, known := harnesses[program]
 	id, ours := strings.CutPrefix(transcript, program+":")
@@ -163,14 +186,14 @@ func resumeCommand(recorded []string, transcript string) ([]string, error) {
 	if !ok {
 		return nil, unknown
 	}
-	kept, ok := keptOptions(rest, h.options)
+	kept, ok := keptOptions(rest, h.options, false)
 	if !ok {
 		return nil, unknown
 	}
-	return slices.Concat(recorded[:separator+1], head, kept), nil
+	return slices.Concat(recorded[:len(recorded)-len(command)], head, kept), nil
 }
 
-func keptOptions(args []string, options map[string]option) ([]string, bool) {
+func keptOptions(args []string, options map[string]option, strictValues bool, only ...string) ([]string, bool) {
 	var kept []string
 	for i := 0; i < len(args); i++ {
 		name, _, joined := strings.Cut(args[i], "=")
@@ -185,10 +208,10 @@ func keptOptions(args []string, options map[string]option) ([]string, bool) {
 		if joined {
 			words = 1
 		}
-		if i+words > len(args) {
+		if i+words > len(args) || strictValues && words == 2 && strings.HasPrefix(args[i+1], "--") {
 			return nil, false
 		}
-		if o.keep {
+		if o.keep && (len(only) == 0 || slices.Contains(only, name)) {
 			kept = append(kept, args[i:i+words]...)
 		}
 		i += words - 1

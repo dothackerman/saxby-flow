@@ -111,7 +111,12 @@ func agentCLI(args []string, hc hcClient, out *terminalOutput) error {
 		case canUseRoles(depth):
 			selection = "(--role ROLE | " + selection + ")"
 		}
-		out.plain("usage: sxf agent start " + selection + " [--name NAME] [--cwd DIRECTORY] (task | --stdin)\nTasks are limited to 32,768 UTF-8 bytes. Start prints the sub-agent name and waits for readiness before submitting its assignment. Inspect with sxf agent read NAME before retrying an uncertain submission.")
+		out.plain("usage: sxf agent start " + selection + " [--name NAME] [--cwd DIRECTORY] (task | --stdin)")
+		out.plain("With --model and --effort, sub-agents inherit the calling agent's Pi harness and provider when it runs in Pi. Use the exact model ID and set --effort to the desired thinking level.")
+		if err == nil && canUseRoles(depth) {
+			out.plain("Use a configured role to switch harness or provider when you delegate from Pi.")
+		}
+		out.plain("Tasks are limited to 32,768 UTF-8 bytes. Start prints the sub-agent name and waits for readiness before submitting its assignment. Inspect with sxf agent read NAME before retrying an uncertain submission.")
 		return nil
 	}
 	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") && (args[0] == "done" || args[0] == "blocked") {

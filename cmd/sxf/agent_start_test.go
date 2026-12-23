@@ -32,6 +32,88 @@ func delegationFixture(t *testing.T) (*fakeHC, string) {
 	return hc, root
 }
 
+func TestBuiltCLIPiLeadDelegatesWithItsProvider(t *testing.T) {
+	hc, _ := delegationFixture(t)
+	lead := hc.term("lead")
+	lead.argv = []string{"/repo/sxf", "agent-env", "--", "pi", "--provider", "github-copilot", "--model", "lead-model", "--thinking", "xhigh", "/skill:review"}
+	hc.remove("lead")
+	hc.add(lead)
+	hc.expect(startsIdle("t1"), startsIdle("t2"), startsIdle("t3"), startsIdle("t4"))
+	cli := coordinationCLI(t, hc)
+	for _, tc := range []struct{ address, model, effort string }{
+		{"t1", "mai-code-2-flash", "medium"},
+		{"t2", "gpt-6.2", "high"},
+		{"t3", "qwen3:32b", "max"},
+	} {
+		out, err := cli("lead", "start", "--model", tc.model, "--effort", tc.effort, "review changes")
+		requireCoordinationOutput(t, out, err, "Assignment submitted")
+		requirePiDelegation(t, hc.term(tc.address), "github-copilot", tc.model, tc.effort)
+	}
+	out, err := cli("lead", "start", "--role", "reviewer", "review with Codex")
+	requireCoordinationOutput(t, out, err, "Assignment submitted")
+	argv := hc.term("t4").argv
+	command := argv[slices.Index(argv, "--")+1:]
+	want := []string{"codex", "--no-daemon", "--approve-for-me", "-m", "gpt-test", "-c", "model_reasoning_effort=high"}
+	if len(command) < len(want) || !slices.Equal(command[:len(want)], want) {
+		t.Fatalf("Codex role launch = %q", argv)
+	}
+}
+
+func requirePiDelegation(t *testing.T, child fakeTerm, provider, name, effort string) {
+	t.Helper()
+	id, labelled := strings.CutPrefix(child.labels[labelTranscript], "pi:")
+	separator := slices.Index(child.argv, "--")
+	want := []string{"pi", "--provider", provider, "--model", name, "--thinking", effort, "--approve", "--session-id", id, "-n", child.name}
+	if separator < 0 || !labelled || id == "" || !slices.Equal(child.argv[separator+1:], want) {
+		t.Fatalf("launch = %q, transcript = %q; want %q", child.argv, child.labels[labelTranscript], want)
+	}
+}
+
+func TestDelegationRejectsMissingOrAmbiguousPiLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name, transcript, want string
+		command                []string
+		configuredPi           bool
+	}{
+		{name: "Pi label without launch", transcript: "pi:session", want: "recorded Pi launch"},
+		{name: "Pi lead without launch", configuredPi: true, want: "recorded Pi launch"},
+		{name: "direct Pi executable without wrapper", command: []string{"/usr/bin/pi", "--provider", "ollama"}, want: "recorded Pi launch"},
+		{name: "Pi label with another harness", transcript: "pi:session", command: []string{"claude"}, want: "recorded Pi launch"},
+		{name: "Pi launch with another transcript", transcript: leadTranscript, command: []string{"pi", "--provider", "ollama"}, want: "recorded Pi launch"},
+		{name: "missing provider", command: []string{"pi", "--model", "lead", "task mentions --provider ollama"}, want: "exactly one valid --provider"},
+		{name: "duplicate provider", command: []string{"pi", "--provider=ollama", "--provider=github-copilot"}, want: "exactly one valid --provider"},
+		{name: "empty provider", command: []string{"pi", "--provider="}, want: "exactly one valid --provider"},
+		{name: "flag instead of provider", command: []string{"pi", "--provider", "--approve"}, want: "exactly one valid --provider"},
+		{name: "provider flag in place of a model ID", command: []string{"pi", "--provider", "ollama", "--model", "--provider", "github-copilot"}, want: "exactly one valid --provider"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hc, root := delegationFixture(t)
+			lead := hc.term("lead")
+			lead.labels[labelTranscript] = tc.transcript
+			lead.argv = tc.command
+			if len(tc.command) > 0 && !filepath.IsAbs(tc.command[0]) {
+				lead.argv = append([]string{"/repo/sxf", "agent-env", "--"}, tc.command...)
+			}
+			hc.remove("lead")
+			hc.add(lead)
+			if tc.configuredPi {
+				inv := invocation{Kind: "ticket", Issue: "7"}
+				record, err := loadRunRecord(root, inv)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record.Phase.Lead = model{Harness: "pi", Provider: "ollama", Name: "lead", Effort: "high"}
+				if err := saveRunRecord(root, inv, record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := checkRejectedStart(hc, tc.want, "--model", "gpt-test", "--effort", "high", "review changes"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 func TestDelegationRejectsInvalidInputsBeforeLaunch(t *testing.T) {
 	for _, tc := range []struct {
 		name string
