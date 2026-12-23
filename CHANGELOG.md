@@ -7,6 +7,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 ### Added
 
 - Set `core = dedicated` under `[herdr]` in the starting checkout's `.sxf/config/access.local` to start new ticket and spec runs in a separate Herdr core. The core stays available and the startup summary gives its inspection commands. With Herdr 0.1.23 or later, a newly started dedicated core receives permitted exported values from the invoking shell. ([#124](https://github.com/dothackerman/saxby-flow/issues/124))
+- New runs refresh an idle dedicated Herdr core with current permitted shell values. If another run may still need the core, Saxby reuses it and warns that recent environment changes may not apply. ([#126](https://github.com/dothackerman/saxby-flow/issues/126))
 - Use `--resume <phase> --refresh-access` with `sxf ticket` or `sxf spec` to apply the starting checkout's shared and local access settings to a fresh phase attempt. The run keeps its ID. Its recorded release must support the flag, even after a checkout upgrade. Both resume forms keep the saved scope by default. ([#120](https://github.com/dothackerman/saxby-flow/issues/120))
 
 ### Fixed

@@ -117,7 +117,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	parentTerminal := os.Getenv("HC_TERMINAL_ID")
 	releaseCore := func() {}
 	if dedicated {
-		core, releaseCore, err = selectCheckoutCore(ctx, root, recordedCore, scope.names)
+		core, releaseCore, err = selectCheckoutCore(ctx, root, recordedCore, scope.names, out)
 		if err != nil {
 			if recordedResume {
 				err = fmt.Errorf("%w\nInspect the run record %s", err, recordPath(root, inv))
@@ -151,9 +151,11 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		}
 	}
 	run, err := target.prepareRun(ctx, inv, out)
-	releaseCore()
 	if err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
+	}
+	if recordedResume && record.unfinished() {
+		releaseCore()
 	}
 	run.Kind = inv.Kind
 	run.RefreshAccess = inv.RefreshAccess
@@ -230,6 +232,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err := saveRunRecord(root, inv, record); err != nil {
 			return err
 		}
+		releaseCore()
 		previousRunID, previousAttempt = record.RunID, attempt
 		labels[labelRunID], labels[labelAttempt] = record.RunID, attempt
 		labels["sxf-checkout"], labels["sxf-kind"] = root, inv.Kind
@@ -258,6 +261,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	if err := saveRunRecord(root, inv, record); err != nil {
 		return err
 	}
+	releaseCore()
 	url, err := run.Repo.gh(ctx, "pr", "view", run.Branch, "--json", "url", "-q", ".url")
 	if ctx.Err() != nil {
 		return fmt.Errorf("run #%s: all phases are done. Stopped before looking up the pull request", inv.Issue)

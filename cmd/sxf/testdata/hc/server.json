@@ -48,5 +48,31 @@
       "version": "0.1.23"
     },
     "stderr": ""
+  },
+  {
+    "args": [
+      "server",
+      "restart",
+      "--fresh",
+      "--json"
+    ],
+    "exit": 0,
+    "stdout": {
+      "core": {
+        "id": "8403300b26e5b49fd2cb19830d5f04b0",
+        "name": "probe-host"
+      },
+      "finished": 0,
+      "holder": null,
+      "holders": [],
+      "installed_by": "system package manager",
+      "keeps_running_after_logout": null,
+      "live": 0,
+      "logout_linger_user": null,
+      "pid": 4242,
+      "uptime_ms": 1000,
+      "version": "0.1.23"
+    },
+    "stderr": ""
   }
 ]

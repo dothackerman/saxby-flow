@@ -223,9 +223,15 @@ Start the run with the usual `sxf ticket` or `sxf spec` command. Runs started fr
 
 The core stays available between runs. Use the `hc ls` and `hc attach` commands printed at startup to inspect it. They include the session and socket that select the dedicated core from another shell. The dedicated lead opens without a tab in your current Herdr desktop. To connect it to your desktop, use the session and socket from the startup summary with Herdr's custom machine connection. See [Herdr's machine connection options](https://github.com/herdrdev/herdr-core/blob/v0.1.23/docs/machines.md#use-another-way-in).
 
-When Saxby starts the core, it passes the exported values permitted by the run's access scope and the environment needed to run Herdr. Herdr assigns each terminal its own identity. An agent still gets only the names allowed by its run. Other terminals and programs on this core can inherit its startup environment, including permitted credentials. Herdr sessions share the permissions of your operating system account.
+When Saxby starts or refreshes the core, it passes the exported values permitted by the run's access scope and the environment needed to run Herdr. Herdr assigns each terminal its own identity. An agent still gets only the names allowed by its run. Other terminals and programs on this core can inherit its startup environment, including permitted credentials. Herdr sessions share the permissions of your operating system account.
 
-A core that is already running keeps the environment it started with. If Saxby reports conflicting state or an occupied socket, inspect the paths in the error before retrying. A startup interrupted before Saxby recorded ownership may also require inspection.
+Before a new run, Saxby refreshes a verified dedicated core when it can rule out live terminals, unfinished runs on that core, and lost terminals that may need recovery. This includes launches interrupted before Herdr created the lead terminal. If the core is occupied or Saxby cannot establish that it is idle, the new run warns that recent shell changes may not apply and reuses the core's environment. A refresh picks up changed values, preserves explicitly empty values, and drops variables you have unset. Resuming a recorded run keeps its original core. A live agent keeps the environment it started with.
+
+Saxby uses `hc server restart --fresh` for the refresh. Herdr can write the permitted environment to a private `restart-env.json` in the session's state directory during handoff. Treat that file as sensitive if it remains after an interruption. [Herdr restart command](https://github.com/herdrdev/herdr-core/blob/v0.1.23/docs/commands.md#hc-server-restart)
+
+If Saxby cannot verify the core or confirm the refresh, it stops before starting new work and prints the paths to inspect. After a failed or interrupted refresh, Saxby checks for the handoff marker before allowing another launch. If it cannot confirm the handoff, inspect the core and wait for the earlier restart to settle before moving `.sxf/runs/herdr-refresh.json` aside and retrying. The Saxby marker contains a generated identifier independent of the environment values.
+
+If Saxby reports conflicting state or an occupied socket, inspect the paths in the error before retrying. A startup interrupted before Saxby recorded ownership may also require inspection.
 
 ## Stop and resume
 

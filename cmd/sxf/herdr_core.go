@@ -62,7 +62,7 @@ func (c *checkoutCore) command(args ...string) string {
 	return shellCommand(slices.Concat([]string{"env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET", "-u", "HC_SCOPE"}, c.routingEnv(), []string{"hc"}, args))
 }
 
-func (c checkoutCore) client(names []string) hcClient {
+func (c checkoutCore) client(names []string, extra ...string) hcClient {
 	env := agentEnvironment(os.Environ(), names)
 	env = slices.DeleteFunc(env, func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
@@ -72,7 +72,7 @@ func (c checkoutCore) client(names []string) hcClient {
 		}
 		return strings.HasPrefix(name, "HC_") || strings.HasPrefix(name, "HERDR")
 	})
-	return c.routedClient(env)
+	return c.routedClient(append(env, extra...))
 }
 
 func (c checkoutCore) routedClient(env []string) hcClient {
@@ -167,16 +167,27 @@ func (c checkoutCore) recoveryError(reason string) error {
 	return fmt.Errorf("cannot verify original Herdr core %s: %s. Inspect %s and %s before retrying", c.Session, reason, c.Socket, c.stateDir())
 }
 
-func answeringCoreID(ctx context.Context, hc hcClient, operation string) (string, error) {
-	answer, err := hc.call(ctx, "server", operation, "--json")
+type herdrCoreStatus struct {
+	Core    struct{ ID string }
+	Live    *int
+	Holders []struct{ Terminals *int }
+}
+
+func readCoreStatus(ctx context.Context, hc hcClient, args ...string) (herdrCoreStatus, error) {
+	var status herdrCoreStatus
+	answer, err := hc.call(ctx, args...)
 	if err != nil {
-		return "", err
+		return status, err
 	}
-	var result struct{ Core struct{ ID string } }
-	if json.Unmarshal([]byte(answer), &result) != nil || !validIdentity(result.Core.ID) {
-		return "", errors.New("hc server " + operation + " returned no valid core identity")
+	if json.Unmarshal([]byte(answer), &status) != nil || !validIdentity(status.Core.ID) {
+		return status, errors.New("no valid Herdr core identity in the response")
 	}
-	return result.Core.ID, nil
+	return status, nil
+}
+
+func answeringCoreID(ctx context.Context, hc hcClient, operation string) (string, error) {
+	status, err := readCoreStatus(ctx, hc, "server", operation, "--json")
+	return status.Core.ID, err
 }
 
 func lockCheckoutCore(ctx context.Context, root string) (*os.File, error) {
@@ -201,12 +212,12 @@ func lockCheckoutCore(ctx context.Context, root string) (*os.File, error) {
 	return nil, fmt.Errorf("lock checkout Herdr core: %w", err)
 }
 
-func selectCheckoutCore(ctx context.Context, root string, recorded *checkoutCore, names []string) (*checkoutCore, func(), error) {
+func selectCheckoutCore(ctx context.Context, root string, recorded *checkoutCore, names []string, out *terminalOutput) (*checkoutCore, func(), error) {
 	lock, err := lockCheckoutCore(ctx, root)
 	if err != nil {
 		return nil, nil, err
 	}
-	core, err := startCheckoutCore(ctx, root, recorded, names)
+	core, err := startCheckoutCore(ctx, root, recorded, names, out)
 	if err != nil {
 		_ = lock.Close()
 		return nil, nil, err
@@ -214,7 +225,7 @@ func selectCheckoutCore(ctx context.Context, root string, recorded *checkoutCore
 	return core, sync.OnceFunc(func() { _ = lock.Close() }), nil
 }
 
-func startCheckoutCore(ctx context.Context, root string, recorded *checkoutCore, names []string) (*checkoutCore, error) {
+func startCheckoutCore(ctx context.Context, root string, recorded *checkoutCore, names []string, out *terminalOutput) (*checkoutCore, error) {
 	path := filepath.Join(root, ".sxf", "runs", "herdr-core.json")
 	core, err := loadCheckoutCore(path, root, recorded)
 	if err != nil {
@@ -238,7 +249,8 @@ func startCheckoutCore(ctx context.Context, root string, recorded *checkoutCore,
 
 	starting, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	id, err := answeringCoreID(starting, core.client(names), "start")
+	hc := core.client(names)
+	id, err := answeringCoreID(starting, hc, "start")
 	if err != nil {
 		if starting.Err() != nil {
 			return nil, core.ownershipError(fmt.Errorf("explicit Herdr start did not finish: %w", starting.Err()))
@@ -251,10 +263,21 @@ func startCheckoutCore(ctx context.Context, root string, recorded *checkoutCore,
 	if err != nil || stateID != id {
 		return nil, core.ownershipError(errors.New("the core answering on the socket differs from the checkout's Herdr state"))
 	}
+	if err := core.checkPendingRefresh(starting, hc, root); err != nil {
+		return nil, err
+	}
 	if core.ID == "" {
 		core.ID = stateID
 		if err := saveLocalJSON(path, core); err != nil {
 			return nil, err
+		}
+	} else if recorded == nil {
+		reason, err := core.refreshEnvironment(starting, hc, root, names)
+		if err != nil {
+			return nil, err
+		}
+		if reason != "" {
+			out.plainError(fmt.Errorf("WARNING: reusing the environment of dedicated Herdr core %s because %s. Recent shell environment changes may not apply", core.Session, reason))
 		}
 	}
 	return core, nil

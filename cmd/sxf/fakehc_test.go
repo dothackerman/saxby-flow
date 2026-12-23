@@ -422,10 +422,11 @@ func TestRecordHC(t *testing.T) {
 	if os.Getenv("SXF_RECORD_HC") != "1" {
 		t.Skip("set SXF_RECORD_HC=1 to record answers of the real hc")
 	}
-	r := startRealHC(t)
+	r := startRealHCWithEnv(t, []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()})
 	rc := &recorder{t: t, hc: r, work: filepath.Join(r.dir, "work"), samples: map[string][]sample{}}
 	rc.do("server", "start", "--json")
 	rc.do("server", "status", "--json")
+	rc.do("server", "restart", "--fresh", "--json")
 	if err := os.MkdirAll(rc.work, 0o755); err != nil {
 		t.Fatal(err)
 	}

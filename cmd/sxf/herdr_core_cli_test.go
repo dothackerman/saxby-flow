@@ -49,9 +49,11 @@ func TestDedicatedCoreEnvironmentContract(t *testing.T) {
 	workflows := filepath.Join(r.root, ".sxf/config")
 	put(t, filepath.Join(workflows, "ticket.md"), "## implement\nskill: sxf-implement\nlead: opus:high\n", 0o644)
 	put(t, filepath.Join(workflows, "access.local"), "[herdr]\ncore = dedicated\n[variables]\nSXF_SCOPE_PROBE\nSXF_EMPTY_PROBE\n", 0o600)
+	expected := filepath.Join(r.home, "expected")
+	put(t, expected, "x:synthetic-permitted", 0o600)
 	put(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
 set -eu
-test "${SXF_SCOPE_PROBE-}" = synthetic-permitted
+test "${SXF_SCOPE_PROBE+x}:${SXF_SCOPE_PROBE-}" = "$(cat "$HOME/expected")"
 test "${SXF_EMPTY_PROBE+x}" = x
 test -z "$SXF_EMPTY_PROBE"
 test -z "${SXF_DENY_PROBE+x}"
@@ -76,12 +78,96 @@ sxf agent done
 	)
 	out, err := r.run()
 	match := dedicatedCoreLine.FindStringSubmatch(out)
+	var dedicated *realHC
 	if len(match) == 3 {
-		dedicated := &realHC{t: t, dir: shared.dir, env: append(slices.Clone(shared.env), "HC_SESSION="+match[1], "HC_SOCKET="+match[2])}
+		dedicated = &realHC{t: t, dir: shared.dir, env: append(slices.Clone(shared.env), "HC_SESSION="+match[1], "HC_SOCKET="+match[2])}
 		t.Cleanup(dedicated.cleanUp)
 	}
 	if err != nil || len(match) != 3 || !strings.Contains(out, "phase implement: done") || strings.Contains(out, "synthetic-") {
 		t.Fatalf("dedicated start: %v\n%s", err, out)
+	}
+	for _, value := range []struct {
+		env, want string
+	}{
+		{"SXF_SCOPE_PROBE=synthetic-changed", "x:synthetic-changed"},
+		{"SXF_SCOPE_PROBE=", "x:"},
+		{"", ":"},
+	} {
+		waitForDedicatedTerminalsToExit(t, dedicated.client())
+		put(t, expected, value.want, 0o600)
+		r.extra = slices.DeleteFunc(r.extra, func(entry string) bool { return strings.HasPrefix(entry, "SXF_SCOPE_PROBE=") })
+		if value.env != "" {
+			r.extra = append(r.extra, value.env)
+		}
+		out, err = r.run()
+		if err != nil || !strings.Contains(out, "phase implement: done") || strings.Contains(out, "synthetic-") {
+			t.Fatalf("dedicated refresh: %v\n%s", err, out)
+		}
+		if got := dedicatedCoreSummary(t, out); !slices.Equal(got[1:], match[1:]) {
+			t.Fatal("refresh changed the dedicated core route")
+		}
+	}
+	waitForDedicatedTerminalsToExit(t, dedicated.client())
+	r.git(r.root, "push", "origin", "HEAD:refs/heads/issue-8")
+	put(t, filepath.Join(r.bin, "claude"), `#!/bin/sh
+set -eu
+test "${SXF_SCOPE_PROBE-}" = synthetic-busy
+case "$PWD" in
+  */delegated)
+    `+report("idle")+`
+    read -r task
+    touch "$HOME/delegated"
+    sxf agent done "environment observed"
+    ;;
+  */issue-7)
+    `+report("blocked")+`
+    while test ! -f "$HOME/ready-to-resume"; do sleep 0.1; done
+    `+report("idle")+`
+    read -r continued
+    test "$SXF_SCOPE_PROBE" = synthetic-busy
+    mkdir -p delegated
+    sxf agent start --model opus --effort high --cwd delegated "check the environment"
+    for attempt in 1 2 3 4 5; do
+      test ! -f "$HOME/delegated" || break
+      sleep 1
+    done
+    test -f "$HOME/delegated"
+    sxf agent done
+    ;;
+  *) sxf agent done ;;
+esac
+`, 0o755)
+	r.extra = append(r.extra, "SXF_SCOPE_PROBE=synthetic-busy")
+	out, err = r.run()
+	if err == nil || !strings.Contains(out, "waiting for a human") {
+		t.Fatalf("expected a live lead to wait for continuation: %v\n%s", err, out)
+	}
+	r.extra = append(r.extra, "SXF_SCOPE_PROBE=synthetic-new-shell")
+	out, err = r.invoke(r.root, r.newer, "ticket", "8")
+	requireCoordinationOutput(t, out, err, "reusing the environment", "Recent shell environment changes may not apply", "phase implement: done")
+	hc := dedicated.client()
+	leads, err := hc.list(t.Context(), map[string]string{labelLead: "true", labelIssue: "7"})
+	if err != nil || len(leads) != 1 {
+		t.Fatalf("could not find original lead before resume: %v, %v", leads, err)
+	}
+	put(t, filepath.Join(r.home, "ready-to-resume"), "", 0o600)
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		lead, err := hc.get(t.Context(), leads[0].Address)
+		if err == nil && lead.Status.State == "idle" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("original lead did not become idle before resume: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	out, err = r.run("--resume")
+	if err != nil {
+		t.Log(mustHC(t, hc, "read", leads[0].Address))
+	}
+	requireCoordinationOutput(t, out, err, "phase implement: done")
+	if strings.Contains(out, "synthetic-") {
+		t.Fatalf("resume disclosed a synthetic value:\n%s", out)
 	}
 	if got := mustHC(t, h, "read", existing); !strings.Contains(got, "unrelated-clear") {
 		t.Fatal("the existing unrelated terminal lost its history")
@@ -98,6 +184,105 @@ sxf agent done
 			t.Fatalf("unexpected startup or access information in %s: %v", name, err)
 		}
 	}
+}
+
+func TestBuiltCLIRefreshFailurePreservesRunRecord(t *testing.T) {
+	releases := t.TempDir()
+	buildCLIRelease(t, releases, "v1.0.0")
+	r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
+	configureDedicatedCore(t, r.root)
+	r.hc.expect(turnEnds("t1", "done").label("verdict", "done"))
+	out, err := r.run()
+	requireCoordinationOutput(t, out, err, "phase implement: done")
+	r.hc.finish("t1")
+	path := filepath.Join(r.root, ".sxf/runs/ticket-7.json")
+	before := string(readTestFile(t, path))
+
+	const restart = "hc server restart --fresh --json"
+	const privateDiagnostic = "SYNTHETIC-PRIVATE-DIAGNOSTIC"
+	r.hc.breaks(restart, errors.New(privateDiagnostic))
+	out, err = r.run()
+	if err == nil || !strings.Contains(out, "environment refresh could not be confirmed") || strings.Contains(out, privateDiagnostic) {
+		t.Fatalf("refresh failure: %v\n%s", err, out)
+	}
+	marker := filepath.Join(r.root, ".sxf/runs/herdr-refresh.json")
+	if err := os.Rename(marker, marker+".previous"); err != nil {
+		t.Fatalf("could not move the failed handoff marker aside: %v", err)
+	}
+	r.hc.breaks(restart, nil)
+	r.hc.breaks("hc exec", errors.New(privateDiagnostic))
+	out, err = r.run()
+	if err == nil || !strings.Contains(out, "environment handoff could not be confirmed") || strings.Contains(out, privateDiagnostic) {
+		t.Fatalf("unverified environment handoff: %v\n%s", err, out)
+	}
+	if len(r.hc.runCommands()) != 1 || string(readTestFile(t, path)) != before {
+		t.Fatal("failed refresh changed the run record or started a new lead")
+	}
+}
+
+func TestBuiltCLIProtectsAnInterruptedDedicatedRefresh(t *testing.T) {
+	releases := t.TempDir()
+	buildCLIRelease(t, releases, "v1.0.0")
+	r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
+	configureDedicatedCore(t, r.root)
+	r.git(r.root, "push", "origin", "HEAD:refs/heads/issue-8")
+	r.hc.expect(turnEnds("t1", "done").label("verdict", "done"))
+	out, err := r.run()
+	requireCoordinationOutput(t, out, err, "phase implement: done")
+	r.hc.finish("t1")
+
+	restarting, unblock := make(chan struct{}), make(chan struct{})
+	defer close(unblock)
+	r.hc.onCall(func(call string) {
+		if call == "hc server restart --fresh --json" {
+			close(restarting)
+			<-unblock
+		}
+	})
+	first := r.command(r.root, r.newer, "ticket", "7")
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = first.Process.Kill()
+		_ = first.Wait()
+	}()
+	select {
+	case <-restarting:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first supervisor never reached the refresh")
+	}
+	r.hc.onCall(nil)
+	if err := first.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = first.Wait()
+
+	out, err = r.invoke(r.root, r.newer, "ticket", "8")
+	if err == nil || !strings.Contains(out, "an interrupted environment refresh is unresolved") ||
+		!strings.Contains(out, "herdr-refresh.json") || len(r.hc.runCommands()) != 1 {
+		t.Fatalf("new run proceeded during an interrupted refresh: %v\n%s", err, out)
+	}
+	restarts := slices.DeleteFunc(r.hc.calls(), func(call string) bool { return call != "hc server restart --fresh --json" })
+	if len(restarts) != 1 {
+		t.Fatalf("an interrupted refresh triggered %d restarts", len(restarts))
+	}
+}
+
+func waitForDedicatedTerminalsToExit(t *testing.T, hc hcClient) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		terms, err := hc.list(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(terms) == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("dedicated core still has live terminals")
 }
 
 func TestBuiltCLIStartsTicketAndSpecOnOneDedicatedCheckoutCore(t *testing.T) {
@@ -304,6 +489,80 @@ func TestBuiltCLIConcurrentDedicatedStartsShareTheCheckoutCore(t *testing.T) {
 	if len(sessions) != 1 || len(r.hc.runCommands()) != 2 {
 		t.Fatalf("two new runs did not start on one dedicated core: %v", sessions)
 	}
+}
+
+func TestBuiltCLIProtectsInterruptedDedicatedLaunch(t *testing.T) {
+	releases := t.TempDir()
+	buildCLIRelease(t, releases, "v1.0.0")
+	r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
+	configureDedicatedCore(t, r.root)
+	r.git(r.root, "push", "origin", "HEAD:refs/heads/issue-8")
+
+	launching, unblock := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
+	defer release()
+	r.hc.breaks("hc run", errors.New("launch was not acknowledged"))
+	r.hc.onCall(func(call string) {
+		if strings.HasPrefix(call, "hc run ") && strings.Contains(call, "issue=7") {
+			close(launching)
+			<-unblock
+		}
+	})
+	first := r.command(r.root, r.newer, "ticket", "7")
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = first.Process.Kill()
+		_ = first.Wait()
+	}()
+	select {
+	case <-launching:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first run never attempted to launch its lead")
+	}
+	r.hc.onCall(nil)
+	r.hc.breaks("hc run", nil)
+	second := func(address string) {
+		t.Helper()
+		r.hc.expect(turnEnds(address, "done").label("verdict", "done"))
+		out, err := r.invoke(r.root, r.newer, "ticket", "8")
+		requireCoordinationOutput(t, out, err, "reusing the environment", "Recent shell environment changes may not apply", "phase implement: done")
+		if strings.Index(out, "reusing the environment") > strings.Index(out, "phase implement: lead agent") {
+			t.Fatalf("warning came after launch:\n%s", out)
+		}
+		r.hc.finish(address)
+	}
+	second("t1")
+	if err := first.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = first.Wait()
+	release()
+	second("t2")
+
+	r.hc.expect(turnEnds("t3", "done").label("verdict", "done"))
+	out, err := r.run("--resume", "implement")
+	requireCoordinationOutput(t, out, err, "phase implement: done")
+}
+
+func TestBuiltCLIReusesDedicatedCoreWithAnUnaccountedForLostTerminal(t *testing.T) {
+	releases := t.TempDir()
+	buildCLIRelease(t, releases, "v1.0.0")
+	r := newResumeCLIWithReleases(t, releases, "v1.0.0", "v1.0.0")
+	configureDedicatedCore(t, r.root)
+	r.git(r.root, "push", "origin", "HEAD:refs/heads/issue-8")
+	out, err := r.run()
+	if err == nil || !strings.Contains(out, "lead agent t1") {
+		t.Fatalf("expected an unfinished lead: %v\n%s", err, out)
+	}
+	r.hc.stopHerdr("stopped_by_restart")
+	if err := os.Remove(filepath.Join(r.root, ".sxf/runs/ticket-7.json")); err != nil {
+		t.Fatal(err)
+	}
+	r.hc.expect(turnEnds("t2", "done").label("verdict", "done"))
+	out, err = r.invoke(r.root, r.newer, "ticket", "8")
+	requireCoordinationOutput(t, out, err, "a lost terminal may still need recovery", "phase implement: done")
 }
 
 func TestBuiltCLICoreSettingChangeKeepsRecordedRunOnItsCore(t *testing.T) {
