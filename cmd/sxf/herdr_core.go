@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -89,13 +90,17 @@ func lockCheckoutCore(ctx context.Context, root string) (*os.File, error) {
 	return nil, fmt.Errorf("lock checkout Herdr core: %w", err)
 }
 
-func selectCheckoutCore(ctx context.Context, root string, recorded *checkoutCore, names []string) (*checkoutCore, error) {
+func selectCheckoutCore(ctx context.Context, root string, recorded *checkoutCore, names []string) (*checkoutCore, func(), error) {
 	lock, err := lockCheckoutCore(ctx, root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer func() { _ = lock.Close() }()
-	return startCheckoutCore(ctx, root, recorded, names)
+	core, err := startCheckoutCore(ctx, root, recorded, names)
+	if err != nil {
+		_ = lock.Close()
+		return nil, nil, err
+	}
+	return core, sync.OnceFunc(func() { _ = lock.Close() }), nil
 }
 
 func startCheckoutCore(ctx context.Context, root string, recorded *checkoutCore, names []string) (*checkoutCore, error) {

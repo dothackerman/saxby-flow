@@ -112,17 +112,20 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		}
 	}
 	var core *checkoutCore
+	releaseCore := func() {}
 	if dedicated {
-		core, err = selectCheckoutCore(ctx, root, recordedCore, scope.names)
+		core, releaseCore, err = selectCheckoutCore(ctx, root, recordedCore, scope.names)
 		if err != nil {
 			return stoppedBeforeAgents(ctx, inv.Issue, err)
 		}
+		defer releaseCore()
 		hc = core.client(scope.names)
 	}
 	if err := records.checkAgents(ctx, hc, root, inv); err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
 	run, err := target.prepareRun(ctx, inv, out)
+	releaseCore()
 	if err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
