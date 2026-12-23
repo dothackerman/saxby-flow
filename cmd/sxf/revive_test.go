@@ -214,7 +214,11 @@ func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, address := range []string{"t5", "t4"} {
-		if got := l.hc.sent(address); !slices.Equal(got, []string{resumeMessage}) {
+		want := resumeMessage
+		if address == "t4" {
+			want = leadResumeMessage
+		}
+		if got := l.hc.sent(address); !slices.Equal(got, []string{want}) {
 			t.Errorf("messages to revived %s = %q, want a single continuation", address, got)
 		}
 	}
@@ -226,7 +230,7 @@ func TestResumeRevivesLostAgentsAndContinuesThem(t *testing.T) {
 func TestLaterResumeRebuildsTheAddressesOfRevivedSubAgents(t *testing.T) {
 	l := newLostRun(t)
 	l.hc.stopHerdr("server_stop")
-	message := resumeMessage
+	message := leadResumeMessage
 	l.hc.breaks("hc send t4 "+message, l.hc.exitErr(9))
 	l.hc.expect(startsIdle("t4"), startsIdle("t5"))
 	checkResumeReport(t, l.resume(t), "Lead agent t4: Herdr rejected the continue message")
@@ -257,7 +261,7 @@ func TestResumeAfterASecondRestartGivesEveryOldAddress(t *testing.T) {
 	if err := l.resume(t); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{resumeMessage}
+	want := []string{leadResumeMessage}
 	if got := l.hc.sent("t6"); !slices.Equal(got, want) {
 		t.Errorf("messages to the revived lead = %q, want %q", got, want)
 	}
@@ -298,7 +302,7 @@ func TestResumeLeavesUnclearLostSubAgentsToTheUser(t *testing.T) {
 			if got := l.hc.sent("hand"); !slices.Equal(got, []string{resumeMessage}) {
 				t.Errorf("messages to the sub-agent revived by hand = %q", got)
 			}
-			want := []string{resumeMessage}
+			want := []string{leadResumeMessage}
 			if got := l.hc.sent("t4"); !slices.Equal(got, want) {
 				t.Errorf("messages to the lead = %q, want %q", got, want)
 			}
@@ -452,7 +456,7 @@ func TestResumeRevivesALostCodexLeadAgentAndItsSubAgent(t *testing.T) {
 	if got := l.hc.runCommands(); !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("started %q, want %q", got, want)
 	}
-	if got := l.hc.sent("t4"); !slices.Equal(got, []string{resumeMessage}) {
+	if got := l.hc.sent("t4"); !slices.Equal(got, []string{leadResumeMessage}) {
 		t.Errorf("messages to the revived lead = %q", got)
 	}
 	if got := l.hc.sent("t5"); !slices.Equal(got, []string{resumeMessage}) {
@@ -490,7 +494,11 @@ func TestResumeRevivesALostPiLeadAgentAndItsSubAgent(t *testing.T) {
 		t.Errorf("started %q, want %q", got, want)
 	}
 	for _, address := range []string{"t4", "t5"} {
-		if got := l.hc.sent(address); !slices.Equal(got, []string{resumeMessage}) {
+		want := resumeMessage
+		if address == "t4" {
+			want = leadResumeMessage
+		}
+		if got := l.hc.sent(address); !slices.Equal(got, []string{want}) {
 			t.Errorf("messages to revived agent %s = %q", address, got)
 		}
 	}
@@ -591,7 +599,7 @@ func TestResumeRevivesOnceWhenAReplacementWasLostBeforeItWasReady(t *testing.T) 
 	if got := l.hc.runCommands(); len(got) != 4 {
 		t.Errorf("started %d terminals, want 4: %q", len(got), got)
 	}
-	want := []string{resumeMessage}
+	want := []string{leadResumeMessage}
 	if got := l.hc.sent("t6"); !slices.Equal(got, want) {
 		t.Errorf("messages to the revived lead = %q, want %q", got, want)
 	}

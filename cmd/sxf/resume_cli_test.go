@@ -510,7 +510,11 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 		}
 		for _, address := range []string{"t1", "parent", "investigator"} {
 			sent := r.hc.sent(address)
-			if len(sent) == 0 || sent[len(sent)-1] != resumeMessage {
+			want := resumeMessage
+			if address == "t1" {
+				want = leadResumeMessage
+			}
+			if len(sent) == 0 || sent[len(sent)-1] != want {
 				t.Errorf("missing continue message for %s: %q", address, sent)
 			}
 		}
