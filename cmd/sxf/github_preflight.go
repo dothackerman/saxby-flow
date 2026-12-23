@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -17,7 +19,7 @@ var githubProject = regexp.MustCompile(`^/[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$`)
 
 const lookupOnlyGitCredentials = `!f() {
   if test "$1" = get; then
-    export GIT_CONFIG_PARAMETERS="$SXF_PREFLIGHT_GIT_CONFIG_PARAMETERS"
+    unset GIT_CONFIG_PARAMETERS
     exec git -c credential.interactive=false credential fill
   fi
 }; f`
@@ -59,31 +61,69 @@ func (p githubPreflight) checkAuthentication(env []string, binDir string) error 
 			return fmt.Errorf("GitHub CLI authentication failed for %s. Sign in with gh auth login --hostname %s or correct the agent's credentials", target, host)
 		}
 	}
-	git := func(args ...string) *exec.Cmd {
-		cmd := preflightCommand(ctx, env, binDir, "git", append([]string{"-c", "credential.interactive=false"}, args...)...)
-		cmd.Dir = p.worktree
-		return cmd
+	return p.checkGit(ctx, env, binDir)
+}
+
+func gitConfigOverridden(env []string) bool {
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE",
+			"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM":
+			return true
+		}
 	}
-	remote, err := git("remote", "get-url", "origin").Output()
+	return false
+}
+
+func (p githubPreflight) checkGit(ctx context.Context, env []string, binDir string) error {
+	if p.worktree == "" || gitConfigOverridden(env) {
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) || strings.ContainsRune(home, filepath.ListSeparator) {
+		return nil
+	}
+	dir, err := emptyFolderWithOnlyUserConfigAbove(home)
 	if err != nil {
 		return nil
 	}
-	remoteURL := strings.TrimSpace(string(remote))
+	defer func() { _ = os.RemoveAll(dir) }()
+	worktreeConfig := func(option, key string) ([]byte, error) {
+		cmd := preflightCommand(ctx, env, binDir, "git", "-c", "credential.interactive=false", "config", "--null", option, key)
+		cmd.Dir = p.worktree
+		return cmd.Output()
+	}
+	isolatedEnv := append(slices.Clip(env), "GIT_CEILING_DIRECTORIES="+home)
+	isolatedGit := func(args ...string) ([]byte, error) {
+		cmd := preflightCommand(ctx, isolatedEnv, binDir, "git", append([]string{"-c", "credential.interactive=false"}, args...)...)
+		cmd.Dir = dir
+		return cmd.Output()
+	}
+	const transportSettings = `^(credential\.|http\.|ssh\.|core\.(sshcommand|askpass)$|url\..*\.insteadof$|remote\.origin\.(proxy|proxyauthmethod|uploadpack|vcs)$)`
+	settings, err := worktreeConfig("--get-regexp", transportSettings)
+	if err != nil {
+		return nil
+	}
+	isolatedSettings, err := isolatedGit("config", "--null", "--get-regexp", transportSettings)
+	if err != nil || !bytes.Equal(isolatedSettings, settings) {
+		return nil
+	}
+	remote, err := worktreeConfig("--get-all", "remote.origin.url")
+	if err != nil {
+		return nil
+	}
+	remoteURL := strings.TrimSuffix(string(remote), "\x00")
 	remoteTarget := preflightRemoteTarget(remoteURL)
 	if remoteTarget == "" {
 		return nil
 	}
-	args := []string{"ls-remote", "--exit-code", "origin", "HEAD"}
-	http := strings.HasPrefix(remoteURL, "https://") || strings.HasPrefix(remoteURL, "http://")
-	if http {
-		args = append([]string{"-c", "credential.helper=", "-c", "credential.helper=" + lookupOnlyGitCredentials}, args...)
+	resolved, err := isolatedGit("ls-remote", "--get-url", "--", remoteURL)
+	if err != nil || string(resolved) != remoteURL+"\n" {
+		return nil
 	}
-	probe := git(args...)
-	if http {
-		parameters := preflightEnvValue(env, "GIT_CONFIG_PARAMETERS")
-		probe.Env = append(slices.Clip(env), "SXF_PREFLIGHT_GIT_CONFIG_PARAMETERS="+parameters)
-	}
-	_, err = probe.Output()
+	_, err = isolatedGit("-c", "credential.helper=", "-c", "credential.helper="+lookupOnlyGitCredentials,
+		"ls-remote", "--exit-code", "--", remoteURL, "HEAD")
 	if exit, failed := errors.AsType[*exec.ExitError](err); failed && ctx.Err() == nil {
 		for line := range strings.SplitSeq(string(exit.Stderr), "\n") {
 			if strings.HasPrefix(line, "fatal: Authentication failed for ") || strings.HasSuffix(line, ": Permission denied (publickey).") {
@@ -126,15 +166,6 @@ func preflightEnvironment(env []string) []string {
 	})
 	return append(env, "LC_ALL=C", "NO_COLOR=1", "GH_PROMPT_DISABLED=1", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=false", "SSH_ASKPASS_REQUIRE=never", "GCM_INTERACTIVE=never",
 		"GIT_TRACE2=0", "GIT_TRACE2_EVENT=0", "GIT_TRACE2_PERF=0")
-}
-
-func preflightEnvValue(env []string, name string) string {
-	for _, entry := range env {
-		if value, ok := strings.CutPrefix(entry, name+"="); ok {
-			return value
-		}
-	}
-	return ""
 }
 
 func preflightCommand(ctx context.Context, env []string, binDir, name string, args ...string) *exec.Cmd {
