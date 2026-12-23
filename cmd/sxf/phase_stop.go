@@ -18,6 +18,7 @@ const (
 	worktreeUnreadable
 	leadExited
 	leadPreparationFailed
+	leadStartupFailed
 	leadLaunchFailed
 	verdictWatchFailed
 )
@@ -39,7 +40,7 @@ func (s phaseStop) report(run runInfo, phase, address string) error {
 	switch s.reason {
 	case leadExited:
 		commands = []string{"Read the screen of the lead agent: hc read " + address, restart}
-	case leadPreparationFailed:
+	case leadPreparationFailed, leadStartupFailed:
 		if run.RefreshAccess {
 			restart += " --refresh-access"
 		}
@@ -101,6 +102,8 @@ func (s phaseStop) message(worktree string) (summary, guidance string) {
 		return "lead agent exited. Its sub-agents may still be present.", "Start the phase again with a fresh lead agent."
 	case leadPreparationFailed:
 		return "no lead agent started", "Remove the cause, then start the phase again with a fresh lead agent."
+	case leadStartupFailed:
+		return "lead agent stopped before model startup", "Correct the credentials, then start the phase again with a fresh lead agent."
 	case leadLaunchFailed:
 		return "sxf cannot tell whether a lead agent started",
 			"Look in herdr for a lead agent for this phase. Continue the run if one is live. Otherwise, start the phase again with a fresh lead agent."

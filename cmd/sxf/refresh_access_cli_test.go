@@ -75,7 +75,7 @@ func TestBuiltCLINamedRestartRefreshesAccess(t *testing.T) {
 	gitDir := filepath.Join(r.root, ".git")
 	for _, index := range []int{2, 3, 4} {
 		want := append([]string{r.older, "agent-env"}, wantNames...)
-		want = append(want, "--github", "https://github.com/owner/repo", "--github-git-dir", gitDir, "--writable", gitDir)
+		want = append(want, "--github", "https://github.com/owner/repo", "--github-worktree", r.worktree, "--writable", gitDir)
 		if index != 3 {
 			want = append(want, "--writable", worktrees)
 		}

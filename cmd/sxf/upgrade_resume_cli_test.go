@@ -182,7 +182,7 @@ func TestPublishedInstallerUpgradesV040AndResumesRecordedRun(t *testing.T) {
 			release, "agent-env", variable,
 		}
 		if release != r.older {
-			want = append(want, "--github", "https://github.com/owner/repo", "--github-git-dir", filepath.Join(r.root, ".git"))
+			want = append(want, "--github", "https://github.com/owner/repo", "--github-worktree", r.worktree)
 		}
 		want = append(want, "--writable", filepath.Join(r.root, ".git"), "--writable", runWorktrees, "--writable", folder, "--")
 		for _, command := range commands {

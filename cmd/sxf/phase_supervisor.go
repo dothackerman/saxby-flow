@@ -92,7 +92,7 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 	}
 	lead, stop := s.watchVerdict(ctx, address)
 	if stop != nil {
-		if stop.reason == verdictNotDone {
+		if stop.reason == verdictNotDone || stop.reason == leadStartupFailed {
 			return stop.report(run, p.Name, address)
 		}
 		descendants, err := s.descendants(ctx, address)
@@ -204,19 +204,21 @@ func (s phaseSupervisor) watchVerdict(ctx context.Context, address string) (term
 		select {
 		case observation := <-observed:
 			if observation.stop != nil && observation.stop.reason != verdictNotDone && ctx.Err() == nil {
-				if lead, err := s.hc.get(ctx, address); err == nil && lead.Labels[labelVerdict] != "" {
-					return lead, reportedVerdict(lead)
+				if lead, err := s.hc.get(ctx, address); err == nil {
+					if stop, reported := reportedLeadOutcome(lead); reported {
+						return lead, stop
+					}
 				}
 			}
 			return observation.lead, observation.stop
 		case <-poll.C:
 			lead, err := s.hc.get(ctx, address)
-			if err == nil && lead.Labels[labelVerdict] != "" {
-				cancel()
-				<-observed
-				return lead, reportedVerdict(lead)
-			}
 			if err == nil {
+				if stop, reported := reportedLeadOutcome(lead); reported {
+					cancel()
+					<-observed
+					return lead, stop
+				}
 				select {
 				case notifying <- struct{}{}:
 					notifications.Go(func() {
@@ -230,11 +232,18 @@ func (s phaseSupervisor) watchVerdict(ctx context.Context, address string) (term
 	}
 }
 
-func reportedVerdict(lead terminal) *phaseStop {
-	if verdict := lead.Labels[labelVerdict]; verdict != doneVerdict {
-		return &phaseStop{reason: verdictNotDone, detail: verdict}
+func reportedLeadOutcome(lead terminal) (*phaseStop, bool) {
+	switch verdict := lead.Labels[labelVerdict]; verdict {
+	case doneVerdict:
+		return nil, true
+	case "":
+		if failure := lead.Labels[labelStartupFailure]; failure != "" {
+			return &phaseStop{reason: leadStartupFailed, cause: errors.New(failure)}, true
+		}
+		return nil, false
+	default:
+		return &phaseStop{reason: verdictNotDone, detail: verdict}, true
 	}
-	return nil
 }
 
 func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) (terminal, *phaseStop) {
@@ -252,8 +261,8 @@ func (s phaseSupervisor) waitVerdict(ctx context.Context, address string) (termi
 		if err != nil {
 			return terminal{}, &phaseStop{reason: verdictWatchFailed, cause: err}
 		}
-		if lead.Labels[labelVerdict] != "" {
-			return lead, reportedVerdict(lead)
+		if stop, reported := reportedLeadOutcome(lead); reported {
+			return lead, stop
 		}
 		switch event.Reason {
 		case "exit":

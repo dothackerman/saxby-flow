@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"syscall"
 )
@@ -210,11 +209,13 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	parentID := parent.agentID()
 	labels := map[string]string{"sxf-agent-id": id, "sxf-parent-id": parentID, "sxf-name": name, labelTask: taskPreparing, labelIssue: record.Issue, labelPhase: record.Phase.Name, labelWhere: "#" + record.Issue + " " + record.Phase.Name, labelRunID: record.RunID, labelAttempt: record.Attempt, "sxf-checkout": record.Checkout, "sxf-kind": record.Kind}
 	scope := record.accessScope()
-	run := runInfo{Executable: executable, EnvNames: scope.names, AccessFolders: scope.folders, GitDir: gitDir}
-	if separator := slices.Index(parent.Argv, "--"); separator > 1 {
-		if index := slices.Index(parent.Argv[:separator], "--github"); index >= 0 && index+1 < separator {
-			run.Repo.URL = parent.Argv[index+1]
+	run := runInfo{Executable: executable, EnvNames: scope.names, AccessFolders: scope.folders, GitDir: gitDir, Worktree: filepath.Join(issueWorktrees(record.Checkout, record.Issue), record.Branch)}
+	if command := recordedHarnessCommand(parent.Argv); len(command) != 0 {
+		options, err := parseAgentLaunchOptions(parent.Argv[2 : len(parent.Argv)-len(command)-1])
+		if err != nil {
+			return err
 		}
+		run.Repo.URL = options.github.repo
 	}
 	terminalName := nextName(name, all)
 	command := m.withTranscript(run.roleCommand(m), labels)
