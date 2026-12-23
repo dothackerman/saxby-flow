@@ -15,18 +15,19 @@ import (
 )
 
 type runRecord struct {
-	Schema          int      `json:"schema"`
-	Checkout        string   `json:"checkout"`
-	Kind            string   `json:"kind"`
-	Issue           string   `json:"issue"`
-	Branch          string   `json:"branch"`
-	RunID           string   `json:"run_id"`
-	Version         string   `json:"version"`
-	EnvNames        []string `json:"env_names"`
-	WritableFolders []string `json:"writable_folders"`
-	Phase           phase    `json:"phase"`
-	Attempt         string   `json:"attempt"`
-	Completed       bool     `json:"completed"`
+	Schema          int           `json:"schema"`
+	Checkout        string        `json:"checkout"`
+	Kind            string        `json:"kind"`
+	Issue           string        `json:"issue"`
+	Branch          string        `json:"branch"`
+	RunID           string        `json:"run_id"`
+	Version         string        `json:"version"`
+	EnvNames        []string      `json:"env_names"`
+	WritableFolders []string      `json:"writable_folders"`
+	Phase           phase         `json:"phase"`
+	Attempt         string        `json:"attempt"`
+	Completed       bool          `json:"completed"`
+	HerdrCore       *checkoutCore `json:"herdr_core,omitempty"`
 }
 
 func recordPath(root string, inv invocation) string {
@@ -80,6 +81,9 @@ func loadRunRecord(root string, inv invocation) (*runRecord, error) {
 	}
 	if record.Schema != 1 || record.Checkout != root || record.Kind != inv.Kind || record.Issue != inv.Issue || !filepath.IsLocal(record.Branch) || !validIdentity(record.RunID) || (record.Version != "dev" && !validRelease(record.Version)) || !validIdentity(record.Attempt) || !validRecordedPhase(record.Phase) {
 		return nil, fmt.Errorf("unsupported or inconsistent run record %s", path)
+	}
+	if core := record.HerdrCore; string(fields["herdr_core"]) == "null" || core != nil && (!core.validFor(root) || !validIdentity(core.ID)) {
+		return nil, fmt.Errorf("invalid dedicated Herdr core in run record %s", path)
 	}
 	for _, name := range record.EnvNames {
 		if !envName.MatchString(name) {
@@ -171,11 +175,14 @@ func (m model) validRecorded() bool {
 }
 
 func saveRunRecord(root string, inv invocation, record *runRecord) error {
-	data, err := json.MarshalIndent(record, "", "  ")
+	return saveLocalJSON(recordPath(root, inv), record)
+}
+
+func saveLocalJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	path := recordPath(root, inv)
 	f, err := os.CreateTemp(filepath.Dir(path), ".record-*")
 	if err != nil {
 		return err

@@ -78,9 +78,13 @@ func (rr issueRunRecords) checkAgents(ctx context.Context, hc hcClient, root str
 		return fmt.Errorf("matching local run record is missing for an agent for %s in %s. Inspect it with hc get %s --json and preserve existing records before restoring the matching record", subject, term.Cwd, term.Address)
 	}
 	if rr.requested == nil && inv.Resume && inv.Phase == "" {
-		return fmt.Errorf("no local run record for %s #%s; choose a phase with --resume <phase> on another machine", inv.Kind, inv.Issue)
+		return missingRunRecord(inv)
 	}
 	return nil
+}
+
+func missingRunRecord(inv invocation) error {
+	return fmt.Errorf("no local run record for %s #%s; choose a phase with --resume <phase> on another machine", inv.Kind, inv.Issue)
 }
 
 func (rr issueRunRecords) accountsFor(agent terminal) bool {

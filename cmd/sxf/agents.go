@@ -14,6 +14,7 @@ type runInfo struct {
 	Kind, Issue, Branch, BaseRef, Worktree, Worktrees, GitDir, Executable string
 	EnvNames, AccessFolders                                               []string
 	RunID, Attempt, RecordedPhase                                         string
+	HerdrCore                                                             *checkoutCore
 }
 
 var shellWord = regexp.MustCompile(`^[a-zA-Z0-9_./:=+-]+$`)

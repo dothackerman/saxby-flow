@@ -210,6 +210,23 @@ Claude Code, Codex, and Pi use their normal login files. Pi stores its login und
 
 A missing variable can first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name and start a new run or [restart a phase with `--refresh-access`](#refresh-agent-access). The variable must be present in the environment that herdr gives the agent terminal.
 
+### Dedicated Herdr core
+
+To use a separate Herdr core for new ticket and spec runs, add this to `.sxf/config/access.local` in the checkout where you start `sxf`. This requires Herdr 0.1.23 or later.
+
+```ini
+[herdr]
+core = dedicated
+```
+
+Start the run with the usual `sxf ticket` or `sxf spec` command. Runs started from this checkout share one dedicated core. Each other starting checkout can have its own. Omit the setting or use `core = shared` to select your usual Herdr core for new runs. A recorded run keeps the core it started on.
+
+The core stays available between runs. Use the `hc ls` and `hc attach` commands printed at startup to inspect it. They include the session and socket that select the dedicated core from another shell. The dedicated lead opens without a tab in your current Herdr desktop. To connect it to your desktop, use the session and socket from the startup summary with Herdr's custom machine connection. See [Herdr's machine connection options](https://github.com/herdrdev/herdr-core/blob/v0.1.23/docs/machines.md#use-another-way-in).
+
+When Saxby starts the core, it passes the exported values permitted by the run's access scope and the environment needed to run Herdr. Herdr assigns each terminal its own identity. An agent still gets only the names allowed by its run. Other terminals and programs on this core can inherit its startup environment, including permitted credentials. Herdr sessions share the permissions of your operating system account.
+
+A core that is already running keeps the environment it started with. If Saxby reports conflicting state or an occupied socket, inspect the paths in the error before retrying. A startup interrupted before Saxby recorded ownership may also require inspection.
+
 ## Stop and resume
 
 Press Ctrl-C to stop a run. The agents stop working but stay open in herdr, so you can read what they did.
@@ -262,7 +279,7 @@ sxf spec 43 --resume implement --refresh-access
 
 sxf rereads `.sxf/config/access` and `.sxf/config/access.local`. It applies additions and removals to the saved variable names and external writable folders and keeps required worktree access. It prints the effective names and folders, then saves the new scope with the fresh attempt before launching the lead. Later phases and delegated agents use the updated scope. A regular file listed under `[folders]` makes the refresh fail. Missing folders still produce a warning and are skipped. If the settings are invalid or the save fails, the previous record stays usable and sxf stops before launch.
 
-Select the same herdr core that started the run, as with any resume. Check your shell’s `HC_SESSION` and `HC_SOCKET` settings before restarting. sxf cannot detect a switch to another core. The restart keeps the run ID and recorded sxf release. That release must support `--refresh-access`, even if the checkout pin is newer. sxf filters the environment herdr gives each agent terminal by the allowed names. The allowed names can only pass values already present in that terminal environment.
+For a shared-core run, select the same herdr core that started the run. Check your shell’s `HC_SESSION` and `HC_SOCKET` settings before restarting. A recorded dedicated run uses its checkout core. The restart keeps the run ID and recorded sxf release. That release must support `--refresh-access`, even if the checkout pin is newer. sxf filters the environment herdr gives each agent terminal by the allowed names. The allowed names can only pass values already present in that terminal environment.
 
 ### After a restart
 

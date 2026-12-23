@@ -1,0 +1,263 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type checkoutCore struct {
+	Session   string `json:"session"`
+	Socket    string `json:"socket"`
+	StateHome string `json:"state_home"`
+	ID        string `json:"id"`
+}
+
+func checkoutSession(root string) string {
+	digest := sha256.Sum256([]byte(root))
+	return fmt.Sprintf("sxf-%x", digest[:10])
+}
+
+func (c checkoutCore) validFor(root string) bool {
+	return c.Session == checkoutSession(root) && filepath.Base(c.Socket) == c.Session+".sock" &&
+		cleanAbsolutePath(c.Socket) && cleanAbsolutePath(c.StateHome)
+}
+
+func cleanAbsolutePath(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path
+}
+
+func (c checkoutCore) stateDir() string {
+	return filepath.Join(c.StateHome, "herdr-core", c.Session)
+}
+
+func (c checkoutCore) routingEnv() []string {
+	return []string{"HC_SESSION=" + c.Session, "HC_SOCKET=" + c.Socket, "XDG_STATE_HOME=" + c.StateHome}
+}
+
+func (c *checkoutCore) command(args ...string) string {
+	if c == nil {
+		return shellCommand(append([]string{"hc"}, args...))
+	}
+	return shellCommand(slices.Concat([]string{"env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET"}, c.routingEnv(), []string{"hc"}, args))
+}
+
+func (c checkoutCore) client(names []string) hcClient {
+	env := agentEnvironment(os.Environ(), names)
+	env = slices.DeleteFunc(env, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM", "XDG_STATE_HOME":
+			return true
+		}
+		return strings.HasPrefix(name, "HC_") || strings.HasPrefix(name, "HERDR")
+	})
+	env = append(env, c.routingEnv()...)
+	return hcClient{exec: func(ctx context.Context, dir, program string, args ...string) (string, error) {
+		return herdrCommandEnv(ctx, dir, env, program, args...)
+	}}
+}
+
+func lockCheckoutCore(ctx context.Context, root string) (*os.File, error) {
+	path := filepath.Join(root, ".sxf", "runs", "herdr-core.lock")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return file, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			break
+		}
+		if err = sleep(ctx, 100*time.Millisecond); err != nil {
+			break
+		}
+	}
+	_ = file.Close()
+	return nil, fmt.Errorf("lock checkout Herdr core: %w", err)
+}
+
+func selectCheckoutCore(ctx context.Context, root string, recorded *checkoutCore, names []string) (*checkoutCore, error) {
+	lock, err := lockCheckoutCore(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	return startCheckoutCore(ctx, root, recorded, names)
+}
+
+func startCheckoutCore(ctx context.Context, root string, recorded *checkoutCore, names []string) (*checkoutCore, error) {
+	path := filepath.Join(root, ".sxf", "runs", "herdr-core.json")
+	core, err := loadCheckoutCore(path, root, recorded)
+	if err != nil {
+		return nil, err
+	}
+	if core.ID == "" {
+		if err := core.checkUnclaimedPaths(); err != nil {
+			return nil, core.ownershipError(err)
+		}
+	}
+	if err := verifyCoreSocket(core.Socket); err != nil {
+		return nil, core.ownershipError(err)
+	}
+	stateID, err := core.stateID()
+	if err != nil {
+		return nil, core.ownershipError(err)
+	}
+	if core.ID != stateID {
+		return nil, core.ownershipError(errors.New("the Herdr state identity changed or is missing"))
+	}
+
+	starting, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	answer, err := core.client(names).call(starting, "server", "start", "--json")
+	if err != nil {
+		if starting.Err() != nil {
+			return nil, core.ownershipError(fmt.Errorf("explicit Herdr start did not finish: %w", starting.Err()))
+		}
+		return nil, core.ownershipError(errors.New("hc server start failed; check that hc supports explicit startup and inspect the core's state"))
+	}
+	var result struct{ Core struct{ ID string } }
+	if json.Unmarshal([]byte(answer), &result) != nil || !validIdentity(result.Core.ID) {
+		return nil, core.ownershipError(errors.New("hc server start returned no valid core identity"))
+	}
+	if stateID == "" {
+		stateID, err = core.stateID()
+	}
+	if err != nil || stateID != result.Core.ID {
+		return nil, core.ownershipError(errors.New("the core answering on the socket differs from the checkout's Herdr state"))
+	}
+	if core.ID == "" {
+		core.ID = stateID
+		if err := saveLocalJSON(path, core); err != nil {
+			return nil, err
+		}
+	}
+	return core, nil
+}
+
+func loadCheckoutCore(path, root string, recorded *checkoutCore) (*checkoutCore, error) {
+	var core checkoutCore
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if json.Unmarshal(data, &core) != nil || !core.validFor(root) || (core.ID != "" && !validIdentity(core.ID)) {
+			return nil, fmt.Errorf("cannot verify dedicated Herdr core ownership; inspect %s", path)
+		}
+		if recorded != nil && *recorded != core {
+			return nil, core.ownershipError(errors.New("the run record and checkout core registration differ"))
+		}
+		return &core, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if recorded != nil {
+		return nil, fmt.Errorf("cannot verify original Herdr core; restore the checkout registration %s", path)
+	}
+
+	core.Session = checkoutSession(root)
+	core.StateHome = os.Getenv("XDG_STATE_HOME")
+	if core.StateHome == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		core.StateHome = filepath.Join(home, ".local", "state")
+	}
+	core.StateHome = resolvedPath(core.StateHome)
+	if !cleanAbsolutePath(core.StateHome) {
+		return nil, errors.New("dedicated Herdr cores require an absolute XDG_STATE_HOME")
+	}
+	socketDirName := fmt.Sprintf("sxf-herdr-%d", os.Getuid())
+	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+	if !filepath.IsAbs(runtimeDir) || len(filepath.Join(runtimeDir, socketDirName, core.Session+".holder.00000000.sock")) > 103 {
+		runtimeDir = "/tmp"
+	}
+	core.Socket = filepath.Join(runtimeDir, socketDirName, core.Session+".sock")
+	if err := core.checkUnclaimedPaths(); err != nil {
+		return nil, core.ownershipError(err)
+	}
+	if err := verifyCoreSocket(core.Socket); err != nil {
+		return nil, core.ownershipError(err)
+	}
+	if err := saveLocalJSON(path, core); err != nil {
+		return nil, err
+	}
+	return &core, nil
+}
+
+func (c checkoutCore) checkUnclaimedPaths() error {
+	for _, target := range []string{c.stateDir(), c.Socket} {
+		if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("cannot reserve existing or inaccessible path %s", target)
+		}
+	}
+	return nil
+}
+
+func verifyCoreSocket(socket string) error {
+	dir := filepath.Dir(socket)
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); !ok || int(stat.Uid) != os.Getuid() || info.Mode().Perm() != 0o700 || !info.IsDir() {
+		return fmt.Errorf("socket directory %s must be private and owned by this user", dir)
+	}
+	endpoint, err := os.Lstat(socket)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if endpoint.Mode()&os.ModeSocket == 0 {
+		return errors.New("the socket path is occupied by another file")
+	}
+	conn, err := net.DialTimeout("unix", socket, time.Second)
+	if err != nil {
+		return errors.New("the socket exists but does not accept connections")
+	}
+	return conn.Close()
+}
+
+func (c checkoutCore) stateID() (string, error) {
+	endpoint, err := os.ReadFile(filepath.Join(c.stateDir(), "core.lock"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if len(endpoint) != 0 && string(endpoint) != c.Socket {
+		return "", errors.New("the Herdr state points to a different socket")
+	}
+	data, err := os.ReadFile(filepath.Join(c.stateDir(), "core.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var identity struct{ ID string }
+	if json.Unmarshal(data, &identity) != nil || !validIdentity(identity.ID) {
+		return "", errors.New("invalid Herdr state identity")
+	}
+	return identity.ID, nil
+}
+
+func (c checkoutCore) ownershipError(err error) error {
+	return fmt.Errorf("cannot verify or start dedicated Herdr core %s: %w; inspect %s and %s before retrying", c.Session, err, c.Socket, c.stateDir())
+}

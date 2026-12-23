@@ -56,15 +56,27 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		return err
 	}
 	record := records.requested
+	dedicated, err := dedicatedCoreConfigured(root)
+	if err != nil {
+		return err
+	}
 	if inv.RefreshAccess && record == nil {
 		return fmt.Errorf("--refresh-access requires a local run record for %s #%s", inv.Kind, inv.Issue)
 	}
 	if record == nil && inv.Resume && inv.Phase == "" {
+		if dedicated {
+			return missingRunRecord(inv)
+		}
 		return records.checkAgents(ctx, hc, root, inv)
 	}
 	recordedResume := inv.Resume && record != nil
 	if recordedResume && record.Version != version {
 		return fmt.Errorf("run requires sxf version %s; this executable is %s", record.Version, version)
+	}
+	var recordedCore *checkoutCore
+	if recordedResume {
+		recordedCore = record.HerdrCore
+		dedicated = recordedCore != nil
 	}
 	config := filepath.Join(root, ".sxf/config", inv.Kind+".md")
 	source, err := os.ReadFile(config)
@@ -99,6 +111,14 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 			return unnamedPhase(err, config)
 		}
 	}
+	var core *checkoutCore
+	if dedicated {
+		core, err = selectCheckoutCore(ctx, root, recordedCore, scope.names)
+		if err != nil {
+			return stoppedBeforeAgents(ctx, inv.Issue, err)
+		}
+		hc = core.client(scope.names)
+	}
 	if err := records.checkAgents(ctx, hc, root, inv); err != nil {
 		return stoppedBeforeAgents(ctx, inv.Issue, err)
 	}
@@ -111,6 +131,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 	run.Executable = selected
 	run.EnvNames = scope.names
 	run.AccessFolders = scope.folders
+	run.HerdrCore = core
 
 	if recordedResume {
 		if run.Branch != record.Branch {
@@ -129,6 +150,10 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		return err
 	}
 	out.say("run #%s: branch %s, worktree %s, base ref %s", inv.Issue, run.Branch, run.Worktree, run.BaseRef)
+	if core != nil {
+		out.say("run #%s: dedicated Herdr core %s (%s)", inv.Issue, core.Session, core.Socket)
+		out.say("run #%s: inspect with %s", inv.Issue, core.command("ls", "--all"))
+	}
 	if len(run.EnvNames) > 0 {
 		out.say("run #%s: environment passes %s", inv.Issue, strings.Join(run.EnvNames, ", "))
 	} else if inv.RefreshAccess {
@@ -143,6 +168,9 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		out.say("phase %s: %s", p.Name, strings.Join(settings, ", "))
 	}
 	supervisor := newPhaseSupervisor(hc, out, pause)
+	if core != nil {
+		supervisor.parentTerminal = ""
+	}
 	var previousRunID, previousAttempt string
 	if record != nil {
 		previousRunID, previousAttempt = record.RunID, record.Attempt
@@ -152,7 +180,7 @@ func runCommand(ctx context.Context, inv invocation, hc hcClient, out *terminalO
 		if err != nil {
 			return err
 		}
-		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version}
+		record = &runRecord{Schema: 1, Checkout: root, Kind: inv.Kind, Issue: inv.Issue, Branch: run.Branch, RunID: id, Version: version, HerdrCore: core}
 	}
 	run.RunID, run.Attempt, run.RecordedPhase = record.RunID, record.Attempt, record.Phase.Name
 	supervisor.beforeLaunch = func(p phase, labels map[string]string) error {

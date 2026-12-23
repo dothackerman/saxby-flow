@@ -72,7 +72,7 @@ func (scope *accessScope) readFile(path string, local bool, out *terminalOutput,
 		}
 		if accessHeader(line) {
 			section = line
-			if section != "[variables]" && section != "[folders]" && (!local || section != "[declined]") {
+			if section != "[variables]" && section != "[folders]" && (!local || (section != "[declined]" && section != "[herdr]")) {
 				problems = append(problems, fmt.Errorf("line %d: unknown section %q", i+1, line))
 			}
 			continue

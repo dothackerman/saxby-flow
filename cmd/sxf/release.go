@@ -161,6 +161,7 @@ func selectRelease(args []string) (string, error) {
 	}
 	inv, parseErr := parseArgs(args)
 	var records issueRunRecords
+	var dedicated bool
 	if parseErr == nil {
 		root, err = filepath.EvalSymlinks(root)
 		if err != nil {
@@ -173,6 +174,13 @@ func selectRelease(args []string) (string, error) {
 		records, err = loadIssueRunRecords(root, inv)
 		if err != nil {
 			return "", err
+		}
+		dedicated, err = dedicatedCoreConfigured(root)
+		if err != nil {
+			return "", err
+		}
+		if inv.Resume && records.requested != nil {
+			dedicated = records.requested.HerdrCore != nil
 		}
 		if record := records.requested; inv.Resume && record != nil && record.Version != pin {
 			if !selectedRunLock.inherited {
@@ -220,8 +228,10 @@ func selectRelease(args []string) (string, error) {
 		}
 	}
 	if selectedRunLock != nil {
-		if err := records.checkAgents(context.Background(), newHCClient(), root, inv); err != nil {
-			return "", err
+		if !dedicated {
+			if err := records.checkAgents(context.Background(), newHCClient(), root, inv); err != nil {
+				return "", err
+			}
 		}
 		if err := selectedRunLock.handoff(inv.Resume); err != nil {
 			return "", err

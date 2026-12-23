@@ -84,7 +84,7 @@ func (s phaseSupervisor) runPhase(ctx context.Context, run runInfo, p phase, add
 			return err
 		}
 	}
-	s.output.say("phase %s: lead agent %s. Open it with hc attach %s", p.Name, address, address)
+	s.output.say("phase %s: lead agent %s. Open it with %s", p.Name, address, run.HerdrCore.command("attach", address))
 	if fresh {
 		s.announce(ctx, run, p, address)
 	} else if err := s.continueAgents(ctx, run, p.Name, address); err != nil {
@@ -143,7 +143,7 @@ func (s phaseSupervisor) start(ctx context.Context, p phase, run runInfo) (strin
 			return "", &phaseStop{reason: leadPreparationFailed, cause: err}
 		}
 	}
-	address, err := s.startTerminal(ctx, launch{name: name, cwd: run.Worktree, labels: labels, command: command})
+	address, err := s.startTerminal(ctx, launch{name: name, cwd: run.Worktree, labels: labels, command: command, noParent: run.HerdrCore != nil})
 	if err != nil {
 		return "", &phaseStop{reason: leadLaunchFailed, cause: err}
 	}
