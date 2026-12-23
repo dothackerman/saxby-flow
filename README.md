@@ -135,7 +135,9 @@ sxf adds no sandbox for Pi. If you use a devcontainer or a Pi sandbox extension,
 
 ## What a phase does
 
-Run `sxf agent --help` to see the commands available to your agent. Only the lead can see configured roles and use one to start a sub-agent, as in `sxf agent start --role reviewer "Review the changes"`. For Pi, configure a role and use `--role`. For Claude Code or Codex, a lead can also start a sub-agent by supplying both `--model` and `--effort`. A first-level sub-agent must supply both flags to start a second-level sub-agent.
+Run `sxf agent --help` to see the commands available to your agent. Only the lead can see configured roles and use one to start a sub-agent, as in `sxf agent start --role reviewer "Review the changes"`. A role uses its configured harness, provider, model, and effort. A Pi lead can use a role to switch harness or provider.
+
+Without a role, supply both `--model` and `--effort`. When the agent starting the sub-agent runs in Pi, the sub-agent inherits that agent's Pi harness and provider, including after revival. Pass the exact Pi model ID, including any colons, and the desired thinking level. For example, a Pi agent using GitHub Copilot can run `sxf agent start --model mai-code-2-flash --effort medium "Review the changes"`. For Claude Code and Codex callers, sxf selects the harness from the model name using the same rules as [phase configuration](#choose-a-model).
 
 Tasks, reports, follow-ups and messages each accept up to 32,768 UTF-8 bytes. For a launch, `--name` and `--cwd` set the sub-agent's name and working folder. `--stdin` reads the text from standard input. Put `--` before a message that looks like an option, as in `sxf agent done -- --stdin`.
 

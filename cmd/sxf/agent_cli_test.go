@@ -236,7 +236,7 @@ func TestAgentStartHelpMatchesDelegationAtEachDepth(t *testing.T) {
 			}
 			break
 		}
-		for _, want := range []string{"usage: sxf agent start", "--model MODEL --effort EFFORT", "--name NAME", "--cwd DIRECTORY", "--stdin"} {
+		for _, want := range []string{"usage: sxf agent start", "--model MODEL --effort EFFORT", "--name NAME", "--cwd DIRECTORY", "--stdin", "inherit the calling agent's Pi harness and provider"} {
 			if !strings.Contains(help, want) {
 				t.Errorf("%s: start help missing %q: %q", tc.caller, want, help)
 			}

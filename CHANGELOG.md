@@ -6,6 +6,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Pi agents that delegate with `--model` and `--effort` pass the requested model ID and thinking level to Pi using their own provider, including after revival. ([#119](https://github.com/dothackerman/saxby-flow/issues/119))
 - Continue messages tell leads to report the phase outcome and sub-agents to report to their parent. ([#115](https://github.com/dothackerman/saxby-flow/issues/115))
 
 ## [0.4.2] - 2026-12-18

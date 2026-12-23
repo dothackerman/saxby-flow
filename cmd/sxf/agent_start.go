@@ -23,6 +23,38 @@ func canUseRoles(depth int) bool {
 	return depth == 0
 }
 
+func explicitDelegationModel(parent terminal, name, effort string, piLead bool) (model, error) {
+	if name == "" || effort == "" {
+		return model{}, errors.New("supply both --model and --effort")
+	}
+	command := recordedHarnessCommand(parent.Argv)
+	piCommand := len(command) > 0 && filepath.Base(command[0]) == "pi"
+	transcript := parent.Labels[labelTranscript]
+	piTranscript := strings.HasPrefix(transcript, piTranscriptPrefix)
+	directPi := len(parent.Argv) > 0 && filepath.Base(parent.Argv[0]) == "pi"
+	if !piCommand && (piLead || piTranscript || directPi) || piCommand && transcript != "" && !piTranscript {
+		return model{}, errors.New("cannot inherit Pi provider: the recorded Pi launch is missing or conflicts with the parent harness information")
+	}
+	if piCommand {
+		provider, err := recordedPiProvider(command)
+		if err != nil {
+			return model{}, err
+		}
+		m := model{Harness: "pi", Provider: provider, Name: name, Effort: effort}
+		if !m.validRecorded() {
+			return model{}, errors.New("supply a valid Pi model ID and thinking level using separate --model and --effort flags")
+		}
+		return m, nil
+	}
+	if parent.Labels[labelLead] != "true" && len(command) == 0 && !strings.HasPrefix(transcript, claudeTranscriptPrefix) && !strings.HasPrefix(transcript, codexTranscriptPrefix) {
+		return model{}, errors.New("cannot identify the parent harness from the recorded launch or transcript")
+	}
+	if !validModel.MatchString(name + ":" + effort) {
+		return model{}, errors.New("supply both --model and --effort")
+	}
+	return legacyModel(name, effort), nil
+}
+
 func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 	ctx := context.Background()
 	parent, record, depth, _, err := resolveCaller(ctx, hc)
@@ -100,10 +132,10 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 			return fmt.Errorf("unknown role %q", roleName)
 		}
 	} else {
-		if !validModel.MatchString(modelName + ":" + effort) {
-			return errors.New("supply both --model and --effort")
+		m, err = explicitDelegationModel(parent, modelName, effort, depth == 0 && record.Phase.Lead.Harness == "pi")
+		if err != nil {
+			return err
 		}
-		m = legacyModel(modelName, effort)
 	}
 	if name != "" && !agentNamePattern.MatchString(name) {
 		return errors.New("name must contain 1–32 lowercase letters, digits, hyphens or underscores")

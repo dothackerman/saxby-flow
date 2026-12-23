@@ -143,16 +143,48 @@ func isResumedCodex(command []string) bool {
 	return len(command) > 1 && command[1] == "resume"
 }
 
+func recordedHarnessCommand(argv []string) []string {
+	separator := slices.Index(argv, "--")
+	if separator < 2 || argv[1] != "agent-env" || separator == len(argv)-1 {
+		return nil
+	}
+	return argv[separator+1:]
+}
+
+func recordedPiProvider(command []string) (string, error) {
+	invalid := errors.New("cannot inherit Pi provider: the recorded launch must contain exactly one valid --provider")
+	flags, ok := recordedOptions(command[1:], harnesses["pi"].options)
+	if !ok {
+		return "", invalid
+	}
+	var provider string
+	for _, flag := range flags {
+		if strings.HasPrefix(flag.value, "--") {
+			return "", invalid
+		}
+		if flag.name != "--provider" {
+			continue
+		}
+		if provider != "" || strings.HasPrefix(flag.value, "-") || !validPiField(flag.value) {
+			return "", invalid
+		}
+		provider = flag.value
+	}
+	if provider == "" {
+		return "", invalid
+	}
+	return provider, nil
+}
+
 func resumeCommand(recorded []string, transcript string) ([]string, error) {
 	if transcript == "" {
 		return nil, errors.New("it has no transcript label")
 	}
 	unknown := errors.New("sxf cannot resume its recorded start command")
-	separator := slices.Index(recorded, "--")
-	if separator < 2 || recorded[1] != "agent-env" || separator == len(recorded)-1 {
+	command := recordedHarnessCommand(recorded)
+	if len(command) == 0 {
 		return nil, unknown
 	}
-	command := recorded[separator+1:]
 	program := filepath.Base(command[0])
 	h, known := harnesses[program]
 	id, ours := strings.CutPrefix(transcript, program+":")
@@ -163,17 +195,28 @@ func resumeCommand(recorded []string, transcript string) ([]string, error) {
 	if !ok {
 		return nil, unknown
 	}
-	kept, ok := keptOptions(rest, h.options)
+	flags, ok := recordedOptions(rest, h.options)
 	if !ok {
 		return nil, unknown
 	}
-	return slices.Concat(recorded[:separator+1], head, kept), nil
+	resumed := slices.Concat(recorded[:len(recorded)-len(command)], head)
+	for _, flag := range flags {
+		if h.options[flag.name].keep {
+			resumed = append(resumed, flag.args...)
+		}
+	}
+	return resumed, nil
 }
 
-func keptOptions(args []string, options map[string]option) ([]string, bool) {
-	var kept []string
+type recordedOption struct {
+	name, value string
+	args        []string
+}
+
+func recordedOptions(args []string, options map[string]option) ([]recordedOption, bool) {
+	var flags []recordedOption
 	for i := 0; i < len(args); i++ {
-		name, _, joined := strings.Cut(args[i], "=")
+		name, value, joined := strings.Cut(args[i], "=")
 		o, known := options[name]
 		if !known {
 			if strings.HasPrefix(args[i], "-") || i != len(args)-1 {
@@ -188,12 +231,13 @@ func keptOptions(args []string, options map[string]option) ([]string, bool) {
 		if i+words > len(args) {
 			return nil, false
 		}
-		if o.keep {
-			kept = append(kept, args[i:i+words]...)
+		if words == 2 {
+			value = args[i+1]
 		}
+		flags = append(flags, recordedOption{name: name, value: value, args: args[i : i+words]})
 		i += words - 1
 	}
-	return kept, true
+	return flags, true
 }
 
 func namedSessionCommand(command []string, transcriptID, name string) []string {
