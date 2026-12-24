@@ -703,7 +703,7 @@ esac
 				t.Fatalf("launches: %q", launches)
 			}
 			for i, program := range []string{"claude", "codex"} {
-				want := slices.Concat([]string{selected, "agent-env"}, tc.names, []string{"--writable", filepath.Join(root, ".git"), "--writable", root + "-worktrees/7", "--", program})
+				want := slices.Concat([]string{selected, "agent-env"}, tc.names, []string{"--github", "https://github.com/owner/repo", "--github-worktree", worktree, "--writable", filepath.Join(root, ".git"), "--writable", root + "-worktrees/7", "--", program})
 				got := hc.runCommands()[i]
 				if len(got) < len(want) || !slices.Equal(got[:len(want)], want) || !filepath.IsAbs(got[0]) {
 					t.Fatalf("lead argv: %q, want prefix %q", got, want)

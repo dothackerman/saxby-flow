@@ -308,41 +308,60 @@ func linkedGitDirs(ctx context.Context, env []string) (common, gitDir string, ok
 	return common, gitDir, ok && err == nil && relative != "." && filepath.IsLocal(relative)
 }
 
+type agentLaunchOptions struct {
+	names, roots []string
+	github       githubPreflight
+}
+
+func parseAgentLaunchOptions(args []string) (agentLaunchOptions, error) {
+	var options agentLaunchOptions
+	for i := 0; i < len(args); i++ {
+		name := args[i]
+		switch name {
+		case "--github", "--github-worktree", "--writable":
+			if i+1 >= len(args) {
+				return options, fmt.Errorf("agent-env: %s requires a value", name)
+			}
+			i++
+			switch name {
+			case "--github":
+				options.github.repo = args[i]
+			case "--github-worktree":
+				options.github.worktree = args[i]
+			case "--writable":
+				options.roots = append(options.roots, args[i])
+			}
+		default:
+			if !envName.MatchString(name) {
+				return options, fmt.Errorf("agent-env: argument %d: expected a name", i+1)
+			}
+			options.names = append(options.names, name)
+		}
+	}
+	return options, nil
+}
+
 func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 	separator := slices.Index(args, "--")
 	if separator < 0 || separator == len(args)-1 {
 		return errors.New("usage: sxf agent-env [NAME | --writable FOLDER]… -- program [args…]")
 	}
-	var names []string
-	roots := []string{}
-	for i := 0; i < separator; i++ {
-		name := args[i]
-		if name == "--writable" {
-			if i+1 >= separator {
-				return fmt.Errorf("agent-env: %s requires a value", name)
-			}
-			i++
-			roots = append(roots, args[i])
-			continue
-		}
-		if !envName.MatchString(name) {
-			return fmt.Errorf("agent-env: argument %d: expected a name", i+1)
-		}
-		names = append(names, name)
+	options, err := parseAgentLaunchOptions(args[:separator])
+	if err != nil {
+		return err
 	}
 	command := args[separator+1:]
 	path, err := exec.LookPath(command[0])
 	if err != nil && !errors.Is(err, exec.ErrDot) {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
-	defer cancel()
-	env := agentCoreEnvironment(agentEnvironment(os.Environ(), names))
+	env := agentCoreEnvironment(agentEnvironment(os.Environ(), options.names))
 	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(executable)
+	binDir := filepath.Dir(executable)
+	dir := binDir
 	for i, entry := range env {
 		if path, ok := strings.CutPrefix(entry, "PATH="); ok {
 			if path != dir && !strings.HasPrefix(path, dir+":") {
@@ -356,6 +375,24 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 		env = append(env, "PATH="+dir)
 	}
 	address := os.Getenv("HC_TERMINAL_ID")
+	auth := options.github.checkAuthentication(env, binDir)
+	if auth.warning != nil {
+		out.plainError(auth.warning)
+	}
+	if err := auth.failure; err != nil {
+		if address == "" {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
+		defer cancel()
+		if labelErr := hc.label(ctx, address, map[string]string{labelStartupFailure: err.Error()}); labelErr != nil {
+			return errors.Join(err, errors.New("could not report the startup failure to the supervisor"))
+		}
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
+	defer cancel()
+	roots := options.roots
 	if isCodex(command) {
 		if common, gitDir, ok := linkedGitDirs(ctx, env); ok && codexRoots(roots).resolvesTo(common) {
 			roots = append(roots, gitDir)

@@ -48,6 +48,11 @@ func (s phaseSupervisor) awaitReady(ctx context.Context, address string) error {
 	case err != nil:
 		return err
 	case result.Reason == "exit":
+		if term, err := s.hc.get(ctx, address); err == nil {
+			if failure := term.Labels[labelStartupFailure]; failure != "" {
+				return fmt.Errorf("%w: %s", errRevivedExited, failure)
+			}
+		}
 		if result.Signal != nil {
 			return fmt.Errorf("%w on signal %d", errRevivedExited, *result.Signal)
 		}

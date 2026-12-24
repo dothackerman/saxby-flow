@@ -27,6 +27,7 @@ var instructions = template.Must(template.ParseFS(instructionFiles, "instruction
 func (run runInfo) agentCommand(m model, roots []string) []string {
 	args := []string{run.Executable, "agent-env"}
 	args = append(args, run.EnvNames...)
+	args = append(args, (githubPreflight{repo: run.Repo.URL, worktree: run.Worktree}).args()...)
 	for _, root := range append(roots, run.AccessFolders...) {
 		args = append(args, "--writable", root)
 	}

@@ -16,16 +16,17 @@ import (
 )
 
 const (
-	labelSpace       = "herdr.space"
-	labelIssue       = "issue"
-	labelPhase       = "phase"
-	labelWhere       = "where"
-	labelLead        = "lead"
-	labelVerdict     = "verdict"
-	labelInterrupted = "interrupted"
-	labelTranscript  = "transcript"
-	labelRunID       = "sxf-run"
-	labelAttempt     = "sxf-attempt"
+	labelSpace          = "herdr.space"
+	labelIssue          = "issue"
+	labelPhase          = "phase"
+	labelWhere          = "where"
+	labelLead           = "lead"
+	labelVerdict        = "verdict"
+	labelStartupFailure = "sxf-startup-failure"
+	labelInterrupted    = "interrupted"
+	labelTranscript     = "transcript"
+	labelRunID          = "sxf-run"
+	labelAttempt        = "sxf-attempt"
 )
 
 const (

@@ -53,6 +53,9 @@ func (t terminal) confirmedAgentFailure() string {
 	if t.removed() || t.cancelledAssignment() || t.hasCurrentReport() {
 		return ""
 	}
+	if failure := t.Labels[labelStartupFailure]; failure != "" {
+		return failure
+	}
 	if t.State == "live" && t.Status.State == "error" {
 		return "harness reported an error (" + t.humanWaitDetail() + ")"
 	}
