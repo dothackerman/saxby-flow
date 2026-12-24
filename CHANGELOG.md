@@ -10,7 +10,11 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 - With Herdr 0.1.23 or later, set `core = dedicated` under `[herdr]` in `.sxf/config/access.local` for new ticket and spec runs only. They share one persistent core per starting checkout. ([#124](https://github.com/dothackerman/saxby-flow/issues/124))
 - New runs refresh an idle dedicated core with permitted shell values. If it may be busy, Saxby reuses its environment with a warning. After a crash, new terminals may receive current values. ([#126](https://github.com/dothackerman/saxby-flow/issues/126))
-- Use [`--resume <phase> --refresh-access`](README.md#refresh-agent-access) to reread access settings. The recorded release must support the flag. On a dedicated core this also refreshes permitted shell values or stops if Saxby cannot confirm the core is free. For a token rotation, exit the stopped runs' agents and refresh once. Restart the other phases by name. ([#120](https://github.com/dothackerman/saxby-flow/issues/120))
+- Use [`--resume <phase> --refresh-access`](docs/resume.md#refresh-agent-access) to reread access settings. The recorded release must support the flag. On a dedicated core this also refreshes permitted shell values or stops if Saxby cannot confirm the core is free. For a token rotation, exit the stopped runs' agents and refresh once. Restart the other phases by name. ([#120](https://github.com/dothackerman/saxby-flow/issues/120))
+
+### Changed
+
+- saxby-flow now uses the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Section 2 excludes Anthropic and its affiliates. Earlier MIT releases and third-party material keep their original terms.
 
 ### Fixed
 
