@@ -335,8 +335,8 @@ printf '%s/%s' "${ORIGINAL_SCOPE-unset}" "${SECOND_SCOPE-unset}"
 	r.extra = append(r.extra, "ORIGINAL_SCOPE=first", "SECOND_SCOPE=second")
 	for i, command := range commands {
 		want := []string{"first/unset", "unset/second"}[i%2]
-		out, err := r.invoke(r.worktree, command[0], command[1:]...)
-		if err != nil || out != want {
+		out, err := r.command(r.worktree, command[0], command[1:]...).Output()
+		if err != nil || string(out) != want {
 			t.Errorf("agent %d observed %q, want %q: %v", i+1, out, want, err)
 		}
 	}

@@ -316,7 +316,7 @@ printf '%s\n' "$ORIGINAL_SCOPE" "$@"
 				launch := exec.Command(sub[0], sub[1:]...)
 				launch.Dir = ticket
 				launch.Env = []string{"PATH=" + r.bin + ":" + os.Getenv("PATH"), "ORIGINAL_SCOPE=" + parent}
-				out, err := launch.CombinedOutput()
+				out, err := launch.Output()
 				if err != nil || !strings.HasPrefix(string(out), parent+"\n") || !strings.Contains(string(out), shared) || !strings.Contains(string(out), local) || strings.Contains(string(out), changed) {
 					t.Fatalf("Codex launched by %s: %s %v", parent, out, err)
 				}
