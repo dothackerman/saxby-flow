@@ -4,6 +4,8 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+## [0.4.3] - 2026-12-24
+
 **Upgrading with an interrupted run?** Keep `.sxf/runs/` in the starting checkout. Both forms of resume use the recorded release. For older records without a core ID, select the original Herdr core in your shell and check `hc ls --all` for a terminal from the recorded phase attempt. If you cannot identify the core, finish manually or restart a phase from a fresh checkout using the pushed branch.
 
 ### Added
