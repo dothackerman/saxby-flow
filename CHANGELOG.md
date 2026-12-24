@@ -14,7 +14,7 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ### Fixed
 
-- Detect confirmed GitHub CLI and Git authentication failures in the agent terminal before model work begins. Runs continue when network or authentication checks are inconclusive. Git read access is checked separately from the GitHub CLI. ([#127](https://github.com/dothackerman/saxby-flow/issues/127))
+- Agents stop before model work begins if the GitHub CLI reports an authentication failure or a Git remote rejects credentials over HTTPS or HTTP. Agent startup skips SSH authentication so a key that needs a passphrase does not block the agent. ([#127](https://github.com/dothackerman/saxby-flow/issues/127))
 - Delegation, reporting, interruption, revival and printed recovery commands use the original Herdr core even when you resume from another shell. ([#125](https://github.com/dothackerman/saxby-flow/issues/125))
 - Pi agents that delegate with `--model` and `--effort` pass the requested model ID and thinking level to Pi using their own provider, including after revival. ([#119](https://github.com/dothackerman/saxby-flow/issues/119))
 - Continue messages tell leads to report the phase outcome and sub-agents to report to their parent. ([#115](https://github.com/dothackerman/saxby-flow/issues/115))

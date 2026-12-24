@@ -208,9 +208,14 @@ At the start of a new run, sxf reads both files from the starting checkout and p
 
 Claude Code, Codex, and Pi use their normal login files. Pi stores its login under its configuration directory in `HOME` by default. To pass a provider API key or `PI_CODING_AGENT_DIR` to Pi, list the variable name under `[variables]` as described above. sxf filters out login variables such as `ANTHROPIC_API_KEY` unless you list them. Review `access` before a run in a cloned repository, and review changes to it in pull requests. A listed name can bring back behavior that the allow list avoids. For example, `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` stops Claude Code from reporting status to herdr. sxf checks only the syntax of a name.
 
-Before starting a GitHub workflow agent, sxf checks GitHub CLI access to the run repository and Git read access through the run worktree's `origin`. Both checks use the terminal's filtered environment. A confirmed authentication failure stops the agent and identifies the tool and target. Fix the credentials, then restart the failed phase by name or start a replacement sub-agent.
+Before starting a GitHub workflow agent, sxf checks GitHub CLI access to the run repository. It uses the agent terminal's filtered environment and does not prompt for credentials. A confirmed authentication failure stops the agent and identifies the tool and target. Fix the credentials, then restart the failed phase by name or start a replacement sub-agent.
 
-sxf reads the origin URL from the run worktree, then checks Git access outside the repository. This keeps repository-local credential helpers from running before the harness starts. If the URL is rewritten, the repository supplies its own authentication settings, or sxf cannot isolate the check, Git access remains unconfirmed and the agent starts. Network failures and unsupported authentication methods also leave the result inconclusive. A successful Git read establishes read access only.
+The Git check depends on the run worktree's `origin`.
+
+- **HTTPS or HTTP.** sxf checks read access outside the repository so repository-local credential helpers cannot run during the check. If Git reports that the remote rejected a credential, sxf stops startup. A successful read does not establish permission to push.
+- **SSH.** sxf skips the SSH connection during agent startup. The check cannot ask for a key passphrase, so it cannot distinguish a locked key from a rejected key. The GitHub CLI check still applies.
+
+The agent can start with Git access unconfirmed if a credential helper needs a prompt, the URL is rewritten, authentication settings differ outside the repository, or the network is unavailable.
 
 A missing variable can first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name and start a new run or [restart a phase with `--refresh-access`](#refresh-agent-access). The variable must be present in the environment that herdr gives the agent terminal.
 

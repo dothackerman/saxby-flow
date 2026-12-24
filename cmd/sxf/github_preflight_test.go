@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,42 +23,31 @@ func TestAgentLaunchGitHubAuthentication(t *testing.T) {
 	const ghUnauthorized = "printf 'HTTP/2 401 Unauthorized\\r\\n'\necho 'gh: Bad credentials (HTTP 401)' >&2\nexit 1\n"
 	const ghSuccess = "printf 'HTTP/2 200 OK\\r\\n'\n"
 	const ghMissingLogin = "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 4\n"
-	const gitRejection = "echo 'git@worktree.example.test: Permission denied (publickey).' >&2\nexit 128\n"
 	put(t, filepath.Join(worktree, "model"), "#!/bin/sh\necho "+modelMarker+"\n", 0o755)
 	put(t, filepath.Join(amb, "gh"), "#!/bin/sh\n"+ghSuccess, 0o755)
 	gitTest(t, worktree, "init", "-q")
-	gitTest(t, worktree, "remote", "add", "origin", "git@worktree.example.test:owner/repo.git")
+	const sshOrigin = "git@worktree.example.test:owner/repo.git"
 	for _, tc := range []struct {
-		name, gh, git, blockedBy       string
-		allowToken, noGitHub, localSSH bool
+		name, gh, origin, blockedBy string
+		allowToken, noGitHub        bool
 	}{
 		{name: "GitHub CLI rejection", gh: ghUnauthorized, blockedBy: "GitHub CLI authentication failed for enterprise.example.test/owner/repo"},
 		{name: "missing login", gh: ghMissingLogin, blockedBy: "gh auth login --hostname enterprise.example.test"},
-		{name: "Git rejection", gh: ghSuccess, git: gitRejection, blockedBy: "git authentication failed for origin (worktree.example.test/owner/repo.git)"},
-		{name: "repository SSH settings", gh: ghSuccess, git: gitRejection, localSSH: true},
-		{name: "saved login", gh: ghSuccess},
+		{name: "SSH key may need a passphrase", gh: ghSuccess},
+		{name: "explicit SSH URL", gh: ghSuccess, origin: "ssh://git@worktree.example.test/owner/repo.git"},
 		{name: "filtered token", gh: "if [ -z \"$PRIVATE_CREDENTIAL\" ]; then \n" + ghUnauthorized + "fi\n", blockedBy: "GitHub CLI authentication failed"},
 		{name: "allowed token", gh: "if [ -z \"$PRIVATE_CREDENTIAL\" ]; then \n" + ghUnauthorized + "fi\n", allowToken: true},
-		{name: "inconclusive", gh: "echo 'received HTTP 401 while connecting to proxy' >&2\nexit 1\n", git: "echo 'connection refused' >&2\nexit 128\n"},
-		{name: "unrelated launch", gh: ghUnauthorized, git: gitRejection, noGitHub: true},
+		{name: "inconclusive", gh: "echo 'received HTTP 401 while connecting to proxy' >&2\nexit 1\n"},
+		{name: "unrelated launch", gh: ghUnauthorized, noGitHub: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.localSSH {
-				gitTest(t, worktree, "config", "--local", "core.sshCommand", "ssh -o IdentitiesOnly=yes")
-				defer gitTest(t, worktree, "config", "--local", "--unset", "core.sshCommand")
-			}
+			sshCalled := filepath.Join(t.TempDir(), "ssh-called")
+			put(t, filepath.Join(dir, "ssh"), "#!/bin/sh\ntouch "+quoteArg(sshCalled)+"\necho 'git@worktree.example.test: Permission denied (publickey).' >&2\nexit 255\n", 0o755)
+			gitTest(t, worktree, "config", "remote.origin.url", cmp.Or(tc.origin, sshOrigin))
 			put(t, filepath.Join(dir, "gh"), `#!/bin/sh
 test "$*" = 'api --hostname enterprise.example.test --include repos/owner/repo' || exit 1
 test "$GH_PROMPT_DISABLED" = 1 || exit 1
 `+tc.gh, 0o755)
-			put(t, filepath.Join(dir, "ssh"), `#!/bin/sh
-test "$GIT_ASKPASS $GIT_TERMINAL_PROMPT $SSH_ASKPASS_REQUIRE" = 'false 0 never' || exit 1
-git rev-parse --git-dir >/dev/null 2>&1 && exit 1
-case "$*" in
-  *git@worktree.example.test*owner/repo.git*) ;;
-  *) exit 1 ;;
-esac
-`+tc.git, 0o755)
 			args := []string{"agent-env"}
 			if tc.allowToken {
 				args = append(args, "PRIVATE_CREDENTIAL")
@@ -78,6 +68,9 @@ esac
 			}
 			if strings.Contains(string(out), "fixture-secret") {
 				t.Fatal("startup output contained the credential")
+			}
+			if _, err := os.Stat(sshCalled); !os.IsNotExist(err) {
+				t.Fatal("startup attempted SSH without an interactive terminal")
 			}
 		})
 	}
@@ -133,20 +126,21 @@ func TestAgentGitPreflight(t *testing.T) {
 	model := filepath.Join(dir, "model")
 	put(t, model, "#!/bin/sh\necho MODEL_STARTED\n", 0o755)
 	for _, tc := range []struct {
-		name, source       string
-		accept, wantLookup bool
+		name, source                                     string
+		accept, wantLookup, wantCredentials, wantFailure bool
 	}{
 		{name: "shared repository helper", source: "repository"},
 		{name: "agent configuration override", source: "override"},
-		{name: "user credentials rejected", wantLookup: true},
-		{name: "user credentials accepted", accept: true, wantLookup: true},
+		{name: "user credentials rejected", wantLookup: true, wantCredentials: true, wantFailure: true},
+		{name: "user credentials accepted", accept: true, wantLookup: true, wantCredentials: true},
+		{name: "user helper needs a prompt", source: "interactive", wantLookup: true},
 		{name: "rewritten destination", source: "rewrite"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var authenticated atomic.Bool
+			var receivedCredentials atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if user, password, ok := r.BasicAuth(); ok && user == "fixture-user" && password == "fixture-secret" {
-					authenticated.Store(true)
+					receivedCredentials.Store(true)
 					if tc.accept {
 						w.Header().Set("Content-Type", "text/plain")
 						if strings.HasSuffix(r.URL.Path, "/HEAD") {
@@ -166,17 +160,19 @@ func TestAgentGitPreflight(t *testing.T) {
 			gitTest(t, home, "init", "-q")
 			operations := filepath.Join(home, "credential-operations")
 			helper := filepath.Join(home, "credential-helper")
-			put(t, helper, `#!/bin/sh
-printf '%s\n' "$1" >> `+quoteArg(operations)+`
-git rev-parse --git-dir >/dev/null 2>&1 && exit 1
-printf 'username=fixture-user\npassword=fixture-secret\n'
-`, 0o755)
 			cmd := exec.CommandContext(t.Context(), binary, "agent-env", "GIT_CONFIG_GLOBAL", "--github", "https://github.com/owner/repo", "--github-worktree", worktree, "--", model)
-			cmd.Dir = worktree
+			cmd.Dir = dir
 			cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + home, "XDG_CONFIG_HOME=" + home}
 			config := filepath.Join(home, ".gitconfig")
+			var prompt string
 			switch tc.source {
+			case "interactive":
+				prompt = `if test "$GIT_TERMINAL_PROMPT" = 0; then
+  echo "fatal: Authentication failed for 'helper login'" >&2
+  exit 1
+fi`
 			case "repository":
+				cmd.Dir = worktree
 				config = filepath.Join(checkout, ".git", "config")
 			case "override":
 				config = filepath.Join(worktree, "config")
@@ -184,24 +180,32 @@ printf 'username=fixture-user\npassword=fixture-secret\n'
 			case "rewrite":
 				gitTest(t, dir, "config", "--file", config, "url."+server.URL+"/other/.insteadOf", server.URL+"/owner/")
 			}
+			put(t, helper, `#!/bin/sh
+printf '%s\n' "$1" >> `+quoteArg(operations)+`
+git rev-parse --git-dir >/dev/null 2>&1 && exit 1
+test "$GIT_ASKPASS $GIT_TERMINAL_PROMPT $SSH_ASKPASS_REQUIRE" = 'false 0 never' || exit 1
+`+prompt+`
+printf 'username=fixture-user\npassword=fixture-secret\n'
+`, 0o755)
 			gitTest(t, dir, "config", "--file", config, "credential.helper", "!"+quoteArg(helper))
 			defer gitTest(t, dir, "config", "--file", config, "--unset", "credential.helper")
 			out, err := cmd.CombinedOutput()
 			got, readErr := os.ReadFile(operations)
-			if !tc.wantLookup {
-				if !os.IsNotExist(readErr) || err != nil || string(out) != "MODEL_STARTED\n" {
-					t.Fatalf("helper operations = %q, launch = %q, %v, want no lookup and model startup", got, out, err)
+			if tc.wantLookup {
+				if readErr != nil || string(got) != "get\n" {
+					t.Fatalf("credential helper operations = %q, %v, want only get", got, readErr)
 				}
-				return
+			} else if !os.IsNotExist(readErr) {
+				t.Fatalf("credential helper operations = %q, %v, want no lookup", got, readErr)
 			}
-			if !authenticated.Load() || readErr != nil || string(got) != "get\n" {
-				t.Fatalf("credential helper operations = %q, %v, want only get", got, readErr)
+			if receivedCredentials.Load() != tc.wantCredentials {
+				t.Fatalf("server received credentials = %v, want %v", receivedCredentials.Load(), tc.wantCredentials)
 			}
-			if tc.accept {
+			if !tc.wantFailure {
 				if err != nil || string(out) != "MODEL_STARTED\n" {
 					t.Fatalf("launch = %q, %v, want model startup", out, err)
 				}
-			} else if err == nil || !strings.Contains(string(out), "git authentication failed for origin") || strings.Contains(string(out), "MODEL_STARTED") || strings.Contains(string(out), "fixture-secret") {
+			} else if err == nil || !strings.Contains(string(out), "git authentication failed for origin ("+strings.TrimPrefix(server.URL, "http://")+"/owner/repo.git)") || strings.Contains(string(out), "MODEL_STARTED") || strings.Contains(string(out), "fixture-secret") {
 				t.Fatalf("launch = %q, %v, want sanitized Git authentication failure before model startup", out, err)
 			}
 		})
