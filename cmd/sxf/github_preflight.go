@@ -31,6 +31,11 @@ const probeGitCredentials = `!f() {
 
 type githubPreflight struct{ repo, worktree string }
 
+type authenticationResult struct {
+	warning error
+	failure error
+}
+
 func (p githubPreflight) args() []string {
 	if target := githubRepositoryTarget(p.repo); target != "" {
 		return []string{"--github", "https://" + target, "--github-worktree", p.worktree}
@@ -54,10 +59,10 @@ func githubRepositoryTarget(repo string) string {
 	return u.Hostname() + u.Path
 }
 
-func (p githubPreflight) checkAuthentication(env []string, binDir string) error {
+func (p githubPreflight) checkAuthentication(env []string, binDir string) authenticationResult {
 	target := githubRepositoryTarget(p.repo)
 	if target == "" {
-		return nil
+		return authenticationResult{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
@@ -71,10 +76,14 @@ func (p githubPreflight) checkAuthentication(env []string, binDir string) error 
 		unauthorized := len(fields) > 1 && strings.HasPrefix(fields[0], "HTTP/") && fields[1] == "401"
 		missingLogin := strings.HasPrefix(string(exit.Stderr), "To get started with GitHub CLI, please run:  gh auth login\n")
 		if unauthorized || missingLogin {
-			return fmt.Errorf("GitHub CLI authentication failed for %s. Sign in with gh auth login --hostname %s or correct the agent's credentials", target, host)
+			return authenticationResult{failure: fmt.Errorf("GitHub CLI authentication failed for %s. Sign in with gh auth login --hostname %s or correct the agent's credentials", target, host)}
 		}
 	}
-	return p.checkGitHTTP(ctx, env, binDir)
+	result := p.checkGit(ctx, env, binDir)
+	if err != nil && result.failure == nil {
+		result.warning = errors.Join(errors.New("warning: GitHub CLI access is unconfirmed"), result.warning)
+	}
+	return result
 }
 
 func gitConfigOverridden(env []string) bool {
@@ -89,9 +98,25 @@ func gitConfigOverridden(env []string) bool {
 	return false
 }
 
-func (p githubPreflight) checkGitHTTP(ctx context.Context, env []string, binDir string) error {
+const sshHost = `(?:git@)?[a-zA-Z0-9][a-zA-Z0-9.-]*`
+
+var sshOrigin = regexp.MustCompile(`^(?:ssh://` + sshHost + `(?::[0-9]+)?/|` + sshHost + `:/?)[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$`)
+
+type gitProbe struct {
+	dir, binDir string
+	env         []string
+}
+
+func (p gitProbe) git(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := preflightCommand(ctx, p.env, p.binDir, "git", append([]string{"-c", "credential.interactive=false"}, args...)...)
+	cmd.Dir = p.dir
+	return cmd.Output()
+}
+
+func (p githubPreflight) checkGit(ctx context.Context, env []string, binDir string) authenticationResult {
+	unconfirmed := authenticationResult{warning: errors.New("warning: Git access to origin is unconfirmed")}
 	if p.worktree == "" || gitConfigOverridden(env) {
-		return nil
+		return unconfirmed
 	}
 	worktreeConfig := func(option, key string) ([]byte, error) {
 		cmd := preflightCommand(ctx, env, binDir, "git", "-c", "credential.interactive=false", "config", "--null", option, key)
@@ -100,50 +125,84 @@ func (p githubPreflight) checkGitHTTP(ctx context.Context, env []string, binDir 
 	}
 	remote, err := worktreeConfig("--get-all", "remote.origin.url")
 	if err != nil {
-		return nil
+		return unconfirmed
 	}
 	remoteURL := strings.TrimSuffix(string(remote), "\x00")
 	origin := httpProject(remoteURL)
-	if origin == nil || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" {
-		return nil
+	ssh := sshOrigin.MatchString(remoteURL)
+	if !ssh && (origin == nil || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "") {
+		return unconfirmed
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) || strings.ContainsRune(home, filepath.ListSeparator) {
-		return nil
+		return unconfirmed
 	}
 	dir, err := emptyFolderWithOnlyUserConfigAbove(home)
 	if err != nil {
-		return nil
+		return unconfirmed
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	isolatedEnv := append(slices.Clip(env), "GIT_CEILING_DIRECTORIES="+home)
-	isolatedGit := func(args ...string) ([]byte, error) {
-		cmd := preflightCommand(ctx, isolatedEnv, binDir, "git", append([]string{"-c", "credential.interactive=false"}, args...)...)
-		cmd.Dir = dir
-		return cmd.Output()
+	probe := gitProbe{dir: dir, binDir: binDir, env: append(slices.Clip(env), "GIT_CEILING_DIRECTORIES="+home)}
+	protocolSettings := `credential\.|http\.|core\.askpass$|remote\.origin\.(proxy|proxyauthmethod)$`
+	if ssh {
+		protocolSettings = `ssh\.|core\.sshcommand$`
 	}
-	const transportSettings = `^(credential\.|http\.|core\.askpass$|url\..*\.insteadof$|remote\.origin\.(proxy|proxyauthmethod|uploadpack|vcs)$)`
+	transportSettings := `^(url\..*\.insteadof$|remote\.origin\.(uploadpack|vcs)$|` + protocolSettings + `)`
 	settings, err := worktreeConfig("--get-regexp", transportSettings)
-	if err != nil {
-		return nil
+	if err != nil && !exitCode(err, 1) {
+		return unconfirmed
 	}
-	isolatedSettings, err := isolatedGit("config", "--null", "--get-regexp", transportSettings)
-	if err != nil || !bytes.Equal(isolatedSettings, settings) {
-		return nil
+	isolatedSettings, err := probe.git(ctx, "config", "--null", "--get-regexp", transportSettings)
+	if (err != nil && !exitCode(err, 1)) || !bytes.Equal(isolatedSettings, settings) {
+		return unconfirmed
 	}
-	resolved, err := isolatedGit("ls-remote", "--get-url", "--", remoteURL)
+	resolved, err := probe.git(ctx, "ls-remote", "--get-url", "--", remoteURL)
 	if err != nil || string(resolved) != remoteURL+"\n" {
-		return nil
+		return unconfirmed
 	}
-	_, err = isolatedGit("-c", "credential.helper=", "-c", "credential.helper="+probeGitCredentials,
+	if ssh {
+		return probe.checkSSH(ctx, remoteURL)
+	}
+	return probe.checkHTTP(ctx, remoteURL, origin.Host+origin.Path)
+}
+
+func (p gitProbe) checkHTTP(ctx context.Context, remoteURL, target string) authenticationResult {
+	_, err := p.git(ctx, "-c", "credential.helper=", "-c", "credential.helper="+probeGitCredentials,
 		"ls-remote", "--exit-code", "--", remoteURL, "HEAD")
-	if err == nil || ctx.Err() != nil {
-		return nil
+	if err == nil {
+		return authenticationResult{}
 	}
-	if _, err := os.Stat(filepath.Join(dir, rejectedCredential)); err == nil {
-		return fmt.Errorf("git authentication failed for origin (%s). Correct the Git credentials used by the agent", origin.Host+origin.Path)
+	if _, err := os.Stat(filepath.Join(p.dir, rejectedCredential)); err == nil && ctx.Err() == nil {
+		return authenticationResult{failure: fmt.Errorf("git authentication failed for origin (%s). Correct the Git credentials used by the agent", target)}
 	}
-	return nil
+	return authenticationResult{warning: errors.New("warning: Git access to origin is unconfirmed")}
+}
+
+func (p gitProbe) checkSSH(ctx context.Context, remote string) authenticationResult {
+	unconfirmed := authenticationResult{warning: errors.New("warning: SSH access to origin is unconfirmed. Check the connection and your SSH keys")}
+	for _, entry := range p.env {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT":
+			return unconfirmed
+		}
+	}
+	if _, err := p.git(ctx, "config", "--name-only", "--get-regexp", `^(core\.sshcommand|ssh\.variant)$`); !exitCode(err, 1) {
+		return unconfirmed
+	}
+	askpass := filepath.Join(p.dir, "askpass")
+	if err := os.WriteFile(askpass, []byte("#!/bin/sh\n: > \"$0.requested\"\nexit 1\n"), 0o700); err != nil {
+		return unconfirmed
+	}
+	p.env = append(p.env, "SSH_ASKPASS="+askpass, "SSH_ASKPASS_REQUIRE=force",
+		"GIT_SSH_COMMAND=ssh -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o AddKeysToAgent=no")
+	if _, err := p.git(ctx, "ls-remote", "--exit-code", "--", remote, "HEAD"); err == nil {
+		return authenticationResult{}
+	}
+	if _, err := os.Stat(askpass + ".requested"); err == nil {
+		return authenticationResult{warning: errors.New("warning: SSH requested interaction. Git access to origin is unconfirmed. Check whether your SSH key needs a passphrase")}
+	}
+	return unconfirmed
 }
 
 func preflightEnvironment(env []string) []string {

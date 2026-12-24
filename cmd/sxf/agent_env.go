@@ -375,7 +375,11 @@ func execAgent(args []string, hc hcClient, out *terminalOutput) error {
 		env = append(env, "PATH="+dir)
 	}
 	address := os.Getenv("HC_TERMINAL_ID")
-	if err := options.github.checkAuthentication(env, binDir); err != nil {
+	auth := options.github.checkAuthentication(env, binDir)
+	if auth.warning != nil {
+		out.plainError(auth.warning)
+	}
+	if err := auth.failure; err != nil {
 		if address == "" {
 			return err
 		}

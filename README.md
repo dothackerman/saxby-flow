@@ -213,9 +213,9 @@ Before starting a GitHub workflow agent, sxf checks GitHub CLI access to the run
 The Git check depends on the run worktree's `origin`.
 
 - **HTTPS or HTTP.** sxf checks read access outside the repository so repository-local credential helpers cannot run during the check. If Git reports that the remote rejected a credential, sxf stops startup. A successful read does not establish permission to push.
-- **SSH.** sxf skips the SSH connection during agent startup. The check cannot ask for a key passphrase, so it cannot distinguish a locked key from a rejected key. The GitHub CLI check still applies.
+- **SSH.** sxf checks read access outside the repository. If SSH asks for input, a temporary helper declines the request without saving the prompt or collecting a passphrase. If the read fails, sxf warns in the agent terminal and lets the agent start. A warning about an interaction request can mean that a key needs a passphrase. A public-key denial alone cannot tell sxf whether a key is invalid.
 
-The agent can start with Git access unconfirmed if a credential helper needs a prompt, the URL is rewritten, authentication settings differ outside the repository, or the network is unavailable.
+If sxf cannot confirm access, it prints a warning before the harness starts. This can happen when a credential helper needs a prompt, Git uses a custom SSH command, the URL is rewritten, authentication settings differ outside the repository, or the network is unavailable. Check access to `origin` from the agent terminal. For a locked SSH key, check that the terminal can reach the SSH agent that holds the unlocked key.
 
 A missing variable can first show up as an agent failure, such as a build that needs `GOPRIVATE`. Add the name and start a new run or [restart a phase with `--refresh-access`](#refresh-agent-access). The variable must be present in the environment that herdr gives the agent terminal.
 
