@@ -79,6 +79,7 @@ func TestAgentSSHPreflight(t *testing.T) {
 	put(t, filepath.Join(dir, "bin", "gh"), "#!/bin/sh\nexit 0\n", 0o755)
 	worktree := filepath.Join(dir, "worktree")
 	gitTest(t, dir, "init", "-q", worktree)
+	gitTest(t, worktree, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
 	gitTest(t, worktree, "config", "http.extraHeader", "X-Fixture: HTTP-only")
 	model := filepath.Join(dir, "model")
 	put(t, model, `#!/bin/sh
@@ -86,7 +87,7 @@ test -z "$SSH_ASKPASS$SSH_ASKPASS_REQUIRE$GIT_SSH_COMMAND" || exit 1
 echo MODEL_STARTED
 `, 0o755)
 	const remote = "git@worktree.example.test:owner/repo.git"
-	const success = `printf '00320123456789012345678901234567890123456789 HEAD\n0000'`
+	success := "exec git upload-pack " + quoteArg(worktree)
 	for _, tc := range []struct {
 		name, remote, ssh, warning string
 		customCommand              string
