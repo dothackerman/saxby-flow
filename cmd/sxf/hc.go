@@ -268,6 +268,11 @@ const (
 
 type herdrError struct{ Kind, Message, Hint string }
 
+func (e herdrError) outputUnsettled(address string) bool {
+	hint, _, _ := strings.Cut(e.Hint, ";")
+	return e.Kind == "unavailable" && e.Message == address+" is still starting: its output has not settled" && hint == "nothing was typed"
+}
+
 func reportedHerdrError(err error) herdrError {
 	var result struct{ Error herdrError }
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {

@@ -124,6 +124,55 @@ func TestBuiltAgentStartupTimeoutLeavesAssignmentUnsubmitted(t *testing.T) {
 	}
 }
 
+func TestBuiltAgentRetriesUnsettledAssignment(t *testing.T) {
+	hc, call := agentDeliveryCLI(t)
+	hc.expect(startsIdle("t1"))
+	hc.breaks("hc send", hc.recordedError("send", "t1", "unavailable"))
+	hc.onCall(func(call string) {
+		if strings.HasPrefix(call, "hc send t1 ") {
+			hc.breaks("hc send", nil)
+		}
+	})
+	out, err := call("lead", "start", "--role", "reviewer", "initial task").CombinedOutput()
+	if err != nil {
+		t.Fatalf("start: %s %v", out, err)
+	}
+	checkDeliveryOutput(t, out, "Assignment submitted")
+	if len(hc.runCommands()) != 1 || hc.term("t1").labels[labelTask] != taskSubmitted {
+		t.Fatal("expected the original reviewer to have a submitted assignment")
+	}
+	if sent := hc.sent("t1"); len(sent) != 1 || !strings.HasPrefix(sent[0], "initial task") {
+		t.Fatalf("expected one assignment in t1, got %q", sent)
+	}
+}
+
+func TestUnsettledAssignmentRechecksBeforeRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, address, key, value, want string
+	}{
+		{"child cancelled", "t1", labelStopCascade, "true", "no longer preparing"},
+		{"parent changed", "lead", labelAssignment, "new", "delegating assignment changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hc, _ := delegationFixture(t)
+			hc.expect(startsIdle("t1"))
+			hc.breaks("hc send", hc.recordedError("send", "t1", "unavailable"))
+			hc.onCall(func(call string) {
+				if strings.HasPrefix(call, "hc send t1 ") {
+					hc.breaks("hc send", nil)
+					if err := hc.client().label(t.Context(), tc.address, map[string]string{tc.key: tc.value}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			err := startAgent([]string{"--role", "reviewer", "initial task"}, hc.client(), discardOutput())
+			if err == nil || !strings.Contains(err.Error(), tc.want) || len(hc.sent("t1")) != 0 {
+				t.Fatalf("expected no delivery after %s, got %v, messages %q", tc.name, err, hc.sent("t1"))
+			}
+		})
+	}
+}
+
 func TestBuiltAgentDistinguishesRejectionFromUncertainSubmission(t *testing.T) {
 	for _, tc := range []struct {
 		name, parent     string
@@ -155,7 +204,21 @@ func TestBuiltAgentDistinguishesRejectionFromUncertainSubmission(t *testing.T) {
 			func(hc *fakeHC, child string) {
 				hc.expect(startsIdle(child))
 				hc.breaks("hc send", hc.recordedError("send", child, "unavailable"))
-			}, 1,
+			}, 3,
+		},
+		{
+			"lost retry reply", "lead",
+			[]string{"submission is uncertain", "Do not resend"},
+			[]string{"submission is unconfirmed", "Do not resend"},
+			func(hc *fakeHC, child string) {
+				hc.expect(startsIdle(child))
+				hc.breaks("hc send", hc.recordedError("send", child, "unavailable"))
+				hc.onCall(func(call string) {
+					if strings.HasPrefix(call, "hc send "+child+" ") {
+						hc.breaks("hc send", errors.New("lost send reply"))
+					}
+				})
+			}, 2,
 		},
 		{
 			"lost send reply", "lead",

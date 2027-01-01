@@ -28,7 +28,8 @@ Use `--stdin` for multiline text. Put `--` before text that looks like an option
 
 `sxf agent start` prints the name, then confirms terminal creation, readiness, and assignment submission separately.
 If readiness times out, the command fails before it submits the assignment.
-After a confirmed rejection or an unsubmitted assignment, start a replacement with a new name.
+If Herdr says the terminal output has not settled and confirms it typed nothing, Saxby waits briefly and retries in the same terminal up to twice.
+If the command still reports a rejection or an unsubmitted assignment, start a replacement with a new name.
 If submission is uncertain, inspect the attempt before you repeat the work.
 
 ## Inspect work

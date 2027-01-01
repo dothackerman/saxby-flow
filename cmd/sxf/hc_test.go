@@ -7,6 +7,20 @@ import (
 	"testing"
 )
 
+func TestUnsettledOutputRequiresMessageAndNoInputConfirmation(t *testing.T) {
+	hc := newFakeHC(t)
+	report := reportedHerdrError(hc.recordedError("send", "t1", "unavailable"))
+	if !report.outputUnsettled("t1") || report.outputUnsettled("t2") {
+		t.Fatal("expected a retry only for the terminal Herdr identified")
+	}
+	withoutHint, withoutMessage := report, report
+	withoutHint.Hint = ""
+	withoutMessage.Message = ""
+	if withoutHint.outputUnsettled("t1") || withoutMessage.outputUnsettled("t1") {
+		t.Fatal("incomplete evidence allowed a retry")
+	}
+}
+
 func TestLeadNames(t *testing.T) {
 	base := strings.Repeat("x", 32)
 	got := nextName(base, []listing{{Name: base, State: "live"}, {Name: base[:30] + "-2", State: "live"}, {Name: base[:30] + "-3", State: "finished"}})
