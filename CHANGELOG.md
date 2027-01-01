@@ -4,6 +4,8 @@ All notable changes to saxby-flow are recorded here. The format follows [Keep a 
 
 ## Unreleased
 
+## [0.4.4] - 2027-01-01
+
 ### Fixed
 
 - `sxf agent start` retries the initial assignment in the same terminal when Herdr reports that output has not settled and confirms it typed nothing. Saxby never retries an uncertain submission. ([#134](https://github.com/dothackerman/saxby-flow/issues/134))
