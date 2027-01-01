@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const agentDelegationDisabled = "delegation is disabled for this agent"
@@ -234,6 +235,12 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		return fmt.Errorf("sub-agent %s: assignment was not submitted. Launch returned no terminal address. Check sxf agent status before retrying", name)
 	}
 	out.plain("Created terminal " + address + " for sub-agent " + name)
+	initial := terminal{Address: address, Labels: labels}
+	return submitInitialAssignment(ctx, hc, out, lock, record, parent, initial, task)
+}
+
+func submitInitialAssignment(ctx context.Context, hc hcClient, out *terminalOutput, lock *os.File, record *runRecord, parent, initial terminal, task string) error {
+	address, name := initial.Address, initial.Labels["sxf-name"]
 	notSubmitted := func(cause error) error {
 		outcome := fmt.Errorf("sub-agent %s: assignment was not submitted: %w. %s You can start a replacement with a new name", name, cause, inspectAgent(name))
 		if err := hc.label(ctx, address, map[string]string{labelTask: taskNotSubmitted, labelTaskDetail: cause.Error()}); err != nil {
@@ -241,35 +248,54 @@ func startAgent(args []string, hc hcClient, out *terminalOutput) error {
 		}
 		return outcome
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
-		return notSubmitted(err)
-	}
-	event, waitErr := hc.wait(ctx, address, reviveTimeout, false)
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	child, err := hc.get(ctx, address)
-	if err != nil {
-		return fmt.Errorf("sub-agent %s: assignment was not submitted because the terminal could not be verified: %w", name, err)
-	}
-	if !child.matchesAttempt(record) || child.agentID() != id || child.taskState() != taskPreparing || child.cancelledAssignment() {
-		return fmt.Errorf("sub-agent %s: initial assignment is no longer preparing", name)
-	}
-	if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
-		return notSubmitted(err)
-	}
-	if waitErr != nil {
-		return notSubmitted(fmt.Errorf("could not check startup readiness: %w", waitErr))
-	}
-	if err := checkAssignmentReadiness(child, event); err != nil {
-		return notSubmitted(err)
-	}
-	out.plain("Sub-agent " + name + " reported ready")
-	if err := hc.label(ctx, address, map[string]string{labelTask: taskSending}); err != nil {
-		return notSubmitted(fmt.Errorf("could not record the submission attempt: %w", err))
-	}
 	message := task + "\n\nReport your outcome with `sxf agent done [findings]` or `sxf agent blocked '<reason>'`. Run `sxf agent --help` for coordination."
-	if err := hc.send(ctx, address, message); err != nil {
+	const maxAttempts = 3
+	var event waitResult
+	var waitErr error
+	for attempt := 1; ; attempt++ {
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+			return notSubmitted(err)
+		}
+		if attempt == 1 {
+			event, waitErr = hc.wait(ctx, address, reviveTimeout, false)
+		} else {
+			time.Sleep(250 * time.Millisecond)
+		}
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+			return err
+		}
+		child, err := hc.get(ctx, address)
+		if err != nil {
+			return fmt.Errorf("sub-agent %s: assignment was not submitted because the terminal could not be verified: %w", name, err)
+		}
+		if !child.matchesAttempt(record) || !sameAssignment(initial, child) || child.taskState() != taskPreparing || child.cancelledAssignment() {
+			return fmt.Errorf("sub-agent %s: initial assignment is no longer preparing", name)
+		}
+		if err := checkDelegatingAssignment(ctx, hc, parent, record); err != nil {
+			return notSubmitted(err)
+		}
+		if waitErr != nil {
+			return notSubmitted(fmt.Errorf("could not check startup readiness: %w", waitErr))
+		}
+		if err := checkAssignmentReadiness(child, event); err != nil {
+			return notSubmitted(err)
+		}
+		if attempt == 1 {
+			out.plain("Sub-agent " + name + " reported ready")
+		}
+		if err := hc.label(ctx, address, map[string]string{labelTask: taskSending}); err != nil {
+			return notSubmitted(fmt.Errorf("could not record the submission attempt: %w", err))
+		}
+		err = hc.send(ctx, address, message)
+		if err == nil {
+			break
+		}
+		if attempt < maxAttempts && reportedHerdrError(err).outputUnsettled(address) {
+			if err := hc.label(ctx, address, map[string]string{labelTask: taskPreparing}); err != nil {
+				return notSubmitted(fmt.Errorf("could not prepare to retry the assignment: %w", err))
+			}
+			continue
+		}
 		switch classifySend(err) {
 		case sendDidNotStart:
 			return notSubmitted(fmt.Errorf("could not start the herdr send: %w", err))
